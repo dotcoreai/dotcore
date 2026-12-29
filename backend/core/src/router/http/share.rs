@@ -19,12 +19,13 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::{Span, debug, error};
 
 use super::{
+    errors::OpenAiBodyReadError,
     policy::{RequestAccess, RequestHeadPolicy},
     request::{OpenAiRequestHead, path_component},
 };
 use crate::{
     access::{
-        AccessManager, ListedModelState, SHARE_INTENT_ADD, SHARE_VERSION, ShareGrant,
+        ListedModelState, SHARE_INTENT_ADD, SHARE_VERSION, ShareGrant, ShareManager,
         SharedModelEntry, SharedModelFacts, SharedModelListing, TunnelPeer, VERSION_MISMATCH_CODE,
     },
     inference::InferencePassthroughResponse,
@@ -42,7 +43,7 @@ use crate::{
 /// share's limits. Clones share one count of places.
 #[derive(Clone)]
 pub(crate) struct SharePolicy {
-    access: AccessManager,
+    access: ShareManager,
     timing: SharingTiming,
     unchecked: UncheckedConnections,
     chat: Arc<Semaphore>,
@@ -50,7 +51,7 @@ pub(crate) struct SharePolicy {
 
 impl SharePolicy {
     /// A policy deciding through `access`, with the deadlines and limits of `timing`.
-    pub(crate) fn new(access: AccessManager, timing: SharingTiming) -> Self {
+    pub(crate) fn new(access: ShareManager, timing: SharingTiming) -> Self {
         Self {
             access,
             timing,
@@ -184,11 +185,20 @@ pub(crate) struct ShareConnectionPolicy {
 }
 
 impl RequestHeadPolicy for ShareConnectionPolicy {
-    fn header_deadline(&self) -> Option<Duration> {
-        Some(self.policy.timing.header_deadline)
+    fn header_deadline(&self) -> Duration {
+        self.policy.timing.header_deadline
     }
 
-    fn check(&self, head: &OpenAiRequestHead) -> Result<RequestAccess, OpenAiResponse> {
+    fn check_body_framing(&self, head: &OpenAiRequestHead) -> Result<(), OpenAiBodyReadError> {
+        // Reject invalid framing before negotiating the share version or checking the token.
+        head.validate_body_framing()
+    }
+
+    fn check(
+        &self,
+        head: &OpenAiRequestHead,
+        _open_routes: bool,
+    ) -> Result<RequestAccess, OpenAiResponse> {
         let (places, result) = match self.policy.check(head, self.peer) {
             Ok((access, places)) => (
                 ConnectionPlaces::Checked { _places: places },
@@ -207,7 +217,7 @@ impl RequestHeadPolicy for ShareConnectionPolicy {
 /// One admitted request's access through its share.
 pub(crate) struct SharedRouteAccess {
     grant: ShareGrant,
-    access: AccessManager,
+    access: ShareManager,
 
     /// Whether the request names the add as its intent.
     adds: bool,
@@ -437,7 +447,7 @@ fn version_refusal(named: Option<&str>) -> Option<OpenAiResponse> {
 }
 
 /// The token of a `Bearer` authorization value.
-fn bearer_token(authorization: &str) -> Option<&str> {
+pub(super) fn bearer_token(authorization: &str) -> Option<&str> {
     let (scheme, token) = authorization.split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
 }
@@ -455,19 +465,14 @@ fn invalid_token() -> OpenAiResponse {
 
 /// The answer to a request over a share or site limit, saying when to try again.
 fn busy(retry_after: Duration) -> OpenAiResponse {
-    let mut response = error_response(
+    error_response(
         429,
         "rate_limit_error",
         "Too many requests at the sharing site. Try again shortly.",
         None,
         Some("share_busy"),
-    );
-    // Rounded up to whole seconds.
-    let seconds = retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0);
-    response
-        .passthrough_headers
-        .push(("retry-after".to_owned(), seconds.to_string()));
-    response
+    )
+    .retry_after(retry_after)
 }
 
 /// A route's state as the share listing shows it.

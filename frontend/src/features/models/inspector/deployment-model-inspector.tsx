@@ -7,6 +7,7 @@ import {
   type InspectorActionError,
   InspectorActions,
 } from "@/components/inspector-actions/inspector-actions";
+import type { ParameterSecrets } from "@/components/parameters/parameters";
 import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
 import {
@@ -84,6 +85,7 @@ export function DeploymentModelInspector({
   screen = "overview",
   suspendDismissal = false,
   schedulingRules,
+  secrets,
   shares,
   wakesOnRequest = false,
 }: DeploymentModelInspectorProps) {
@@ -107,7 +109,7 @@ export function DeploymentModelInspector({
     <>
       <InspectorShell
         body={
-          <div className="inspector-sections">
+          <div className="inspector-sections" key={deployment.modelDeploymentId}>
             {screen === "overview" ? (
               <DeploymentOverview
                 catalogModel={catalogModel}
@@ -120,6 +122,7 @@ export function DeploymentModelInspector({
                 memory={memory}
                 requests={requests}
                 schedulingRules={schedulingRules}
+                secrets={secrets}
                 onShare={onShare}
                 shares={containingRoutes?.length ? shares : undefined}
                 onOpenLogs={onOpenLogs}
@@ -129,7 +132,7 @@ export function DeploymentModelInspector({
               />
             ) : null}
             {screen === "configuration" && model ? (
-              <ResolvedDeploymentDetails snapshot={model} />
+              <ResolvedDeploymentDetails secrets={secrets} snapshot={model} />
             ) : null}
           </div>
         }
@@ -334,6 +337,8 @@ interface DeploymentModelInspectorProps {
   onOpenLogs?: () => void;
   onPause?: () => void;
   onResume?: () => void;
+  /** The secret engine parameters the deployment holds; none are shown when absent. */
+  secrets?: ParameterSecrets;
   onEdit?: () => void;
   /** Opens the share dialog for the model's routes; absent hides the Share action. */
   onShare?: () => void;

@@ -143,22 +143,9 @@ pub fn validate_reset_unit_network(
 
 pub(super) fn exact_quiescent_network(
     network: &DockerNetwork,
-    requested: &super::super::request::DockerGroupNetworkRequest,
+    requested: &super::super::request::DockerNetworkRequest,
 ) -> bool {
-    group_network_has_expected_ownership(network, requested)
-        && network.attached_container_ids.is_empty()
-}
-
-pub fn group_network_has_expected_ownership(
-    network: &DockerNetwork,
-    requested: &super::super::request::DockerGroupNetworkRequest,
-) -> bool {
-    !network.id.is_empty()
-        && network.name == requested.name
-        && network.labels == requested.labels
-        && !network.internal
-        && !network.attachable
-        && network.driver == "bridge"
+    network.matches_request(requested) && network.attached_container_ids.is_empty()
 }
 
 pub(super) fn exact_known_network(

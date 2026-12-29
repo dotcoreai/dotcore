@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 
 import { Detail } from "@/components/ui/detail-list";
-import { StatusBadge } from "@/components/ui/status-badge";
+import { StatusBadge, StatusText } from "@/components/ui/status-badge";
 import { parameterDisplayValue, type ParameterViewValue } from "@/domain/parameter-view";
 import { projectRouteHealth } from "@/domain/route-projection";
 import { DeploymentSummaryStep } from "@/features/deployments/deployment-summary-step";
@@ -24,6 +24,7 @@ interface ApplicationDeploySummaryStepProps {
   /** The storage bindings the operator moved off their catalog default. */
   changedStorage: readonly { field: StorageChoiceField; placement: StoragePlacement }[];
   disabled: boolean;
+  loginWarning?: string;
   name: string;
   nameError?: FieldMessage;
   nameRef: RefObject<HTMLInputElement | null>;
@@ -47,6 +48,7 @@ export function ApplicationDeploySummaryStep({
   changedParameters,
   changedStorage,
   disabled,
+  loginWarning,
   name,
   nameError,
   nameRef,
@@ -84,6 +86,12 @@ export function ApplicationDeploySummaryStep({
         />
       ) : null}
       <Detail label="Machine" value={targetLabel} />
+      {loginWarning ? (
+        <Detail
+          label="App login"
+          value={<StatusText status={{ label: loginWarning, tone: "warning" }} />}
+        />
+      ) : null}
       {target ? (
         <Detail label="GPU devices" value={formatGpuDevices(target.acceleratorDeviceIds)} />
       ) : null}

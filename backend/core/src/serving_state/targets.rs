@@ -419,6 +419,7 @@ pub(crate) enum NodeTransport {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct UpstreamServingTarget {
     pub(crate) deployment_id: ModelDeploymentId,
+    pub(crate) lifecycle_generation: u64,
     pub(crate) reconcile_generation: u64,
     pub(crate) upstream_model_template_id: String,
     pub(crate) wire_protocol: UpstreamWireProtocol,
@@ -1087,6 +1088,7 @@ pub(super) mod test_support {
         api_key: &str,
     ) -> UpstreamServingTarget {
         UpstreamServingTarget {
+            lifecycle_generation: 1,
             deployment_id: ModelDeploymentId(deployment_id.to_owned()),
             reconcile_generation: 1,
             upstream_model_template_id: "test-upstream".to_owned(),

@@ -57,11 +57,7 @@ use dotcore_site::{
 };
 use serde_json::Value;
 use support::{ExternalBackendProcess, ProcessTestControls};
-use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::TcpStream,
-};
-use tonic::transport::Channel;
+use tokio::io::AsyncReadExt as _;
 
 use crate::{
     decision_requests, nvidia_qualification, support, telemetry_assertions::wait_for_ready_launch,
@@ -260,7 +256,7 @@ async fn hw_apple_llama_cpp_on_metal_serves_chat_and_survives_a_backend_restart(
         Vec::<PathBuf>::new(),
         "teardown must remove every native workload directory"
     );
-    backend.shutdown();
+    backend.shutdown().await;
 }
 
 /// Launches the Qwen3.5 4B llama.cpp profile at the largest fit the capacity component computes
@@ -353,7 +349,7 @@ async fn hw_apple_llama_cpp_loads_at_the_largest_fit() {
         .await
         .expect("remove the deployment");
     wait_for_absence(&mut models, &deployment_id).await;
-    backend.shutdown();
+    backend.shutdown().await;
 
     // The estimate fills the available memory less a headroom, so a load may pass it by less than
     // the headroom but must stay within the memory that was available.
@@ -406,7 +402,7 @@ async fn hw_apple_clef_flash_serves_decisions_and_rejects_oversized_requests() {
         COMPLETION_TIMEOUT,
         route_request(
             address,
-            &decision_requests::research_example_http(decision_requests::MODEL_ID),
+            &decision_requests::research_example_http(address, decision_requests::MODEL_ID),
         ),
     )
     .await
@@ -420,7 +416,7 @@ async fn hw_apple_clef_flash_serves_decisions_and_rejects_oversized_requests() {
         COMPLETION_TIMEOUT,
         route_request(
             address,
-            &decision_requests::oversized_http(decision_requests::MODEL_ID),
+            &decision_requests::oversized_http(address, decision_requests::MODEL_ID),
         ),
     )
     .await
@@ -436,7 +432,7 @@ async fn hw_apple_clef_flash_serves_decisions_and_rejects_oversized_requests() {
         .expect("remove the deployment");
     wait_for_absence(&mut models, &deployment_id).await;
     workload.wait_for_exit().await;
-    backend.shutdown();
+    backend.shutdown().await;
 }
 
 /// Deploys the Qwen3.5 9B oMLX profile through the native launcher at a small size, waits for it
@@ -492,7 +488,7 @@ async fn hw_apple_omlx_serves_a_streamed_chat_completion() {
         Vec::<PathBuf>::new(),
         "teardown must remove every native workload directory"
     );
-    backend.shutdown();
+    backend.shutdown().await;
 }
 
 /// Temporary site with one persistent native Apple inference target, initialized the way site
@@ -535,6 +531,7 @@ impl AppleSite {
         ))
         .create(&root, &inputs)
         .expect("write the Apple site");
+        support::management::administer_site(&root);
         support::configure_observation_interval(&root, 1);
         Self {
             root,
@@ -546,6 +543,12 @@ impl AppleSite {
 
     fn native_state_root(&self) -> PathBuf {
         self.root.join("runtime").join("native")
+    }
+}
+
+impl Drop for AppleSite {
+    fn drop(&mut self) {
+        support::management::forget_site(&self.root);
     }
 }
 
@@ -676,11 +679,11 @@ fn read_record<R: StoredRecord>(directory: &Path) -> Option<R> {
     Some(R::decode(&bytes).expect("valid launcher-owned record"))
 }
 
-async fn model_client(backend: &ExternalBackendProcess) -> ModelDeploymentServiceClient<Channel> {
+async fn model_client(
+    backend: &ExternalBackendProcess,
+) -> ModelDeploymentServiceClient<crate::support::management::ManagementChannel> {
     let address = backend.addresses().management.expect("management listener");
-    ModelDeploymentServiceClient::connect(format!("http://{address}"))
-        .await
-        .expect("management connection")
+    ModelDeploymentServiceClient::new(support::management::management_channel(address).await)
 }
 
 fn inference_address(backend: &ExternalBackendProcess) -> SocketAddr {
@@ -688,7 +691,7 @@ fn inference_address(backend: &ExternalBackendProcess) -> SocketAddr {
 }
 
 async fn create_deployment(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     site: &AppleSite,
     model_id: &str,
     profile_id: &str,
@@ -712,6 +715,7 @@ async fn create_deployment(
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: route_name.to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),
@@ -770,7 +774,7 @@ fn omlx_configuration() -> LocalModelDeploymentConfiguration {
 }
 
 async fn deployment(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
 ) -> Option<ModelDeployment> {
     models
@@ -785,7 +789,7 @@ async fn deployment(
 
 /// Waits until the deployment reports `expected`, failing at once when it fails.
 async fn wait_for_status(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     expected: ModelDeploymentStatus,
     timeout: Duration,
@@ -825,7 +829,7 @@ async fn wait_for_status(
 
 /// Waits for the deployment's available memory figure on the Apple GPU and returns it.
 async fn wait_for_process_memory(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
 ) -> u64 {
     let mut last = None;
@@ -861,7 +865,7 @@ struct UnmeasuredLoad {
 /// Waits for the deployment to turn Ready, recording how long it holds host memory without a
 /// memory reading of its own.
 async fn load_without_measured_memory(
-    models: &mut ModelDeploymentServiceClient<Channel>,
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
     deployment_id: &str,
     idle_available: u64,
 ) -> UnmeasuredLoad {
@@ -952,7 +956,10 @@ async fn settled_host_available_bytes() -> u64 {
     previous
 }
 
-async fn wait_for_absence(models: &mut ModelDeploymentServiceClient<Channel>, deployment_id: &str) {
+async fn wait_for_absence(
+    models: &mut ModelDeploymentServiceClient<crate::support::management::ManagementChannel>,
+    deployment_id: &str,
+) {
     tokio::time::timeout(PROCESS_EXIT_TIMEOUT, async {
         while deployment(models, deployment_id).await.is_some() {
             tokio::time::sleep(POLL_INTERVAL).await;
@@ -974,7 +981,7 @@ async fn assert_route_chat(inference_address: SocketAddr) {
     }))
     .expect("chat payload");
     let mut request = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {inference_address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -1022,7 +1029,7 @@ async fn assert_route_stream_chat(inference_address: SocketAddr, route_name: &st
     }))
     .expect("stream payload");
     let mut request = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {inference_address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .into_bytes();
@@ -1094,8 +1101,11 @@ async fn assert_route_stream_chat(inference_address: SocketAddr, route_name: &st
 
 /// Sends one raw HTTP request to the router and reads the whole response.
 async fn route_request(address: SocketAddr, request: &[u8]) -> Vec<u8> {
-    let mut stream = TcpStream::connect(address).await.expect("route connection");
-    stream.write_all(request).await.expect("route request");
+    let mut stream = support::inference::client(address)
+        .await
+        .send_raw(request, b"")
+        .await
+        .expect("route request");
     let mut response = Vec::new();
     stream
         .read_to_end(&mut response)

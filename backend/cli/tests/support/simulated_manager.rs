@@ -81,7 +81,12 @@ pub struct SimulatedManager {
 impl SimulatedManager {
     /// Initializes a fresh site and starts its manager on free loopback ports.
     pub fn start() -> Self {
-        let root = initialize_site();
+        Self::start_with_authentication(true)
+    }
+
+    /// Starts a fresh fixture site with the given authentication requirement.
+    pub fn start_with_authentication(required: bool) -> Self {
+        let root = initialize_site(required);
         let server = ManagerServer::start(
             &root,
             SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -104,24 +109,54 @@ impl SimulatedManager {
         self.server().address()
     }
 
+    /// The site folder passed to the CLI running as the owner.
+    pub fn site_dir(&self) -> PathBuf {
+        self.root.join("site")
+    }
+
+    /// `dotc <group> <arguments>` against this manager, run as the site's owner on its machine,
+    /// so it carries the site's local credential.
+    pub fn dotc(&self, group: &str, arguments: &[&str]) -> std::process::Command {
+        let mut command = super::command::dotc_at(group, &self.address().to_string(), arguments);
+        command.env("DOTCORE_SITE_DIR", self.site_dir());
+        command
+    }
+
+    /// Wraps `message` as a request carrying the site's local credential.
+    fn authorized<T>(&self, message: T) -> tonic::Request<T> {
+        let credential = dotcore::LocalCredential::read(&self.root.join("site"))
+            .expect("readable local credential")
+            .expect("the running site's local credential");
+        let mut request = tonic::Request::new(message);
+        request.metadata_mut().insert(
+            "authorization",
+            format!("Bearer {}", credential.credential().expose())
+                .parse()
+                .expect("header value"),
+        );
+        request
+    }
+
     /// Creates a deployment of the synthetic application named `name` and returns the manager's
     /// accepted deployment.
     pub fn create_application(&self, name: &str) -> ApplicationDeployment {
         self.runtime.block_on(async {
             self.client()
                 .await
-                .create_application_deployment(CreateApplicationDeploymentRequest {
-                    application_id: APPLICATION_ID.to_owned(),
-                    placement: Some(ExactPlacement {
-                        site_node_id: NODE_ID.to_owned(),
-                        execution_target_id: APPLICATION_TARGET_ID.to_owned(),
-                    }),
-                    inference_route_id: None,
-                    expected_inference_route_generation: 0,
-                    application_deployment_name: Some(name.to_owned()),
-                    parameter_values: Vec::new(),
-                    storage_choices: Vec::new(),
-                })
+                .create_application_deployment(self.authorized(
+                    CreateApplicationDeploymentRequest {
+                        application_id: APPLICATION_ID.to_owned(),
+                        placement: Some(ExactPlacement {
+                            site_node_id: NODE_ID.to_owned(),
+                            execution_target_id: APPLICATION_TARGET_ID.to_owned(),
+                        }),
+                        inference_route_id: None,
+                        expected_inference_route_generation: 0,
+                        application_deployment_name: Some(name.to_owned()),
+                        parameter_values: Vec::new(),
+                        storage_choices: Vec::new(),
+                    },
+                ))
                 .await
                 .unwrap_or_else(|status| {
                     panic!("{}", self.failure(&format!("create rejected: {status:?}")))
@@ -137,7 +172,7 @@ impl SimulatedManager {
         self.runtime.block_on(async {
             self.client()
                 .await
-                .list_application_deployments(ListApplicationDeploymentsRequest {})
+                .list_application_deployments(self.authorized(ListApplicationDeploymentsRequest {}))
                 .await
                 .unwrap_or_else(|status| {
                     panic!("{}", self.failure(&format!("list rejected: {status:?}")))
@@ -166,7 +201,7 @@ impl SimulatedManager {
             ModelDeploymentServiceClient::connect(format!("http://{}", self.address()))
                 .await
                 .expect("manager model API connection")
-                .list_model_deployments(ListModelDeploymentsRequest {})
+                .list_model_deployments(self.authorized(ListModelDeploymentsRequest {}))
                 .await
                 .unwrap_or_else(|status| {
                     panic!("{}", self.failure(&format!("list rejected: {status:?}")))
@@ -243,7 +278,7 @@ impl Drop for SimulatedManager {
 /// Creates the site with `dotc site init`, then replaces its declarations with one node on the
 /// fixture's declared machine, one simulated application target and one simulated model target,
 /// and the synthetic catalog application and fixture model.
-fn initialize_site() -> PathBuf {
+fn initialize_site(authentication_required: bool) -> PathBuf {
     let root = super::canonical_temp_dir().join(format!(
         "dotc-simulated-manager-{}-{}",
         std::process::id(),
@@ -251,7 +286,7 @@ fn initialize_site() -> PathBuf {
     ));
     let site = root.join("site");
     let initialized = dotc_with_certificates()
-        .args(["site", "init", "--site-dir"])
+        .args(["site", "init", "--no-auth", "--site-dir"])
         .arg(&site)
         .args([
             "--inference",
@@ -274,6 +309,15 @@ fn initialize_site() -> PathBuf {
         "{}",
         String::from_utf8_lossy(&initialized.stderr)
     );
+    if authentication_required {
+        dotcore::StoppedSiteAccess::open(&site)
+            .expect("open the fixture's access store")
+            .set_administrator(
+                "fixture-admin",
+                &dotcore_domain::deployment::secret::SecretValue::new("fixture password long"),
+            )
+            .expect("fixture administrator");
+    }
     // `site init` leaves its advisory lock file behind; drop it so the server starts unlocked.
     let _ = std::fs::remove_file(format!("{}.lock", site.display()));
 
@@ -333,6 +377,7 @@ graph:
       ports: [{ portName: "http", portNumber: 8080 }]
       storageBindings: [{ bindingName: "data", displayName: "Data", description: "Application files.", mountPath: "/data", kind: "STORAGE_KIND_DATA", placements: ["STORAGE_PLACEMENT_DEPLOYMENT"] }]
       readiness: { httpGet: { portName: "http", path: "/health" } }
+  noLogin: {}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -398,6 +443,7 @@ graph:
           parameterId: "admin-password"
           form: "APPLICATION_SECRET_FORM_PLAIN"
       readiness: { httpGet: { portName: "http", path: "/health" } }
+  loginSwitchParameterId: "require-login"
   primaryEndpoint:
     serviceName: "web"
     portName: "http"

@@ -34,8 +34,8 @@ use super::{
             LABEL_MANAGED, LABEL_PORTS, LABEL_SCHEMA, LABEL_SITE, LABEL_WORKLOAD, OWNERSHIP_SCHEMA,
         },
         request::{
-            DockerCreateRequest, DockerDeviceRequest, DockerGroupContainerRequest,
-            DockerGroupNetworkRequest, DockerGroupPort,
+            DockerCreateRequest, DockerDeviceRequest, DockerGroupContainerRequest, DockerGroupPort,
+            DockerNetworkRequest,
         },
         storage::materialize_storage,
     },
@@ -4766,8 +4766,8 @@ struct GroupClient {
     calls: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<BTreeMap<String, DockerGroupContainerRequest>>>,
     network_created: Arc<Mutex<bool>>,
-    network: Arc<Mutex<Option<DockerGroupNetworkRequest>>>,
-    networks: Arc<Mutex<BTreeMap<String, DockerGroupNetworkRequest>>>,
+    network: Arc<Mutex<Option<DockerNetworkRequest>>>,
+    networks: Arc<Mutex<BTreeMap<String, DockerNetworkRequest>>>,
     fail_create_unit: Arc<Mutex<Option<String>>>,
     create_unit_not_found: Arc<Mutex<Option<String>>>,
     fail_start_unit: Arc<Mutex<Option<String>>>,
@@ -4811,7 +4811,7 @@ struct GroupClient {
 }
 
 impl GroupClient {
-    fn network_requests(&self) -> (Vec<DockerGroupNetworkRequest>, bool) {
+    fn network_requests(&self) -> (Vec<DockerNetworkRequest>, bool) {
         let networks = self.networks.lock().expect("networks");
         if networks.len() > 1 {
             return (networks.values().cloned().collect(), true);
@@ -5065,9 +5065,9 @@ impl DockerClient for GroupClient {
         }
         ready(Ok(()))
     }
-    fn create_group_network(
+    fn create_network(
         &self,
-        request: &DockerGroupNetworkRequest,
+        request: &DockerNetworkRequest,
     ) -> impl std::future::Future<Output = Result<String, ClientError>> + Send {
         *self.network_created.lock().expect("network") = true;
         *self.network.lock().expect("network") = Some(request.clone());
@@ -5136,13 +5136,14 @@ impl DockerClient for GroupClient {
                         .expect("driver")
                         .clone()
                         .unwrap_or_else(|| "bridge".to_owned()),
+                    container_traffic: true,
                     attached_container_ids,
                 })
                 .filter(|network| network.id == id || network.name == id)
                 .ok_or_else(|| ClientError::not_found("missing")),
         )
     }
-    fn list_group_networks(
+    fn list_networks_named(
         &self,
         network_name: &str,
     ) -> impl std::future::Future<Output = Result<Vec<DockerNetwork>, ClientError>> + Send {
@@ -5207,6 +5208,7 @@ impl DockerClient for GroupClient {
                     .expect("driver")
                     .clone()
                     .unwrap_or_else(|| "bridge".to_owned()),
+                container_traffic: true,
                 attached_container_ids,
             })
             .into_iter()
@@ -5250,7 +5252,7 @@ impl DockerClient for GroupClient {
         async move {
             let mut networks = Vec::new();
             for name in names {
-                networks.extend(this.list_group_networks(&name).await?);
+                networks.extend(this.list_networks_named(&name).await?);
             }
             Ok(networks)
         }

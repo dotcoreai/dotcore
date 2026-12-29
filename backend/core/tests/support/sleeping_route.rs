@@ -34,7 +34,7 @@ use dotcore_proto::{
     google::protobuf,
 };
 use dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 
 use super::{
     CONVERGENCE_DEADLINE, RunningBackend, SIZED_FIXTURE_MODEL, TemporaryFixture, configuration,
@@ -338,19 +338,11 @@ impl SleepingRoute {
     /// Opens an inference connection and sends `body` as a chat request without reading the
     /// answer.
     pub async fn send(&self, body: &[u8]) -> tokio::net::TcpStream {
-        let mut stream = tokio::net::TcpStream::connect(self.backend.inference_address())
+        crate::support::inference::client(self.backend.inference_address())
             .await
-            .expect("inference connection");
-        let head = format!(
-            "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        stream
-            .write_all(head.as_bytes())
+            .send("POST", "/v1/chat/completions", body)
             .await
-            .expect("request head");
-        stream.write_all(body).await.expect("request body");
-        stream
+            .expect("inference request")
     }
 
     /// Reads the whole answer of a request sent with [`Self::send`].
@@ -375,11 +367,9 @@ impl SleepingRoute {
 
     /// The model names `/v1/models` lists now.
     pub async fn models(&self) -> Vec<String> {
-        let mut stream = tokio::net::TcpStream::connect(self.backend.inference_address())
+        let stream = crate::support::inference::client(self.backend.inference_address())
             .await
-            .expect("inference connection");
-        stream
-            .write_all(b"GET /v1/models HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .send("GET", "/v1/models", b"")
             .await
             .expect("model list request");
         let answer = Self::answer(stream).await;
@@ -551,6 +541,7 @@ impl SleepingRoute {
                     })
                     .collect(),
                 sleeping_member_policy: policy as i32,
+                ..Default::default()
             })
             .await
             .expect("create route");

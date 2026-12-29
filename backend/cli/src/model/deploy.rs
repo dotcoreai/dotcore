@@ -24,7 +24,6 @@ use serde::Serialize;
 
 use super::{
     context::rejected,
-    document,
     estimate::estimate,
     memory::{engine_decided, memory_block, memory_mode_line},
     payload::{ModelPayload, PayloadError},
@@ -36,7 +35,10 @@ use super::{
 };
 use crate::{
     deploy::{PlainValue, Setting},
-    management::{DeploymentGroup, Manager, ManagerArgs, WaitTimeout, call_failed, wait_for},
+    management::{
+        DeploymentDocument, DeploymentGroup, Manager, ManagerArgs, WaitTimeout, call_failed,
+        wait_for,
+    },
     output::{LazyTerminal, OutputFormat, present, require_consent, write_yaml},
     terminal::{
         ConfirmPrompt, Message, PromptError, TerminalCondition, controlling_terminal_condition,
@@ -87,6 +89,10 @@ pub struct ModelDeployArgs {
     #[arg(long)]
     route: Option<String>,
 
+    /// Let anyone who can reach this site use the new route and wake its model.
+    #[arg(long)]
+    allow_anonymous: bool,
+
     /// Estimate the deployment, list its parameters and report its fit without creating it.
     #[arg(long)]
     dry_run: bool,
@@ -126,6 +132,11 @@ pub(crate) async fn model_deploy(
                 target: arguments.target,
                 name: arguments.name,
                 route: arguments.route,
+                protected_site: manager
+                    .protected_site()
+                    .await
+                    .map_err(call_failed(DeploymentGroup::Model, "read sign-in status"))?,
+                allow_anonymous: arguments.allow_anonymous,
                 settings: arguments.settings,
                 full_gpu: arguments.full_gpu,
                 engine_release: arguments.engine_release,
@@ -277,6 +288,7 @@ async fn starting_selection(
     if arguments.name.is_some() {
         payload.name.clone_from(&arguments.name);
     }
+    payload.allow_anonymous = arguments.allow_anonymous;
     if arguments.route.is_some() {
         payload.route.clone_from(&arguments.route);
     }
@@ -348,7 +360,7 @@ async fn report_deployed(
 ) -> anyhow::Result<()> {
     if format == OutputFormat::Yaml {
         let nodes = manager.node_names().await;
-        return write_yaml(&document(deployment, &nodes, false));
+        return write_yaml(&DeploymentDocument::new(deployment, &nodes));
     }
     present(&[Message::Success(format!(
         "Deploying {} ({})",

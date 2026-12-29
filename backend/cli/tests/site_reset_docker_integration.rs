@@ -15,6 +15,13 @@ mod support;
 
 const FIXTURE_IMAGE: &str =
     "busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
+/// Execution target the reset fixtures' resources belong to.
+const FIXTURE_TARGET: &str = "fixture-target";
+
+/// Keeps a container running. A shell PID 1 that traps SIGTERM stops at once; bare `sleep` ignores
+/// it until the stop grace ends.
+const IDLE_SCRIPT: &str = "trap 'exit 0' TERM; sleep 300 & wait $!";
+
 static DOCKER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
@@ -45,15 +52,15 @@ fn hw_docker_site_reset_removes_residue_before_fresh_simulated_initialization() 
     for name in [&fixture.target_model, &fixture.target_application] {
         assert!(!docker_succeeds(&["container", "inspect", name]));
     }
-    assert!(!docker_succeeds(&[
-        "network",
-        "inspect",
-        &fixture.target_network
-    ]));
+    for network in [&fixture.target_network, &fixture.target_model_network] {
+        assert!(!docker_succeeds(&["network", "inspect", network]));
+    }
     for name in [&fixture.foreign_model, &fixture.foreign_application] {
         docker(&["container", "inspect", name]);
     }
-    docker(&["network", "inspect", &fixture.foreign_network]);
+    for network in [&fixture.foreign_network, &fixture.foreign_model_network] {
+        docker(&["network", "inspect", network]);
+    }
     docker(&["image", "inspect", FIXTURE_IMAGE]);
     assert_eq!(
         docker_sorted_lines(&["image", "ls", "--no-trunc", "--quiet"]),
@@ -66,7 +73,9 @@ fn hw_docker_site_reset_removes_residue_before_fresh_simulated_initialization() 
     for name in [&fixture.foreign_model, &fixture.foreign_application] {
         docker(&["container", "inspect", name]);
     }
-    docker(&["network", "inspect", &fixture.foreign_network]);
+    for network in [&fixture.foreign_network, &fixture.foreign_model_network] {
+        docker(&["network", "inspect", network]);
+    }
 }
 
 #[test]
@@ -75,7 +84,7 @@ fn hw_docker_site_init_replace_force_removes_residue_like_reset() {
     let _serial = DOCKER_TEST_LOCK.lock().expect("Docker test lock");
     let fixture = DockerResetFixture::new(prepare_docker_fixture_image());
     fixture.create();
-    let command = ["site", "init", "--replace", "--force"];
+    let command = ["site", "init", "--no-auth", "--replace", "--force"];
 
     let unconfirmed = fixture.fresh_site_output(&command, false);
 
@@ -93,15 +102,15 @@ fn hw_docker_site_init_replace_force_removes_residue_like_reset() {
     for name in [&fixture.target_model, &fixture.target_application] {
         assert!(!docker_succeeds(&["container", "inspect", name]));
     }
-    assert!(!docker_succeeds(&[
-        "network",
-        "inspect",
-        &fixture.target_network
-    ]));
+    for network in [&fixture.target_network, &fixture.target_model_network] {
+        assert!(!docker_succeeds(&["network", "inspect", network]));
+    }
     for name in [&fixture.foreign_model, &fixture.foreign_application] {
         docker(&["container", "inspect", name]);
     }
-    docker(&["network", "inspect", &fixture.foreign_network]);
+    for network in [&fixture.foreign_network, &fixture.foreign_model_network] {
+        docker(&["network", "inspect", network]);
+    }
 }
 
 #[test]
@@ -118,15 +127,15 @@ fn hw_docker_site_delete_removes_residue_and_the_site_directory_but_not_foreign_
     for name in [&fixture.target_model, &fixture.target_application] {
         assert!(!docker_succeeds(&["container", "inspect", name]));
     }
-    assert!(!docker_succeeds(&[
-        "network",
-        "inspect",
-        &fixture.target_network
-    ]));
+    for network in [&fixture.target_network, &fixture.target_model_network] {
+        assert!(!docker_succeeds(&["network", "inspect", network]));
+    }
     for name in [&fixture.foreign_model, &fixture.foreign_application] {
         docker(&["container", "inspect", name]);
     }
-    docker(&["network", "inspect", &fixture.foreign_network]);
+    for network in [&fixture.foreign_network, &fixture.foreign_model_network] {
+        docker(&["network", "inspect", network]);
+    }
 }
 
 #[test]
@@ -292,14 +301,14 @@ fn hw_docker_node_leave_removes_only_the_joined_nodes_resources_on_a_shared_daem
         "inspect",
         &fixture.worker_application
     ]));
-    assert!(!docker_succeeds(&[
-        "network",
-        "inspect",
-        &fixture.worker_network
-    ]));
+    for network in [&fixture.worker_network, &fixture.worker_model_network] {
+        assert!(!docker_succeeds(&["network", "inspect", network]));
+    }
     // The manager shares the daemon and the site label, but not the execution target.
     docker(&["container", "inspect", &fixture.manager_application]);
-    docker(&["network", "inspect", &fixture.manager_network]);
+    for network in [&fixture.manager_network, &fixture.manager_model_network] {
+        docker(&["network", "inspect", network]);
+    }
     assert!(fixture.site_dir.join("site.yaml").is_file());
 }
 
@@ -313,8 +322,10 @@ struct NodeLeaveFixture {
     worker_node_id: String,
     worker_network: String,
     worker_application: String,
+    worker_model_network: String,
     manager_network: String,
     manager_application: String,
+    manager_model_network: String,
     image_was_present: bool,
     /// Private port the worker listens on while it joins, kept from other test processes.
     worker_private_port: dotcore::testing::ReservedPort,
@@ -340,6 +351,8 @@ impl NodeLeaveFixture {
             worker_application: format!("dotcore_{site_id}_group_worker_unit_web"),
             manager_network: format!("dotcore_{site_id}_group_manager"),
             manager_application: format!("dotcore_{site_id}_group_manager_unit_web"),
+            worker_model_network: String::new(),
+            manager_model_network: String::new(),
             site_id,
             worker_node_id: String::new(),
             image_was_present,
@@ -351,7 +364,7 @@ impl NodeLeaveFixture {
         std::fs::create_dir_all(&self.root).expect("create fixture root");
         let initialized = self
             .dotc()
-            .args(["site", "init", "--site-dir"])
+            .args(["site", "init", "--no-auth", "--site-dir"])
             .arg(&self.site_dir)
             .args([
                 "--inference",
@@ -369,6 +382,15 @@ impl NodeLeaveFixture {
             .output()
             .expect("run dotc site init");
         assert_success("dotc site init", &initialized);
+        // Exercise the protected path: installing an administrator replaces the setup opt-out.
+        dotcore::StoppedSiteAccess::open(&self.site_dir)
+            .expect("open the fixture's access store")
+            .set_administrator(
+                "fixture-admin",
+                &dotcore_domain::deployment::secret::SecretValue::new("fixture password long"),
+            )
+            .expect("fixture administrator");
+        let _ = std::fs::remove_file(format!("{}.lock", self.site_dir.display()));
         self.join_worker();
 
         let site: dotcore_proto::dotcore::site::v1::Site =
@@ -398,6 +420,8 @@ impl NodeLeaveFixture {
         };
         let worker_target = application_target(&self.worker_node_id);
         let manager_target = application_target("leave-manager");
+        self.worker_model_network = create_model_network(&self.site_id, &worker_target);
+        self.manager_model_network = create_model_network(&self.site_id, &manager_target);
 
         create_group_network_for_target(
             &self.worker_network,
@@ -440,6 +464,8 @@ impl NodeLeaveFixture {
             .dotc()
             .args(["node", "add", "--yes", "--manager"])
             .arg(manager.address().to_string())
+            .arg("--site-dir")
+            .arg(&self.site_dir)
             .arg("--token-file")
             .arg(&token_file)
             .stdout(Stdio::piped())
@@ -517,7 +543,12 @@ impl Drop for NodeLeaveFixture {
         for container in [&self.worker_application, &self.manager_application] {
             let _ = docker_output(&["container", "rm", "--force", container]);
         }
-        for network in [&self.worker_network, &self.manager_network] {
+        for network in [
+            &self.worker_network,
+            &self.worker_model_network,
+            &self.manager_network,
+            &self.manager_model_network,
+        ] {
             let _ = docker_output(&["network", "rm", network]);
         }
         if !self.image_was_present {
@@ -531,9 +562,11 @@ struct DockerResetFixture {
     root: PathBuf,
     site_id: String,
     target_model: String,
+    target_model_network: String,
     target_application: String,
     target_network: String,
     foreign_model: String,
+    foreign_model_network: String,
     foreign_application: String,
     foreign_network: String,
     image_was_present: bool,
@@ -557,9 +590,11 @@ impl DockerResetFixture {
         Self {
             root: canonical_temp_dir().join(format!("dotcore-reset-docker-{unique}")),
             target_model: format!("dotcore_{site_id}_model_1"),
+            target_model_network: model_network_name(&site_id, FIXTURE_TARGET),
             target_application: format!("{target_network}_unit_web"),
             target_network,
             foreign_model: format!("dotcore_{foreign_site_id}_model_1"),
+            foreign_model_network: model_network_name(&foreign_site_id, FIXTURE_TARGET),
             foreign_application: format!("{foreign_network}_unit_web"),
             foreign_network,
             site_id,
@@ -580,6 +615,8 @@ impl DockerResetFixture {
         .expect("write retained site identity");
         create_group_network(&self.target_network, &self.site_id);
         create_group_network(&self.foreign_network, self.foreign_site_id());
+        create_model_network(&self.site_id, FIXTURE_TARGET);
+        create_model_network(self.foreign_site_id(), FIXTURE_TARGET);
         create_model(&self.target_model, &self.site_id, managed);
         create_model(&self.foreign_model, self.foreign_site_id(), "true");
         create_application(
@@ -600,7 +637,7 @@ impl DockerResetFixture {
     }
 
     fn reset_output(&self, yes: bool) -> Output {
-        self.fresh_site_output(&["site", "reset"], yes)
+        self.fresh_site_output(&["site", "reset", "--no-auth"], yes)
     }
 
     /// Runs `subcommand` (`site reset` or `site init --replace --force`) non-interactively.
@@ -669,7 +706,12 @@ impl Drop for DockerResetFixture {
         ] {
             let _ = docker_output(&["container", "rm", "--force", container]);
         }
-        for network in [&self.target_network, &self.foreign_network] {
+        for network in [
+            &self.target_network,
+            &self.target_model_network,
+            &self.foreign_network,
+            &self.foreign_model_network,
+        ] {
             let _ = docker_output(&["network", "rm", network]);
         }
         if !self.image_was_present {
@@ -680,22 +722,21 @@ impl Drop for DockerResetFixture {
     }
 }
 
+/// Creates a running model container on its site's model network.
 fn create_model(name: &str, site_id: &str, managed: &str) {
-    create_model_for_target(name, site_id, managed, "fixture-target");
-}
-
-fn create_model_for_target(name: &str, site_id: &str, managed: &str, target: &str) {
     docker(&[
         "container",
         "create",
         "--name",
         name,
+        "--network",
+        &model_network_name(site_id, FIXTURE_TARGET),
         "--label",
         &format!("com.dotcore.managed={managed}"),
         "--label",
         &format!("com.dotcore.site={site_id}"),
         "--label",
-        &format!("com.dotcore.execution-target={target}"),
+        &format!("com.dotcore.execution-target={FIXTURE_TARGET}"),
         "--label",
         "com.dotcore.runtime.schema=6",
         "--label",
@@ -709,12 +750,43 @@ fn create_model_for_target(name: &str, site_id: &str, managed: &str, target: &st
         "--label",
         &format!("com.dotcore.workload.launch-fingerprint={}", "0".repeat(64)),
         FIXTURE_IMAGE,
-        "true",
+        "sh",
+        "-c",
+        IDLE_SCRIPT,
     ]);
+    docker(&["container", "start", name]);
+}
+
+fn model_network_name(site_id: &str, target: &str) -> String {
+    format!("dotcore_{site_id}_workloads_{target}")
+}
+
+fn create_model_network(site_id: &str, target: &str) -> String {
+    let name = model_network_name(site_id, target);
+    docker(&[
+        "network",
+        "create",
+        "--driver",
+        "bridge",
+        "--opt",
+        "com.docker.network.bridge.enable_icc=false",
+        "--label",
+        "com.dotcore.managed=true",
+        "--label",
+        &format!("com.dotcore.site={site_id}"),
+        "--label",
+        &format!("com.dotcore.execution-target={target}"),
+        "--label",
+        "com.dotcore.runtime.schema=6",
+        "--label",
+        "com.dotcore.runtime.workload-network=true",
+        &name,
+    ]);
+    name
 }
 
 fn create_group_network(name: &str, site_id: &str) {
-    create_group_network_for_target(name, site_id, "fixture-target", "app");
+    create_group_network_for_target(name, site_id, FIXTURE_TARGET, "app");
 }
 
 fn create_group_network_for_target(name: &str, site_id: &str, target: &str, group: &str) {
@@ -744,7 +816,7 @@ fn create_group_network_for_target(name: &str, site_id: &str, target: &str, grou
 }
 
 fn create_application(name: &str, network: &str, site_id: &str) {
-    create_application_for_target(name, network, site_id, "fixture-target", "app");
+    create_application_for_target(name, network, site_id, FIXTURE_TARGET, "app");
 }
 
 fn create_application_for_target(
@@ -780,11 +852,9 @@ fn create_application_for_target(
         "--label",
         "com.dotcore.runtime.unit=web",
         FIXTURE_IMAGE,
-        // A shell PID 1 that traps SIGTERM stops at once; bare `sleep` ignores it until the
-        // stop grace ends.
         "sh",
         "-c",
-        "trap 'exit 0' TERM; sleep 300 & wait $!",
+        IDLE_SCRIPT,
     ]);
     docker(&["container", "start", name]);
 }

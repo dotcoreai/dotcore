@@ -73,6 +73,10 @@ fn build(setup: &LaunchSetup<'_>, bundled: &str) -> anyhow::Result<AgentLaunch> 
     ];
 
     let mut args = Vec::new();
+    if setup.auth.is_some() {
+        // Only the recorded direct origin may receive the credential, including without a proxy.
+        args.extend(["-c".into(), "features.respect_system_proxy=false".into()]);
+    }
     for configuration in overrides {
         args.push(OsString::from("-c"));
         args.push(OsString::from(configuration));
@@ -89,8 +93,11 @@ fn build(setup: &LaunchSetup<'_>, bundled: &str) -> anyhow::Result<AgentLaunch> 
 /// Returns the provider definition as an inline TOML table. JSON strings are valid TOML basic
 /// strings, which keeps the quoting of the base URL correct.
 fn provider(setup: &LaunchSetup<'_>) -> String {
+    let auth = setup.auth.map_or_else(String::new, |auth| {
+        format!(", env_key = {}", json!(auth.key_env))
+    });
     format!(
-        "{{ name = \"Dotcore\", base_url = {}, wire_api = \"responses\" }}",
+        "{{ name = \"Dotcore\", base_url = {}, wire_api = \"responses\"{auth} }}",
         json!(setup.base_url)
     )
 }
@@ -207,6 +214,7 @@ mod tests {
         let passthrough = [OsString::from("exec"), OsString::from("hello")];
         let setup = LaunchSetup {
             base_url: "http://127.0.0.1:50052/v1".to_owned(),
+            auth: None,
             routes: vec!["chat", "code"],
             selected: "code",
             selected_context: Some(65536),

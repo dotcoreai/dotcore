@@ -1,6 +1,7 @@
 import { createElement } from "react";
 
 import { ConsoleLayout } from "@/app/console-layout";
+import { ApiKeysPage } from "@/features/api-keys/api-keys-page";
 import { AppCatalogPage } from "@/features/applications/app-catalog-page";
 import { ApplicationsPage } from "@/features/applications/applications-page";
 import { ApplicationsSection } from "@/features/applications/applications-section";
@@ -108,6 +109,10 @@ export const routes = [
       {
         path: "/preferences",
         element: createElement(PreferencesPage),
+      },
+      {
+        path: "/api-keys",
+        element: createElement(ApiKeysPage),
       },
       {
         path: "/apps",

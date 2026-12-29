@@ -6,6 +6,7 @@ import { afterEach, beforeEach, vi } from "vitest";
 
 import { setTiming, type Timing } from "@/lib/timing";
 
+import { setTestBrowserUrl } from "./browser-location";
 import { ASYNC_UTIL_TIMEOUT_MS } from "./deadlines";
 
 // One deadline policy: the test timeout and this lookup limit come from `./deadlines`. The defaults
@@ -37,15 +38,18 @@ const testTiming: Timing = Object.freeze({
   commandCountdownTickMs: 60 * 60 * 1_000,
   // An hour, so elapsed times only move in tests that drive them.
   liveElapsedTickMs: 60 * 60 * 1_000,
+  signInRetryTickMs: 1_000,
 });
 
 setTiming(testTiming);
 
 // jsdom's viewport width, which puts responsive components on their desktop layout.
 const JSDOM_DEFAULT_WIDTH = 1024;
+const defaultTestUrl = window.location.href;
 
 afterEach(() => {
   cleanup();
+  if (window.location.href !== defaultTestUrl) setTestBrowserUrl(defaultTestUrl);
   setTiming(testTiming);
   // Files share one environment, so state a test leaves on the window reaches the next file.
   delete window.__DOTCORE_CONFIG__;

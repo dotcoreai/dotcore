@@ -189,9 +189,9 @@ describe("ModelsPage table", () => {
     const friend = upstreamDeployment(template, ModelDeploymentStatus.READY);
     friend.modelDeploymentId = "upstream-friend";
     friend.modelDeploymentName = "Friend gemma";
+    friend.friendModel = true;
     friend.upstreamDesiredConfiguration = create(UpstreamModelDesiredConfigurationSchema, {
       boundary: { trustDomain: "friend.example" },
-      endpoint: { tailcatAddress: "tcp-address-credential" },
     });
     renderModelsSection({
       deployments: [

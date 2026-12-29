@@ -7,15 +7,17 @@ mod cors;
 mod inference;
 mod lifecycle;
 mod management;
+mod management_connection;
 pub mod private;
 mod share;
 
 use std::{future::Future, io, pin::Pin};
 
+use dotcore_domain::timing::Timing;
 use http::HeaderValue;
 use tracing::{Instrument, error, field, info, info_span};
 
-use crate::router::InferenceRouter;
+use crate::{access::ManagementAdmission, router::InferenceRouter};
 pub(crate) use address::BoundTransports;
 pub use address::ServerAddresses;
 pub(crate) use inference::check_hold_bounds;
@@ -30,31 +32,38 @@ pub struct Server {
 }
 
 impl Server {
-    /// Prepares opaque transport routes and listeners without product capability work.
+    /// Prepares opaque transport routes and listeners without product capability work. The
+    /// public listeners serve `public`, which the bound transports and the services must both
+    /// have or both lack, within the deadlines and limits of `timing`.
     pub(crate) async fn prepare<F>(
         transports: BoundTransports,
-        allowed_origins: Vec<HeaderValue>,
-        routes: tonic::service::Routes,
-        router: Option<InferenceRouter>,
+        public: Option<PublicServices>,
         private: Option<private::PrivateListener>,
+        timing: &Timing,
         shutdown: F,
     ) -> ServerResult<Self>
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let BoundTransports { public, .. } = transports;
+        let BoundTransports {
+            public: listeners, ..
+        } = transports;
         let (sender, receiver) = tokio::sync::watch::channel(false);
-        let (management, inference) = match (public, router) {
-            (Some(listeners), Some(router)) => (
+        let (management, inference) = match (listeners, public) {
+            (Some(listeners), Some(public)) => (
                 management::prepare(
                     listeners.management,
-                    allowed_origins,
-                    routes,
+                    public.allowed_origins,
+                    public.admission,
+                    public.routes,
+                    timing.management_entry,
                     lifecycle::wait(receiver.clone()),
                 ),
                 inference::prepare(
                     listeners.inference,
-                    router,
+                    public.router,
+                    public.inference_policy,
+                    timing.inference_entry,
                     lifecycle::wait(receiver.clone()),
                 ),
             ),
@@ -126,6 +135,16 @@ impl Server {
     }
 }
 
+/// What the site manager's public listeners serve: the management routes behind their admission,
+/// with the browser origins allowed to call them, and the inference router and its admission policy.
+pub(crate) struct PublicServices {
+    pub(crate) allowed_origins: Vec<HeaderValue>,
+    pub(crate) admission: ManagementAdmission,
+    pub(crate) routes: tonic::service::Routes,
+    pub(crate) router: InferenceRouter,
+    pub(crate) inference_policy: crate::router::http::PublicInferencePolicy,
+}
+
 /// A transport that serves nothing and ends with the server shutdown.
 fn idle_until_shutdown(
     receiver: tokio::sync::watch::Receiver<bool>,
@@ -151,7 +170,7 @@ pub enum ServerError {
     #[error("backend private listener failed")]
     Private(#[source] anyhow::Error),
 
-    #[error("the public listeners and the inference router must be supplied together")]
+    #[error("the public listeners and their services must be supplied together")]
     InconsistentTransports,
 }
 
@@ -202,9 +221,10 @@ pub(crate) async fn bind(
 #[cfg(test)]
 mod tests {
     use anyhow::anyhow;
+    use dotcore_domain::timing::Timing;
 
     #[tokio::test]
-    async fn public_listeners_without_a_router_are_rejected() {
+    async fn public_listeners_without_their_services_are_rejected() {
         let loopback: std::net::SocketAddr = "127.0.0.1:0".parse().expect("loopback address");
         let transports = super::bind(loopback, loopback)
             .await
@@ -212,10 +232,9 @@ mod tests {
 
         let result = super::Server::prepare(
             transports,
-            Vec::new(),
-            tonic::service::Routes::default(),
             None,
             None,
+            &Timing::test(),
             std::future::pending::<()>(),
         )
         .await;

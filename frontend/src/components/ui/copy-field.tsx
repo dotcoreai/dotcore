@@ -8,11 +8,14 @@ import { cn } from "@/lib/utils";
  */
 export function CopyField({
   label,
+  oneLine = false,
   prose = false,
   value,
 }: {
   /** What the value is, used in the Copy button's name and as the value's accessible name. */
   label: string;
+  /** Cuts the value off after one line, for one nobody reads before copying it. */
+  oneLine?: boolean;
   /** Shows the value as wrapped sentences rather than a code string. */
   prose?: boolean;
   value: string;
@@ -28,6 +31,8 @@ export function CopyField({
           prose
             ? "text-[13.5px] wrap-anywhere whitespace-pre-line"
             : "font-mono text-[12.5px] break-all",
+          // Zero width keeps the whole line out of the width its containers ask for.
+          oneLine && "w-0 truncate",
         )}
       >
         {value}

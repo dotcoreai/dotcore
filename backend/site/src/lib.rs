@@ -35,3 +35,10 @@ pub mod worker_channels;
 pub const SITE_FILE: &str = "site.yaml";
 /// File name for the server-local binding to an already declared SiteNode.
 pub const NODE_FILE: &str = "node.yaml";
+
+/// Private directory containing the site's authentication records.
+pub const ACCESS_DIRECTORY: &str = "access";
+/// Site authentication policy and administrator record.
+pub const USERS_FILE: &str = "users.json";
+/// Sessions saved across manager restarts.
+pub const SESSIONS_FILE: &str = "sessions.json";

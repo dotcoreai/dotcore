@@ -25,6 +25,8 @@ Under **Models**, open a deployment to check its state, change settings or pause
 
 A route is the name your tools ask for. Each model you deploy gets one. Find them under **Routes**, where **Connect** shows how to hook up a tool.
 
+On a protected site, new routes require an API key by default. You can change **Require API key** when deploying a model or editing a route. An open route lets anyone who can reach the site use every model it can select, including fallbacks. If an upstream charges per request, you pay for those calls.
+
 A route can list fallback models: when the first one can't answer, the next one does. [Scheduling](scheduling.md#using-both-and-routes) says what happens when the first one is asleep.
 
 To put several models behind one name, use **Create route**.
@@ -46,6 +48,8 @@ Your shares are under **Shares**, in **Models**, where you can see their use and
 ### Use a friend's model
 
 New to Dotcore? Run the install command in your friend's message. It installs Dotcore and adds the model. If you already use Dotcore, you can paste the whole message or the share string on any console page outside a text box or in **Add from a friend**, next to **Connect upstream**, or run `dotc model share add`.
+
+Before adding a friend's model to an open site or route, confirm that everyone who can reach your site may use it. For an unattended add, see `dotc model share add --help`.
 
 Your friend's model gets a route like your other models. If another model already uses the suggested route name, Dotcore adds a suffix. Adding the same share again shows the existing model instead of adding a second copy.
 

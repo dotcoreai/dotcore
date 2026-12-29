@@ -27,6 +27,12 @@ if test -f "$TEST_HELD"; then
   printf 'cannot reset site at %s; stop the backend and retry\n' "$DOTCORE_SITE_DIR" >&2
   exit 1
 fi
+for argument in "$@"; do
+  if test "$argument" = --interactive; then
+    printf 'Continue setup? ' >&2
+    read -r answer && test "$answer" = yes || exit 130
+  fi
+done
 printf 'Site reset\n'
 `);
   await writeFile(path.join(bin, "process-compose"), `#!/bin/sh
@@ -50,6 +56,7 @@ done
     DOTCORE_SITE_DIR: site,
     DOTCORE_CATALOG_DIR: catalog,
     DOTCORE_MACHINE_HOST: "192.0.2.44",
+    DOTCORE_BACKEND_RUN_MODE: "dev",
     PC_SOCKET_PATH: path.join(root, "process-compose.sock"),
     TEST_CALLS: calls,
     TEST_HELD: held,
@@ -62,22 +69,49 @@ done
     env: { ...environment, ...overrides },
   });
   const run = (...arguments_) => runWith({}, ...arguments_);
-  return { calls, catalog, environment, held, run, runWith, site };
+  const runInTerminal = (command, replies, ...args) => {
+    const result = spawnSync("python3", [path.join(repositoryRoot, "dev/recipe-test-pty.py"), "just", "dev::" + command, ...args], {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: { ...environment, TERM: "dumb" },
+      input: JSON.stringify(replies),
+    });
+    if (result.error) throw result.error;
+    return result;
+  };
+  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+  return { calls, held, prefix, run, runInTerminal, runWith, site };
 }
 
+test("site initialization and reset behave alike for every backend build", async (t) => {
+  const { held, runWith } = await fixture(t);
+
+  for (const command of ["site-init", "site-reset"]) {
+    for (const mode of ["nix", "dev", "dev-release", undefined]) {
+      const result = runWith({ DOTCORE_BACKEND_RUN_MODE: mode }, command, "simulated", "docker");
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, "Site reset\n");
+    }
+  }
+
+  await writeFile(held, "held");
+  const failed = runWith({ DOTCORE_BACKEND_RUN_MODE: "nix" }, "site-reset", "simulated", "docker");
+  assert.notEqual(failed.status, 0);
+  assert.equal(failed.stdout, "");
+});
+
 test("site-reset delegates one exact workspace reset to dotc", async (t) => {
-  const { calls, catalog, run, site } = await fixture(t);
+  const { calls, prefix, run } = await fixture(t);
 
   const reset = run("site-reset", "simulated", "docker");
 
   assert.equal(reset.status, 0, reset.stderr);
   assert.equal(reset.stdout, "Site reset\n");
-  assert.equal(await readFile(calls, "utf8"), `dotc <site> <reset> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44> <--inference> <simulated> <--applications> <docker> <--non-interactive>\n`);
+  assert.equal(await readFile(calls, "utf8"), `${prefix("reset")} <--inference> <simulated> <--applications> <docker> <--non-interactive> <--no-auth>\n`);
 });
 
 test("site-init and site-reset declare Apple inference ephemeral and leave other choices untouched", async (t) => {
-  const { calls, catalog, run, site } = await fixture(t);
-  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+  const { calls, prefix, run } = await fixture(t);
 
   for (const command of ["site-init", "site-reset"]) {
     const result = run(command, "apple", "docker");
@@ -87,30 +121,28 @@ test("site-init and site-reset declare Apple inference ephemeral and leave other
   assert.equal(init.status, 0, init.stderr);
 
   assert.equal(await readFile(calls, "utf8"), [
-    `${prefix("init")} <--inference> <apple> <--applications> <docker> <--non-interactive> <--native-workload-lifetime> <ephemeral>`,
-    `${prefix("reset")} <--inference> <apple> <--applications> <docker> <--non-interactive> <--native-workload-lifetime> <ephemeral>`,
-    `${prefix("init")} <--inference> <simulated> <--applications> <docker> <--non-interactive>`,
+    `${prefix("init")} <--inference> <apple> <--applications> <docker> <--non-interactive> <--native-workload-lifetime> <ephemeral> <--no-auth>`,
+    `${prefix("reset")} <--inference> <apple> <--applications> <docker> <--non-interactive> <--native-workload-lifetime> <ephemeral> <--no-auth>`,
+    `${prefix("init")} <--inference> <simulated> <--applications> <docker> <--non-interactive> <--no-auth>`,
     "",
   ].join("\n"));
 });
 
 test("site-init and site-reset pass simulated hardware to dotc as inference choices", async (t) => {
-  const { calls, catalog, run, site } = await fixture(t);
-  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+  const { calls, prefix, run } = await fixture(t);
 
   assert.equal(run("site-init", "simulated:rtx-5090,simulated:rtx-4090", "docker").status, 0);
   assert.equal(run("site-reset", "simulated:mac-64g", "none").status, 0);
 
   assert.equal(await readFile(calls, "utf8"), [
-    `${prefix("init")} <--inference> <simulated:rtx-5090> <--inference> <simulated:rtx-4090> <--applications> <docker> <--non-interactive>`,
-    `${prefix("reset")} <--inference> <simulated:mac-64g> <--applications> <none> <--non-interactive>`,
+    `${prefix("init")} <--inference> <simulated:rtx-5090> <--inference> <simulated:rtx-4090> <--applications> <docker> <--non-interactive> <--no-auth>`,
+    `${prefix("reset")} <--inference> <simulated:mac-64g> <--applications> <none> <--non-interactive> <--no-auth>`,
     "",
   ].join("\n"));
 });
 
 test("site-init and site-reset expand comma-separated choices into repeated flags", async (t) => {
-  const { calls, catalog, run, site } = await fixture(t);
-  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+  const { calls, prefix, run } = await fixture(t);
 
   for (const [command, inference, applications] of [
     ["site-init", "nvidia, apple", "docker,simulated,"],
@@ -121,26 +153,78 @@ test("site-init and site-reset expand comma-separated choices into repeated flag
   }
 
   assert.equal(await readFile(calls, "utf8"), [
-    `${prefix("init")} <--inference> <nvidia> <--inference> <apple> <--applications> <docker> <--applications> <simulated> <--non-interactive> <--native-workload-lifetime> <ephemeral>`,
-    `${prefix("reset")} <--inference> <simulated> <--applications> <none> <--non-interactive>`,
+    `${prefix("init")} <--inference> <nvidia> <--inference> <apple> <--applications> <docker> <--applications> <simulated> <--non-interactive> <--native-workload-lifetime> <ephemeral> <--no-auth>`,
+    `${prefix("reset")} <--inference> <simulated> <--applications> <none> <--non-interactive> <--no-auth>`,
     "",
   ].join("\n"));
 });
 
-test("site-init and site-reset ask for the choices when none are given", async (t) => {
-  const { calls, catalog, run, site } = await fixture(t);
-  const prefix = (command) => `dotc <site> <${command}> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44>`;
+test("site-init and site-reset can request authentication during guided or explicit setup", async (t) => {
+  const { calls, prefix, runInTerminal } = await fixture(t);
 
   for (const command of ["site-init", "site-reset"]) {
-    const result = run(command);
-    assert.equal(result.status, 0, result.stderr);
+    const guided = runInTerminal(command, [["Continue setup? ", "yes\n"]], "--auth");
+    assert.equal(guided.status, 0, guided.stdout + guided.stderr);
+    const explicit = runInTerminal(command, [], "--auth", "apple", "docker");
+    assert.equal(explicit.status, 0, explicit.stdout + explicit.stderr);
+  }
+
+  assert.equal(await readFile(calls, "utf8"), ["init", "reset"].map((command) =>
+    `${prefix(command)} <--interactive> <--auth>\n` +
+    `${prefix(command)} <--inference> <apple> <--applications> <docker> <--native-workload-lifetime> <ephemeral> <--auth>\n`
+  ).join(""));
+});
+
+test("protected setup requires a terminal before running dotc", async (t) => {
+  const { calls, run } = await fixture(t);
+
+  for (const command of ["site-init", "site-reset"]) {
+    const result = run(command, "--auth", "simulated", "docker");
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /--auth requires a terminal/);
+  }
+  await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
+});
+
+test("site-enable-auth sets the administrator without resetting the site", async (t) => {
+  const { calls, run, site } = await fixture(t);
+  const result = run("site-enable-auth");
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(await readFile(calls, "utf8"), `dotc <site> <administrator> <--site-dir> <${site}>\n`);
+});
+
+test("terminal recipes delegate guided setup and reset confirmation to dotc with authentication off", async (t) => {
+  const { calls, prefix, runInTerminal } = await fixture(t);
+
+  for (const command of ["site-init", "site-reset"]) {
+    const result = runInTerminal(command, [["Continue setup? ", "yes\n"]]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
   }
 
   assert.equal(await readFile(calls, "utf8"), [
-    `${prefix("init")} <--interactive>`,
-    `${prefix("reset")} <--interactive>`,
+    `${prefix("init")} <--interactive> <--no-auth>`,
+    `${prefix("reset")} <--interactive> <--no-auth>`,
     "",
   ].join("\n"));
+});
+
+test("site-reset propagates cancellation from guided setup", async (t) => {
+  const { runInTerminal } = await fixture(t);
+  const result = runInTerminal("site-reset", [["Continue setup? ", "no\n"]]);
+  assert.equal(result.status, 130, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /Site reset/);
+});
+
+test("no-argument recipes require a terminal before running dotc", async (t) => {
+  const { calls, run } = await fixture(t);
+
+  for (const command of ["site-init", "site-reset"]) {
+    const result = run(command);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /pass both inference and applications/);
+  }
+  await assert.rejects(readFile(calls, "utf8"), { code: "ENOENT" });
 });
 
 test("site-init and site-reset refuse exactly one of the choices before running dotc", async (t) => {
@@ -159,8 +243,8 @@ test("site-init and site-reset refuse exactly one of the choices before running 
 });
 
 test("site-reset forwards --yes and --skip-runtime-cleanup only for the value 1", async (t) => {
-  const { calls, catalog, runWith, site } = await fixture(t);
-  const command = `dotc <site> <reset> <--site-dir> <${site}> <--catalog-dir> <${catalog}> <--host> <192.0.2.44> <--inference> <simulated> <--applications> <docker> <--non-interactive>`;
+  const { calls, prefix, runWith } = await fixture(t);
+  const command = `${prefix("reset")} <--inference> <simulated> <--applications> <docker> <--non-interactive> <--no-auth>`;
 
   for (const value of ["1", "0"]) {
     const reset = runWith({ DOTCORE_YES: value, DOTCORE_SKIP_RUNTIME_CLEANUP: value }, "site-reset", "simulated", "docker");

@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import type { ModelClient } from "@/api/model-client";
+import { deploymentExposure } from "@/features/models/deployment-exposure";
 import type { ModelDeployment } from "@/gen/dotcore/model/v1/deployment_pb";
 
 import { acceptDeployment, type AcceptedDeploymentHandlers } from "./accepted-deployment";
@@ -23,7 +24,7 @@ export function useFriendModelAdd({
 
   const add = async (values: FriendModelValues): Promise<AddedFriendModel> => {
     const response = await client.model.createModelDeployment({
-      exposure: { kind: { case: "direct", value: { routeName: values.routeName } } },
+      exposure: deploymentExposure({ exposure: "direct", ...values }, values.routeName),
       source: { case: "shared", value: { shareString: values.shareString } },
     });
     if (!response.deployment) {

@@ -7,12 +7,23 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 export default function (pi: ExtensionAPI) {
   const raw = process.env.DOTCORE_PI_PROVIDER;
   if (!raw) return;
-  const { baseUrl, models } = JSON.parse(raw);
-  pi.registerProvider("dotcore", {
+  const { baseUrl, models, id = "dotcore", keyEnv } = JSON.parse(raw);
+  // Pi's OpenAI client requires a key. Make its generated header visible to the hook
+  // so only this launch's placeholder is removed, never a key supplied by the caller.
+  const placeholder = keyEnv ? undefined : crypto.randomUUID();
+  if (placeholder) {
+    pi.on("before_provider_headers", ({ headers }) => {
+      if (headers.Authorization === `Bearer ${placeholder}`) {
+        headers.Authorization = null;
+      }
+    });
+  }
+
+  pi.registerProvider(id, {
     name: "Dotcore",
     baseUrl,
-    // Pi requires a key; the inference API has no authentication and ignores it.
-    apiKey: "none",
+    apiKey: keyEnv ? `$${keyEnv}` : placeholder,
+    authHeader: !keyEnv,
     api: "openai-completions",
     models: models.map((id: string) => ({
       id,

@@ -1743,6 +1743,7 @@ fn shared_route() -> InferenceRoute {
         ],
         sleeping_member_policy: SleepingMemberPolicy::WaitForWake as i32,
         generation: 7,
+        ..Default::default()
     }
 }
 

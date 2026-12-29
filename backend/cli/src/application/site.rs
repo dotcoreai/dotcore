@@ -8,6 +8,7 @@
 use dotcore_proto::dotcore::{
     application::v1::{
         ApplicationDeployment, ApplicationTargetOption, CreateApplicationDeploymentRequest,
+        GetApplicationDeploymentDefaultsRequest, GetApplicationDeploymentDefaultsResponse,
         ListApplicationTargetsRequest,
     },
     catalog::v1::{Application, ListApplicationsRequest},
@@ -31,6 +32,11 @@ pub(super) trait AppSite: Sync {
         application_id: String,
     ) -> BoxFuture<'_, Result<Vec<ApplicationTargetOption>, Status>>;
 
+    /// Site-resolved deployment defaults and warnings.
+    fn deployment_defaults(
+        &self,
+        application_id: String,
+    ) -> BoxFuture<'_, Result<GetApplicationDeploymentDefaultsResponse, Status>>;
     /// Every configured execution target, with its names and devices.
     fn configured_targets(&self) -> BoxFuture<'_, Result<Vec<ConfiguredExecutionTarget>, Status>>;
 
@@ -70,6 +76,20 @@ impl AppSite for Manager {
         })
     }
 
+    fn deployment_defaults(
+        &self,
+        application_id: String,
+    ) -> BoxFuture<'_, Result<GetApplicationDeploymentDefaultsResponse, Status>> {
+        Box::pin(async move {
+            Ok(self
+                .applications()
+                .get_application_deployment_defaults(GetApplicationDeploymentDefaultsRequest {
+                    application_id,
+                })
+                .await?
+                .into_inner())
+        })
+    }
     fn configured_targets(&self) -> BoxFuture<'_, Result<Vec<ConfiguredExecutionTarget>, Status>> {
         Box::pin(async move {
             Ok(self

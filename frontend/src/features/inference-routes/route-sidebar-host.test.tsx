@@ -42,7 +42,7 @@ describe("RouteSidebarHost", () => {
       within(panel)
         .getAllByRole("heading", { level: 2 })
         .map((heading) => heading.textContent),
-    ).toEqual(["chat", "Routing", "Requests", "Shares", "Details"]);
+    ).toEqual(["chat", "Routing", "Requests", "Details", "Shares"]);
     expect(
       within(panel).getByRole("listitem", { name: "Local model, Not reported" }),
     ).toBeVisible();

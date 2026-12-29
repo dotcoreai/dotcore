@@ -838,6 +838,30 @@ test("exec runs a shell command in the remote workspace and returns its status",
   assert.equal(await main(["exec", "loop", "exit 3"], failing), 3);
 });
 
+test("exec feeds a local file to the command's input without putting it in any command line", needsJj, async (t) => {
+  const f = await fixture(t);
+  assert.equal(await main(["sync", "loop"], f.io()), 0);
+  const file = path.join(f.local, "..", "input");
+  await writeFile(file, "made-up-secret\nsecond line\n");
+
+  const io = f.io();
+  const commands = [];
+  const { exec } = io.transport;
+  io.transport = { ...io.transport, exec: (host, command, handlers) => (commands.push(command), exec(host, command, handlers)) };
+
+  assert.equal(await main(["exec", "--stdin-file", file, "loop", "cat"], io), 0, io.err);
+  assert.equal(io.out, "made-up-secret\nsecond line\n");
+  const payload = Buffer.from(/remote-run ([A-Za-z0-9+/=]+)/.exec(commands[0])[1], "base64").toString();
+  assert.doesNotMatch(`${commands[0]}${payload}`, /made-up-secret/);
+
+  // A command that reads nothing still ends.
+  assert.equal(await main(["exec", "--stdin-file", file, "loop", "exit 4"], f.io()), 4);
+
+  const missing = f.io();
+  assert.equal(await main(["exec", "--stdin-file", `${file}.none`, "loop", "cat"], missing), TOOL_FAILURE_EXIT);
+  assert.match(missing.err, /cannot read .*input\.none/);
+});
+
 test("logs, tail and wait read a finished run's recorded output and status", needsJj, async (t) => {
   const f = await fixture(t);
   assert.equal(await main(["run", "loop", "fail", "x"], f.io()), 7);

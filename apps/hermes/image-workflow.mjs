@@ -31,14 +31,17 @@ const WORKLOAD = "dotcore-hermes-image-test";
 const TIMEOUT_MS = 120_000;
 const POLL_MS = 1_000;
 const INFERENCE_URL = "http://127.0.0.1:50052/v1";
+const INFERENCE_KEY_ENV = "HERMES_INFERENCE_API_KEY";
+process.env[INFERENCE_KEY_ENV] = "fixture-inference-key";
 const ROUTE = "fixture-route-1.5";
-// Startup values the wrapper refuses before Hermes runs, as [inference url, model].
+// Values refused before Hermes runs, as [inference URL, model, optional missing-key flag].
 const INVALID_STARTUPS = [
   ["", ROUTE],
   ["ftp://127.0.0.1:50052/v1", ROUTE],
   ["http://127.0.0.1:50052/v1/extra", ROUTE],
   ['http://127.0.0.1:50052/"/v1', ROUTE],
   [INFERENCE_URL, "Fixture route"],
+  [INFERENCE_URL, ROUTE, true],
 ];
 // The login the catalog binds for the dashboard. The password stands in for the one a deployment
 // passes.
@@ -91,7 +94,7 @@ async function verifyStartup() {
     await writeFile(path.join(bin, "hermes"), "#!/bin/sh\nexit 0\n");
     await chmod(path.join(bin, "hermes"), 0o755);
 
-    const start = (inferenceUrl, model) =>
+    const start = (inferenceUrl, model, missingKey = false) =>
       runDocker(
         [
           "run",
@@ -106,6 +109,8 @@ async function verifyStartup() {
           `HERMES_INFERENCE_BASE_URL=${inferenceUrl}`,
           "--env",
           `HERMES_MODEL=${model}`,
+          "--env",
+          missingKey ? `${INFERENCE_KEY_ENV}=` : INFERENCE_KEY_ENV,
           IMAGE,
           "-c",
           "PATH=/dotcore-test/bin:$PATH exec /usr/local/bin/dotcore-hermes-start hermes gateway run",
@@ -117,8 +122,8 @@ async function verifyStartup() {
       commandOutput(start(INFERENCE_URL, model));
       await verifyStartupFiles(data, model);
     }
-    for (const [inferenceUrl, model] of INVALID_STARTUPS) {
-      const result = start(inferenceUrl, model);
+    for (const [inferenceUrl, model, missingKey] of INVALID_STARTUPS) {
+      const result = start(inferenceUrl, model, missingKey);
       if (result.status !== 64) {
         throw new Error(
           `Hermes startup answered ${JSON.stringify([inferenceUrl, model])} with exit ${result.status}, expected 64.`,
@@ -142,7 +147,7 @@ async function verifyStartupFiles(data, model) {
     config !== expectedConfig(model)
   ) {
     throw new Error(
-      `Hermes startup did not keep unrelated data and write its configuration:\n${config}`,
+      "Hermes startup did not keep unrelated data and write its configuration.",
     );
   }
   if (entries.some((entry) => entry.startsWith(".config.yaml."))) {
@@ -164,6 +169,8 @@ async function verifyGateway() {
       WORKLOAD,
       "--env",
       `HERMES_INFERENCE_BASE_URL=${INFERENCE_URL}`,
+      "--env",
+      INFERENCE_KEY_ENV,
       "--env",
       `HERMES_MODEL=${ROUTE}`,
       "--env",
@@ -356,7 +363,7 @@ auxiliary:
 providers:
   dotcore:
     base_url: "${INFERENCE_URL}"
-    api_key: "dotcore-no-key"
+    api_key: "\${HERMES_INFERENCE_API_KEY}"
 ${route}`;
 }
 
@@ -364,7 +371,12 @@ const PYTHON = "/opt/hermes/.venv/bin/python3";
 
 const MODEL_SELECTION_SCRIPT = String.raw`
 import json
+import os
+from hermes_cli.config import load_config
 from hermes_cli.inventory import build_models_payload, load_picker_context
+
+if load_config()["providers"]["dotcore"]["api_key"] != os.environ["HERMES_INFERENCE_API_KEY"]:
+    raise SystemExit("Hermes did not read the inference key from its environment.")
 
 payload = build_models_payload(load_picker_context(), max_models=50)
 row = next((entry for entry in payload["providers"] if entry["slug"] == "dotcore"), {})

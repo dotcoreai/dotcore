@@ -76,7 +76,7 @@ async fn a_removed_worker_is_forgotten_by_the_restarted_manager_and_can_rejoin()
     assert!(pin.is_file());
 
     // Offline removal with forget, on the stopped site.
-    harness.manager_mut().shutdown();
+    harness.manager_mut().shutdown().await;
     harness.worker_mut().stop();
     let removal = {
         let site = OfflineSite::open(
@@ -143,7 +143,7 @@ async fn a_removed_worker_is_forgotten_by_the_restarted_manager_and_can_rejoin()
     );
 
     // A node of the same name joins a fresh folder and serves a model again.
-    harness.manager_mut().shutdown();
+    harness.manager_mut().shutdown().await;
     harness.worker_mut().stop();
     let joined = harness.rejoin_worker();
     assert_eq!(joined.node_id, WORKER_NODE_ID);
@@ -206,7 +206,7 @@ async fn a_declared_worker_without_its_pin_cannot_authenticate_and_the_manager_k
     );
 
     // Only the pin goes, as after a removal that stopped halfway.
-    harness.manager_mut().shutdown();
+    harness.manager_mut().shutdown().await;
     harness.worker_mut().stop();
     fs::remove_file(
         manager_root
@@ -383,9 +383,7 @@ async fn remove_machine(
     node_id: &str,
     forget_deployments: bool,
 ) -> Option<remove_machine_response::Outcome> {
-    SiteMembershipServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager membership API connection")
+    SiteMembershipServiceClient::new(support::management::management_channel(manager_address).await)
         .remove_machine(RemoveMachineRequest {
             node_id: node_id.to_owned(),
             forget_deployments,

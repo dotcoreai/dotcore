@@ -45,6 +45,7 @@ use dotcore_site::{
 };
 
 use serde::Serialize;
+use tonic::Code;
 
 use super::{Notices, boxed, fingerprint_facts, fingerprint_grid, lend, progress, write_stdout};
 use crate::{
@@ -72,21 +73,16 @@ const APPROVAL_NOTICE: &str = "Waiting for approval on the manager...";
 const MANAGER_HOST_HINT: &str =
     "pass --manager-host <address or host name this machine reaches the manager at>";
 
-/// Hint shown when the manager reached closes the connection before admitting the machine.
-const CONNECTION_CLOSED_HINT: &str = "the token may have expired or already been used; get a new \
-     command from the console's Add machine or `dotc node add`, and keep it open on the manager \
+/// Hint shown when the manager reached doesn't admit the machine with its token.
+const DEAD_TOKEN_HINT: &str = "the token may have expired or already been used; get a new \
+     token from the console's Add machine or `dotc node add`, and keep it open on the manager \
      until this machine joins";
 
-/// Arguments of `dotc node join`. The token comes from `--token`, `--token-file`, or a hidden
-/// prompt.
+/// Arguments of `dotc node join`. The token is a secret, so it comes from a file or a hidden
+/// prompt, never from the command line.
 #[derive(Debug, Args)]
 pub struct NodeJoinArgs {
-    /// Join token printed by `dotc node add`; otherwise --token-file, otherwise a hidden
-    /// prompt. It is visible to other users on this machine while the command runs.
-    #[arg(long, value_name = "TOKEN", conflicts_with = "token_file")]
-    pub token: Option<String>,
-
-    /// File holding the join token; otherwise --token, otherwise a hidden prompt.
+    /// File holding the join token printed by `dotc node add`; otherwise a hidden prompt.
     #[arg(long, value_name = "PATH", value_parser = parse_absolute_path)]
     pub token_file: Option<PathBuf>,
 
@@ -267,7 +263,7 @@ struct JoinRun {
 
 async fn join_new_site(
     arguments: NodeJoinArgs,
-    token: JoinToken,
+    mut token: JoinToken,
     site_dir: PathBuf,
     command: &StartCommand,
     mut terminal: Option<&mut dyn Terminal>,
@@ -305,6 +301,13 @@ async fn join_new_site(
     let folder = loop {
         match connection.join(&proposal, &key, &site_dir).await {
             Ok(folder) => break folder,
+            Err(error) if is_refused_token(&error) && arguments.token_file.is_none() => {
+                let Some(terminal) = lend(&mut terminal) else {
+                    return Err(join_failure(error));
+                };
+                let replacement = prompt_replacement_token(terminal)?;
+                connection = reconnect(&mut token, replacement, &arguments, terminal, run).await?;
+            }
             Err(NodeJoinError::DuplicateName(status)) if terminal.is_some() => {
                 let terminal = lend(&mut terminal).expect("checked by the guard");
                 terminal.prompt_context(&Message::Error(status.message().to_owned()))?;
@@ -335,8 +338,8 @@ async fn join_new_site(
 /// already holds the node's identity, targets, and private port.
 async fn rejoin_site(
     arguments: NodeJoinArgs,
-    token: JoinToken,
-    folder: RejoiningNodeFolder,
+    mut token: JoinToken,
+    mut folder: RejoiningNodeFolder,
     command: &StartCommand,
     mut terminal: Option<&mut dyn Terminal>,
     run: JoinRun,
@@ -366,10 +369,23 @@ async fn rejoin_site(
     } else if format == OutputFormat::Yaml {
         progress(APPROVAL_NOTICE);
     }
-    let joined = connection
-        .rejoin(&proposal, &folder)
-        .await
-        .map_err(join_failure)?;
+    let joined = loop {
+        match connection.rejoin(&proposal, &folder).await {
+            Ok(joined) => break joined,
+            Err(error) if is_refused_token(&error) && arguments.token_file.is_none() => {
+                let Some(terminal) = lend(&mut terminal) else {
+                    return Err(join_failure(error));
+                };
+                let replacement = prompt_replacement_token(terminal)?;
+                // The folder is checked against the token again, which may name another site.
+                let root = folder.root().to_owned();
+                drop(folder);
+                folder = open_rejoining_folder(&root, &replacement, arguments.name.as_deref())?;
+                connection = reconnect(&mut token, replacement, &arguments, terminal, run).await?;
+            }
+            Err(error) => return Err(join_failure(error)),
+        }
+    };
     drop(folder);
 
     warn_about_addresses(&joined, &connection, lend(&mut terminal)).await?;
@@ -428,6 +444,49 @@ fn ignored_rejoin_flags(arguments: &NodeJoinArgs) -> Option<String> {
     .filter_map(|(flag, given)| given.then_some(flag))
     .collect();
     (!flags.is_empty()).then(|| flags.join(", "))
+}
+
+async fn reconnect(
+    approved: &mut JoinToken,
+    replacement: JoinToken,
+    arguments: &NodeJoinArgs,
+    terminal: &mut dyn Terminal,
+    run: JoinRun,
+) -> anyhow::Result<JoinConnection> {
+    let connection =
+        connect_to_manager(&replacement, arguments.manager_host.clone(), run.timing).await?;
+    announce_connection(&connection, Some(terminal), run.format)?;
+    approve_replacement(approved, replacement, terminal)?;
+    Ok(connection)
+}
+
+fn approve_replacement(
+    approved: &mut JoinToken,
+    replacement: JoinToken,
+    terminal: &mut dyn Terminal,
+) -> anyhow::Result<()> {
+    // The handshake verifies both IDs and certificate pins. The listener address and
+    // one-time secret can change even when the destination stays the same.
+    if approved.site_id != replacement.site_id
+        || approved.manager_node_id != replacement.manager_node_id
+        || approved.site_ca_sha256 != replacement.site_ca_sha256
+        || approved.manager_certificate_sha256 != replacement.manager_certificate_sha256
+    {
+        terminal.prompt_context(&Message::KeyValues(vec![(
+            "manager certificate".to_owned(),
+            replacement.manager_certificate_sha256.as_str().to_owned(),
+        )]))?;
+        anyhow::ensure!(
+            terminal.confirm(&ConfirmPrompt::new(
+                "Send the proposal to this new destination?",
+                false,
+            ))?,
+            "join cancelled; proposal not resent"
+        );
+    }
+
+    *approved = replacement;
+    Ok(())
 }
 
 /// Shows which site and manager the token reached: next to the prompts on the terminal, and on
@@ -581,14 +640,11 @@ fn offer_start(
     Ok(None)
 }
 
-/// Reads the token from `--token`, the token file, or a hidden prompt, in that order.
+/// Reads the token from the token file, or asks for it at a hidden prompt.
 fn read_token(
     arguments: &NodeJoinArgs,
     terminal: Option<&mut dyn Terminal>,
 ) -> anyhow::Result<JoinToken> {
-    if let Some(text) = &arguments.token {
-        return JoinToken::parse(text.trim()).context("--token holds an invalid token");
-    }
     if let Some(path) = &arguments.token_file {
         warn_when_readable_by_others(path, &mut Notices::new(terminal))?;
         let text = std::fs::read_to_string(path)
@@ -597,9 +653,14 @@ fn read_token(
     }
     let Some(terminal) = terminal else {
         anyhow::bail!(
-            "no join token; pass --token or --token-file, or run in a terminal to enter it"
+            "no join token; pass --token-file, or run in a terminal without --yes to enter it"
         );
     };
+    prompt_token(terminal)
+}
+
+/// Asks for the token at a hidden prompt until it parses.
+fn prompt_token(terminal: &mut dyn Terminal) -> anyhow::Result<JoinToken> {
     loop {
         let text = terminal.secret(&InputPrompt::new("Join token (hidden)"))?;
         match JoinToken::parse(text.trim()) {
@@ -610,6 +671,17 @@ fn read_token(
             )))?,
         }
     }
+}
+
+/// Says the manager refused the token and asks for a new one.
+fn prompt_replacement_token(terminal: &mut dyn Terminal) -> anyhow::Result<JoinToken> {
+    terminal.prompt_context(&Message::Error(
+        "the manager refused this join token; it may have expired or already been used".to_owned(),
+    ))?;
+    terminal.prompt_context(&Message::Hint(
+        "Get a new one from the console's Add machine or `dotc node add`".to_owned(),
+    ))?;
+    prompt_token(terminal)
 }
 
 fn warn_when_readable_by_others(path: &Path, notices: &mut Notices<'_>) -> anyhow::Result<()> {
@@ -825,6 +897,12 @@ fn show_fingerprint(
     Ok(())
 }
 
+/// Reports whether the manager refused the token itself, as it does one that expired, was used
+/// or was cancelled, so another token can succeed.
+fn is_refused_token(error: &NodeJoinError) -> bool {
+    matches!(error, NodeJoinError::Join(status) if status.code() == Code::Unauthenticated)
+}
+
 /// Adds the command the operator should run next to a join failure.
 fn join_failure(error: NodeJoinError) -> anyhow::Error {
     let hint = match &error {
@@ -834,7 +912,8 @@ fn join_failure(error: NodeJoinError) -> anyhow::Error {
         NodeJoinError::Connect(_) if is_unreachable(&error) => MANAGER_HOST_HINT,
         // The manager closes the connection without a reason for a token it doesn't hold, so an
         // expired or used token looks like any other refused connection here.
-        NodeJoinError::Connect(_) => CONNECTION_CLOSED_HINT,
+        NodeJoinError::Connect(_) => DEAD_TOKEN_HINT,
+        _ if is_refused_token(&error) => DEAD_TOKEN_HINT,
         NodeJoinError::DuplicateName(_) => {
             "choose another name with --name, or if this machine replaces that node, run \
              `dotc node remove <node name>` on the manager and join again"
@@ -923,7 +1002,7 @@ mod tests {
             ScriptedAnswer::Secret(format!("  {}\n", token.encode())),
         ]);
 
-        let read = read_token_without_environment(&arguments, &mut terminal);
+        let read = read_token(&arguments, Some(&mut terminal)).expect("token");
 
         assert_eq!(read.encode(), token.encode());
         assert!(
@@ -937,43 +1016,13 @@ mod tests {
     }
 
     #[test]
-    fn the_token_flag_is_used_without_prompting() {
-        let token = token();
-        let mut arguments = arguments();
-        arguments.token = Some(format!(" {} ", token.encode()));
-        let mut terminal = ScriptedTerminal::interactive([]);
-
-        let read = read_token(&arguments, Some(&mut terminal)).expect("token");
-
-        assert_eq!(read.encode(), token.encode());
-        assert!(terminal.prompts().is_empty());
-    }
-
-    #[test]
-    fn a_missing_token_without_a_terminal_names_both_flags() {
+    fn a_missing_token_without_a_terminal_names_the_token_file_flag() {
         let error = read_token(&arguments(), None).expect_err("no token");
 
         assert_eq!(
             error.to_string(),
-            "no join token; pass --token or --token-file, or run in a terminal to enter it"
+            "no join token; pass --token-file, or run in a terminal without --yes to enter it"
         );
-    }
-
-    #[test]
-    fn token_and_token_file_conflict() {
-        #[derive(clap::Parser)]
-        struct Cli {
-            #[command(flatten)]
-            join: NodeJoinArgs,
-        }
-        use clap::Parser;
-
-        let error =
-            Cli::try_parse_from(["cli", "--token", "dcjoin1.x", "--token-file", "/tmp/token"])
-                .err()
-                .expect("conflict");
-
-        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
     }
 
     #[test]
@@ -1024,6 +1073,55 @@ mod tests {
     }
 
     #[test]
+    fn declining_a_changed_destination_keeps_the_original_approval() {
+        let mut site = token();
+        site.site_id = "another-site".to_owned();
+        let mut manager = token();
+        manager.manager_node_id = "another-manager".to_owned();
+        let mut authority = token();
+        authority.site_ca_sha256 = CertificateFingerprint::from_bytes([3; 32]);
+        let mut certificate = token();
+        certificate.manager_certificate_sha256 = CertificateFingerprint::from_bytes([4; 32]);
+
+        for replacement in [site, manager, authority, certificate] {
+            let mut approved = token();
+            let original = approved.encode();
+            let mut terminal = ScriptedTerminal::interactive([ScriptedAnswer::Confirm(false)]);
+
+            let error = approve_replacement(&mut approved, replacement, &mut terminal)
+                .expect_err("declined destination");
+
+            assert_eq!(error.to_string(), "join cancelled; proposal not resent");
+            assert!(approved.encode() == original);
+            assert_eq!(
+                terminal.prompts(),
+                [ScriptedPrompt::Confirm(ConfirmPrompt::new(
+                    "Send the proposal to this new destination?",
+                    false
+                ))]
+            );
+        }
+    }
+
+    #[test]
+    fn a_fresh_token_for_the_last_approved_destination_needs_no_prompt() {
+        let mut approved = token();
+        let mut replacement = token();
+        replacement.site_id = "another-site".to_owned();
+        let mut fresh = token_at(50054);
+        fresh.site_id.clone_from(&replacement.site_id);
+        let mut terminal = ScriptedTerminal::interactive([ScriptedAnswer::Confirm(true)]);
+
+        approve_replacement(&mut approved, replacement, &mut terminal).expect("approved change");
+        assert_eq!(approved.site_id, fresh.site_id);
+        assert_eq!(terminal.prompts().len(), 1);
+
+        approve_replacement(&mut approved, fresh.clone(), &mut terminal).expect("same site");
+        assert!(approved.encode() == fresh.encode());
+        assert_eq!(terminal.prompts().len(), 1);
+    }
+
+    #[test]
     fn a_connection_the_manager_closes_suggests_a_new_command() {
         let error = join_failure(NodeJoinError::Connect(anyhow::anyhow!(
             "the manager closed the connection"
@@ -1032,7 +1130,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "node join failed; the token may have expired or already been used; get a new \
-             command from the console's Add machine or `dotc node add`, and keep it open on the \
+             token from the console's Add machine or `dotc node add`, and keep it open on the \
              manager until this machine joins"
         );
     }
@@ -1419,14 +1517,6 @@ mod tests {
         );
     }
 
-    /// Reads the token as `read_token` does when neither a flag nor a file supplies it.
-    fn read_token_without_environment(
-        arguments: &NodeJoinArgs,
-        terminal: &mut ScriptedTerminal,
-    ) -> JoinToken {
-        read_token(arguments, Some(terminal)).expect("token")
-    }
-
     #[test]
     fn the_node_starts_with_the_launcher_once_the_countdown_runs_out() {
         let mut terminal = ScriptedTerminal::interactive([ScriptedAnswer::Countdown(true)]);
@@ -1506,7 +1596,6 @@ mod tests {
 
     fn arguments() -> NodeJoinArgs {
         NodeJoinArgs {
-            token: None,
             token_file: None,
             name: None,
             manager_host: None,

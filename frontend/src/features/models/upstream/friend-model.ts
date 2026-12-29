@@ -24,6 +24,8 @@ export interface FriendConnectionView {
 export interface FriendModelValues {
   /** The route name the apps and clients call it by. */
   routeName: string;
+  allowAnonymous?: boolean;
+  confirmAnonymousUpstream?: boolean;
   shareString: string;
 }
 
@@ -43,11 +45,6 @@ export type OpenedFriendModel =
 export interface ShareRefusal {
   title: string;
   text: string;
-}
-
-/** Whether the deployment is a friend's model: an upstream model reached through a model share. */
-export function isFriendModel(deployment: ModelDeployment): boolean {
-  return Boolean(deployment.upstreamDesiredConfiguration?.endpoint?.tailcatAddress);
 }
 
 /** The connection to the sharing site at the last health check; "Checking" before the first. */

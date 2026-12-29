@@ -10,12 +10,14 @@ use std::{
 use dotcore_proto::dotcore::application::v1::{
     ApplicationTargetOption, CreateApplicationDeploymentRequest,
     CreateApplicationDeploymentResponse, FollowDeploymentLogsRequest, FollowDeploymentLogsResponse,
+    GetApplicationDeploymentDefaultsRequest, GetApplicationDeploymentDefaultsResponse,
     GetApplicationDeploymentRequest, GetApplicationDeploymentResponse,
     ListApplicationDeploymentsRequest, ListApplicationDeploymentsResponse,
     ListApplicationTargetsRequest, ListApplicationTargetsResponse, PauseDeploymentRequest,
     PauseDeploymentResponse, ReadDeploymentLogsRequest, ReadDeploymentLogsResponse,
     RemoveApplicationDeploymentRequest, RemoveApplicationDeploymentResponse,
-    ResumeDeploymentRequest, ResumeDeploymentResponse, UpdateApplicationDeploymentMetadataRequest,
+    ResumeDeploymentRequest, ResumeDeploymentResponse, RevealApplicationDeploymentSecretRequest,
+    RevealApplicationDeploymentSecretResponse, UpdateApplicationDeploymentMetadataRequest,
     UpdateApplicationDeploymentMetadataResponse,
     application_deployment_service_server::ApplicationDeploymentService as ApplicationServiceContract,
 };
@@ -26,7 +28,7 @@ use tracing::debug;
 use super::{
     ApplicationDeploymentLogController, ApplicationLifecycleController, ApplicationLifecycleError,
     InferenceRouteResolutionError,
-    lifecycle::{ApplicationPlanningInputs, ApplicationTargetInputs},
+    lifecycle::{ApplicationDeploymentLogin, ApplicationPlanningInputs, ApplicationTargetInputs},
     recommend_application_targets,
 };
 
@@ -113,6 +115,24 @@ impl ApplicationServiceContract for ApplicationService {
             .map_err(|error| error.to_tonic_status())
     }
 
+    async fn get_application_deployment_defaults(
+        &self,
+        request: Request<GetApplicationDeploymentDefaultsRequest>,
+    ) -> Result<Response<GetApplicationDeploymentDefaultsResponse>, Status> {
+        let login = self
+            .planning_inputs
+            .deployment_login(&request.into_inner().application_id)
+            .map_err(|error| error.to_tonic_status())?;
+        let mut defaults = GetApplicationDeploymentDefaultsResponse::default();
+        match login {
+            ApplicationDeploymentLogin::Switch(value) => defaults.login_default = Some(value),
+            ApplicationDeploymentLogin::AlwaysOn => {}
+            ApplicationDeploymentLogin::None => {
+                defaults.warning = Some("This app has no login of its own.".to_owned());
+            }
+        }
+        Ok(Response::new(defaults))
+    }
     async fn list_application_targets(
         &self,
         request: Request<ListApplicationTargetsRequest>,
@@ -135,6 +155,18 @@ impl ApplicationServiceContract for ApplicationService {
                     deployment: Some(deployment),
                 })
             })
+            .map_err(|error| error.to_tonic_status())
+    }
+
+    async fn reveal_application_deployment_secret(
+        &self,
+        request: Request<RevealApplicationDeploymentSecretRequest>,
+    ) -> Result<Response<RevealApplicationDeploymentSecretResponse>, Status> {
+        let request = request.into_inner();
+        self.lifecycle
+            .reveal_secret(request.application_deployment_id, request.parameter_id)
+            .await
+            .map(|value| Response::new(RevealApplicationDeploymentSecretResponse { value }))
             .map_err(|error| error.to_tonic_status())
     }
 
@@ -539,7 +571,7 @@ impl TonicStatusExt for ApplicationLifecycleError {
             | Self::InvalidName
             | Self::InvalidParameter { .. }
             | Self::InvalidStorageChoice { .. } => Status::invalid_argument(self.to_string()),
-            Self::NotFound => Status::not_found(self.to_string()),
+            Self::NotFound | Self::SecretNotSet => Status::not_found(self.to_string()),
             Self::PublishedPortsExhausted => Status::resource_exhausted(self.to_string()),
             Self::InferenceRoute(error) => error.to_tonic_status(),
         }
@@ -1069,6 +1101,12 @@ mod tests {
     }
 
     impl ApplicationPlanningInputs for TestController {
+        fn deployment_login(
+            &self,
+            _application_id: &str,
+        ) -> Result<super::ApplicationDeploymentLogin, ApplicationLifecycleError> {
+            Ok(super::ApplicationDeploymentLogin::AlwaysOn)
+        }
         /// Gathers nothing, as when the target observations are unavailable.
         fn planning_inputs<'a>(
             &'a self,
@@ -1091,6 +1129,14 @@ mod tests {
             _deployment_id: String,
         ) -> BoxFuture<'_, Result<ApplicationDeployment, ApplicationLifecycleError>> {
             Box::pin(ready(Ok(ApplicationDeployment::default())))
+        }
+
+        fn reveal_secret(
+            &self,
+            _deployment_id: String,
+            _parameter_id: String,
+        ) -> BoxFuture<'_, Result<String, ApplicationLifecycleError>> {
+            Box::pin(ready(Err(ApplicationLifecycleError::SecretNotSet)))
         }
 
         fn create_deployment(

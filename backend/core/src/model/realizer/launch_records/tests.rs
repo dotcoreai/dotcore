@@ -2172,54 +2172,73 @@ async fn an_engine_exit_or_out_of_memory_kill_after_ready_is_its_stop_reason() {
         (false, StopReason::EngineExit, Some(1)),
     ];
     for (out_of_memory_killed, reason, exit_status) in cases {
-        let node = Node::new(None);
-        let records = node.records();
-        node.advance(Duration::from_secs(120));
-        node.set_engine((41, 700), 1_000, 100);
+        for unusable in [true, false] {
+            let node = Node::new(None);
+            let records = node.records();
+            node.advance(Duration::from_secs(120));
+            node.set_engine((41, 700), 1_000, 100);
 
-        records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
-        node.completed_reading(1).await;
-        records.ready("deployment", None, no_figures);
-        node.completed_reading(2).await;
-        node.lines(1).await;
-        node.advance(Duration::from_secs(5));
-        node.completed_reading(3).await;
-        records.ended(
-            "deployment",
-            LaunchEnd::Exited {
-                exit_status: exit_status.map(i64::from),
-                out_of_memory_killed,
-                refusal: None,
-            },
-            None,
-        );
-        let lines = node.lines(2).await;
+            records.started(node.mark(), &desired(), &docker_target(), &engine(41, 700));
+            node.completed_reading(1).await;
+            records.ready("deployment", None, no_figures);
+            node.completed_reading(2).await;
+            node.lines(1).await;
+            node.advance(Duration::from_secs(5));
+            node.completed_reading(3).await;
+            if unusable {
+                let exit = dotcore_runtime::WorkloadExit {
+                    exit_status: exit_status.map(i64::from),
+                    out_of_memory_killed,
+                    exited_at: Some(node.clock.wall_now()),
+                };
+                records.unusable_exit(
+                    "deployment",
+                    &engine(42, 701),
+                    dotcore_runtime::WorkloadExit {
+                        exit_status: Some(99),
+                        ..exit
+                    },
+                );
+                records.unusable_exit("deployment", &engine(41, 700), exit);
+            } else {
+                records.ended(
+                    "deployment",
+                    LaunchEnd::Exited {
+                        exit_status: exit_status.map(i64::from),
+                        out_of_memory_killed,
+                        refusal: None,
+                    },
+                    None,
+                );
+            }
+            let lines = node.lines(2).await;
 
-        assert_eq!(
-            checked_hours(&lines, &[(2, 2, 4, false)]),
-            [(
-                "2026-12-17".to_owned(),
-                MemoryLine {
-                    scenario: None,
-                    hour_since_ready: 0,
-                    peak: Some(MemoryPeak {
-                        coverage: None,
-                        highest: Some(reading(1_000, 100)),
-                        highest_total_offset_ms: 0,
-                        reading_count: 2,
-                        interval_ms: 1_000,
-                        ..MemoryPeak::default()
-                    }),
-                    stop: Some(Stop {
-                        reason: reason.into(),
-                        since_ready_ms: Some(5_000),
-                        exit_code: exit_status,
-                        exit_since_ready_ms: None,
-                    }),
-                },
-            )],
-            "{reason:?}"
-        );
+            assert_eq!(
+                checked_hours(&lines, &[(2, 2, 4, false)]),
+                [(
+                    "2026-12-17".to_owned(),
+                    MemoryLine {
+                        scenario: None,
+                        hour_since_ready: 0,
+                        peak: Some(MemoryPeak {
+                            coverage: None,
+                            highest: Some(reading(1_000, 100)),
+                            highest_total_offset_ms: 0,
+                            reading_count: 2,
+                            interval_ms: 1_000,
+                            ..MemoryPeak::default()
+                        }),
+                        stop: Some(Stop {
+                            reason: reason.into(),
+                            since_ready_ms: Some(5_000),
+                            exit_code: exit_status,
+                            exit_since_ready_ms: unusable.then_some(5_000),
+                        }),
+                    },
+                )],
+                "{reason:?}"
+            );
+        }
     }
 }
 

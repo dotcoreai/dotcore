@@ -1,7 +1,7 @@
-import { type Client, createClient } from "@connectrpc/connect";
+import { type Client, createClient, type Transport } from "@connectrpc/connect";
 
 import { createConsoleTransport } from "@/api/console-transport";
-import { resolveManagementOrigin } from "@/api/management-origin";
+import { consoleManagementOrigin } from "@/api/management-origin";
 import { SchedulingRuleService } from "@/gen/dotcore/scheduling/v1/rules_pb";
 
 type SchedulingRuleServiceClient = Pick<
@@ -17,17 +17,11 @@ export interface SchedulingClient {
   rule: SchedulingRuleServiceClient;
 }
 
-const schedulingServerUrl = resolveManagementOrigin(
-  import.meta.env.VITE_DOTCORE_MANAGEMENT_ORIGIN,
-  {
-    allowTestFallback: import.meta.env.MODE === "test",
-    allowViteFallback: import.meta.env.DEV || import.meta.env.MODE === "test",
-  },
-);
-
 /** Creates the scheduling rule client against the management origin the console was served with. */
-export function createSchedulingClient(baseUrl = schedulingServerUrl): SchedulingClient {
-  const transport = createConsoleTransport(baseUrl);
+export function createSchedulingClient(
+  endpoint: string | Transport = consoleManagementOrigin(),
+): SchedulingClient {
+  const transport = createConsoleTransport(endpoint);
   const rule = createClient(SchedulingRuleService, transport);
 
   return {

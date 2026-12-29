@@ -14,9 +14,13 @@ Or run `dotc model deploy` from a terminal.
 
 ## Use it from your tools
 
-Any tool that speaks the OpenAI API can use your models. It asks for a model by its [route](models.md#routes): the name each model you deploy gets. Find your routes under **Routes**, where **Connect** shows how to hook up a tool.
+Any tool that speaks the OpenAI API can use your models. Under **Routes**, pick a [route](models.md#routes) and open **Connect** for its model name and example request.
 
-For coding, `dotc code` starts a coding agent already set up with your models. Install the agent first.
+On a site with authentication enabled, choose **Routes** → **API keys** in the sidebar. Copy the key when you create it; it won't be shown again. Use it as the tool's OpenAI API key, or revoke it from the same page when you're done. From the command line on the site manager, see `dotc api-key --help`.
+
+If your tool can't send a key, edit its route under **Routes** and turn off **Require API key**. Leave the tool's key blank. Dotcore rejects an invalid key even on an open route. Anyone who can reach your site can now use that route and wake its models. Other routes and the console stay protected.
+
+For coding, install your agent and run `dotc code` on the site manager. It sets up the agent to use the site's models without asking you for a key.
 
 | Agent                                     | Support         |
 | ----------------------------------------- | --------------- |
@@ -54,7 +58,7 @@ See [Apps](apps.md) to choose and deploy a chat interface, workflow editor or ag
 
 The first machine manages the site. Other machines can join if they can reach each other directly.
 
-To add one, use **Add machine** on the **Machines** page, or `dotc node add`. The machines talk to each other on port 50053, so if there's a firewall or NAT between them, open that port first.
+To add one, use **Add machine** on the **Machines** page, or `dotc node add`. Run the command it shows on the new machine, then paste the join token when asked. If the token expired meanwhile, get a new one and paste it, or run `dotc node join` again. The machines talk to each other on port 50053, so if there's a firewall or NAT between them, open that port first.
 
 To remove one, open it in **Machines** and choose **Remove**, or use `dotc node remove`.
 

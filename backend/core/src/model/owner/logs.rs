@@ -99,7 +99,8 @@ impl ModelDeploymentLogController for InferenceController {
                 .chain(
                     crate::model::engine::resolved_launch::secret_engine_parameter_values(
                         deployment,
-                    ),
+                    )
+                    .into_values(),
                 );
             Ok(ProtectedLogValues::new(values))
         })

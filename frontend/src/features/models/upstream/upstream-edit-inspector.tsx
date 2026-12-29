@@ -16,16 +16,18 @@ import {
   ModelDeploymentDesiredState,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import { useDirtyFields } from "@/hooks/use-dirty-fields";
-import type { FieldMessage } from "@/lib/field-message";
+import { fieldError, type FieldMessage } from "@/lib/field-message";
 import { type FieldErrors, focusFirstInvalidField, toFieldErrors } from "@/lib/form-validation";
 import { usePanelDirtyGuard, usePanelNavigation } from "@/panels/panel-navigation";
 import { usePanelPendingNavigation } from "@/panels/panel-navigation-pending";
 import { popPanelLocation } from "@/panels/panel-stack";
 
-import { isFriendModel } from "./friend-model";
-import { UpstreamEndpointFields } from "./upstream-endpoint-fields";
+import { type EditedEndpoint, UpstreamEndpointFields } from "./upstream-endpoint-fields";
 import {
   defaultUpstreamForm,
+  hasSavedApiKey,
+  needsApiKey,
+  type SavedEndpoint,
   type UpstreamFormValues,
   validateModelId,
   validateUpstreamBaseUrl,
@@ -42,7 +44,9 @@ export function UpstreamEditInspector({
   onBack,
   onOpenChange,
   metadata,
+  onReadApiKey,
   onSaveEndpoint,
+  confirmingAccess,
   onSaveMetadata,
   onSubmit,
   open,
@@ -54,7 +58,10 @@ export function UpstreamEditInspector({
   onBack: () => void;
   onOpenChange: (open: boolean) => void;
   metadata: DeploymentMetadata;
+  /** Reads the saved API key, which the deployment never carries. */
+  onReadApiKey: () => Promise<string>;
   onSaveEndpoint?: (values: UpstreamFormValues) => Promise<boolean>;
+  confirmingAccess?: boolean;
   onSaveMetadata: (update: DeploymentMetadataUpdate) => Promise<DeploymentMetadata>;
   /** Compatibility callback for isolated endpoint rendering tests. */
   onSubmit?: (values: UpstreamFormValues) => void;
@@ -81,10 +88,12 @@ export function UpstreamEditInspector({
   const [nameError, setNameError] = useState<FieldMessage>();
   const [nameSaveError, setNameSaveError] = useState<string>();
   const dirtyFields = useDirtyFields<"baseUrl" | "name" | "upstreamModelId">(open);
+  const [endpointSaves, setEndpointSaves] = useState(0);
   const [savedSection, setSavedSection] = useState<"name" | "endpoint">();
   const [pending, setPending] = useState(initiallyPending);
   const initializedProjection = useRef(false);
   const nameRef = useRef<HTMLInputElement>(null);
+  const apiKeyRef = useRef<HTMLInputElement>(null);
   const baseUrlRef = useRef<HTMLInputElement>(null);
   const upstreamModelIdRef = useRef<HTMLInputElement>(null);
   const endpointDirty = JSON.stringify(endpointDraft) !== JSON.stringify(endpointBaseline);
@@ -92,7 +101,11 @@ export function UpstreamEditInspector({
   const dirty = endpointDirty || nameDirty;
   const terminal = deployment.desiredState === ModelDeploymentDesiredState.TEARDOWN;
   // A friend's model has no endpoint to edit: its share string is a credential.
-  const friend = isFriendModel(deployment);
+  const friend = deployment.friendModel;
+  const savedEndpoint: SavedEndpoint = {
+    baseUrl: deployment.upstreamDesiredConfiguration?.endpoint?.baseUrl ?? "",
+    hasApiKey: hasSavedApiKey(deployment),
+  };
   const terminalRef = useRef(terminal);
 
   useLayoutEffect(() => {
@@ -153,6 +166,7 @@ export function UpstreamEditInspector({
     if (before.baseUrl !== after.baseUrl) dirtyFields.markDirty("baseUrl");
     if (before.upstreamModelId !== after.upstreamModelId) dirtyFields.markDirty("upstreamModelId");
   };
+  const validateEndpoint = (values: UpstreamFormValues) => endpointErrors(values, savedEndpoint);
   const changeEndpoint = (next: UpstreamFormValues) => {
     markChangedEndpointFields(endpointDraft, next);
     setEndpointDraft(next);
@@ -219,6 +233,7 @@ export function UpstreamEditInspector({
         new Map([
           ["baseUrl", baseUrlRef.current],
           ["upstreamModelId", upstreamModelIdRef.current],
+          ["apiKey", apiKeyRef.current],
         ]),
       );
       return;
@@ -236,7 +251,11 @@ export function UpstreamEditInspector({
         return;
       }
       if (terminalRef.current) return;
-      setEndpointBaseline(endpointDraft);
+      // The key was saved or removed with the endpoint, so the next edit starts without it.
+      const saved = { ...endpointDraft, apiKey: "", removeApiKey: false };
+      setEndpointBaseline(saved);
+      setEndpointDraft(saved);
+      setEndpointSaves((count) => count + 1);
       setSavedSection("endpoint");
       if (nameDirty) {
         setEndpointError(undefined);
@@ -250,6 +269,7 @@ export function UpstreamEditInspector({
 
   return (
     <InspectorShell
+      suspendDismissal={confirmingAccess}
       body={
         <div className="inspector-sections">
           <DetailList>
@@ -288,6 +308,7 @@ export function UpstreamEditInspector({
           />
           {friend ? null : (
             <EndpointSection
+              apiKeyRef={apiKeyRef}
               baseUrlRef={baseUrlRef}
               disabled={pending || terminal}
               error={pending ? undefined : (error ?? endpointError)}
@@ -297,7 +318,7 @@ export function UpstreamEditInspector({
               onSubmit={() => void saveEndpoint()}
               pending={pending}
               savedNote={savedSection === "endpoint" && nameDirty && !pending}
-              storedApiKey={deployment.upstreamDesiredConfiguration?.apiKey ?? ""}
+              saved={{ ...savedEndpoint, readApiKey: onReadApiKey, saves: endpointSaves }}
               upstreamModelIdRef={upstreamModelIdRef}
               values={endpointDraft}
             />
@@ -324,16 +345,29 @@ export function UpstreamEditInspector({
   );
 }
 
-/** Validates the endpoint fields in form order; an empty result means the endpoint can be saved. */
-function validateEndpoint(values: UpstreamFormValues): FieldErrors {
+/**
+ * Validates the endpoint fields in form order against the saved endpoint; an empty result means the
+ * endpoint can be saved.
+ */
+function endpointErrors(values: UpstreamFormValues, saved: SavedEndpoint): FieldErrors {
   return toFieldErrors([
     ["baseUrl", validateUpstreamBaseUrl(values.baseUrl)],
     ["upstreamModelId", validateModelId(values.upstreamModelId.trim())],
+    [
+      "apiKey",
+      needsApiKey(values, saved)
+        ? fieldError(
+            "Key needed",
+            "The saved key is only for the saved address. Enter a key for this one, or remove the saved key.",
+          )
+        : undefined,
+    ],
   ]);
 }
 
 /** The endpoint form of an upstream deployment, saved apart from its name. */
 function EndpointSection({
+  apiKeyRef,
   baseUrlRef,
   disabled,
   error,
@@ -342,11 +376,12 @@ function EndpointSection({
   onFieldBlur,
   onSubmit,
   pending,
+  saved,
   savedNote,
-  storedApiKey,
   upstreamModelIdRef,
   values,
 }: {
+  apiKeyRef: RefObject<HTMLInputElement | null>;
   baseUrlRef: RefObject<HTMLInputElement | null>;
   disabled: boolean;
   error?: string;
@@ -357,7 +392,7 @@ function EndpointSection({
   pending: boolean;
   /** Whether to tag the section as saved while the name changes are still unsaved. */
   savedNote: boolean;
-  storedApiKey: string;
+  saved: EditedEndpoint;
   upstreamModelIdRef: RefObject<HTMLInputElement | null>;
   values: UpstreamFormValues;
 }) {
@@ -378,7 +413,9 @@ function EndpointSection({
         ) : null}
       </div>
       <p className="mt-3 text-sm text-muted-foreground">
-        Replace the endpoint configuration. Leave the API key blank to retain the stored key.
+        {saved.hasApiKey
+          ? "If you change the host, port or protocol, enter a new key or remove the saved one."
+          : "Leave the API key blank if the endpoint doesn't require one."}
       </p>
       <form
         aria-labelledby="endpoint-heading"
@@ -390,8 +427,9 @@ function EndpointSection({
         }}
       >
         <UpstreamEndpointFields
-          editing
-          storedApiKey={storedApiKey}
+          disabled={disabled}
+          saved={saved}
+          apiKeyRef={apiKeyRef}
           baseUrlRef={baseUrlRef}
           fieldErrors={fieldErrors}
           onChange={onChange}

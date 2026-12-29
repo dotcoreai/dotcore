@@ -19,7 +19,7 @@ use tracing::{Instrument, Span, debug, field, info_span, warn};
 
 use super::inference::TIMEOUT_ANSWER_GRACE;
 use crate::{
-    access::{AccessManager, TunnelPeer},
+    access::{ShareManager, TunnelPeer},
     router::{
         InferenceRouter,
         http::{ShareConnectionPolicy, SharePolicy, handle_inference_connection},
@@ -40,7 +40,7 @@ impl ShareListener {
     /// limits.
     pub(crate) fn new(
         router: InferenceRouter,
-        access: AccessManager,
+        access: ShareManager,
         timing: SharingTiming,
     ) -> Self {
         Self {
@@ -149,6 +149,7 @@ impl ShareListener {
             .timing
             .request_timeout
             .saturating_mul(2)
+            .saturating_add(self.timing.header_deadline)
             .saturating_add(TIMEOUT_ANSWER_GRACE);
         let (reader, mut writer) = tokio::io::split(stream);
         let result = real_time::bound(bound, async {
@@ -209,7 +210,7 @@ mod tests {
 
     use super::{ShareConnection, ShareListener};
     use crate::{
-        access::{AccessManager, FixedShareAddress, ShareAddressSource, ShareString, TunnelPeer},
+        access::{FixedShareAddress, ShareAddressSource, ShareManager, ShareString, TunnelPeer},
         router::{
             InferenceRouter, RouterDependencies,
             adapters::peer::PeerInferenceClient,
@@ -868,6 +869,7 @@ mod tests {
                 enabled: true,
                 fallback_groups: vec![group(FallbackGroupSelection::Single, &["deployment-b"])],
                 sleeping_member_policy: SleepingMemberPolicy::Unspecified as i32,
+                ..Default::default()
             })
             .expect("route reusing the old name");
         sharing.publish_ready();
@@ -935,7 +937,7 @@ mod tests {
         node: Node,
         signals: WakeSignals,
         inbox: WakeInbox,
-        access: AccessManager,
+        access: ShareManager,
         token: String,
         listener: ShareListener,
         connections: mpsc::Sender<ShareConnection<DuplexStream>>,
@@ -987,7 +989,7 @@ mod tests {
                 wakes: signals.clone(),
                 ..routing.dependencies.clone()
             });
-            let access = AccessManager::new(
+            let access = ShareManager::new(
                 routing.site.clone(),
                 Arc::new(FixedShareAddress("tailcat-address-fixture")),
                 clock,
@@ -1073,6 +1075,7 @@ mod tests {
                     enabled: route.enabled,
                     fallback_groups: route.fallback_groups,
                     sleeping_member_policy: route.sleeping_member_policy,
+                    ..Default::default()
                 })
                 .expect("renamed route");
         }

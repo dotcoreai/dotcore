@@ -21,6 +21,7 @@ dotcore-artifact.workspace = true
 dotcore.workspace = true
 dotcore-catalog.workspace = true
 dotcore-domain.workspace = true
+dotcore-host-process.workspace = true
 dotcore-node-hardware.workspace = true
 dotcore-proto.workspace = true
 dotcore-runtime.workspace = true
@@ -28,9 +29,10 @@ dotcore-runtime-backends.workspace = true
 dotcore-site.workspace = true
 futures-util.workspace = true
 getifaddrs = "0.6.2"
+getrandom.workspace = true
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls"] }
 serde = { workspace = true, features = ["derive"] }
-tokio = { workspace = true, features = ["process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 thiserror.workspace = true
 time.workspace = true
 tonic.workspace = true

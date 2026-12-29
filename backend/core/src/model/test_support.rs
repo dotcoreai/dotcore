@@ -525,6 +525,7 @@ impl ModelDeclarationRepository for TestDesired {
         &self,
         deployment_id: &str,
         replacement: &UpstreamModelDesiredConfiguration,
+        _confirmed_open_routes: &std::collections::HashMap<String, u64>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let failure = self.operation("desired update")?;
         let mut state = self.state.lock().expect("desired state");

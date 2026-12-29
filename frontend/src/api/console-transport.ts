@@ -1,6 +1,7 @@
-import { ConnectError, type Interceptor } from "@connectrpc/connect";
+import { Code, ConnectError, type Interceptor, type Transport } from "@connectrpc/connect";
 import { createGrpcWebTransport } from "@connectrpc/connect-web";
 
+import { SessionService } from "@/gen/dotcore/access/v1/sessions_pb";
 import { type DeveloperSettings, readDeveloperSettings } from "@/lib/console-preferences";
 
 /** Seams of the latency interceptor; each defaults to the production behavior. */
@@ -17,8 +18,16 @@ export interface LatencyDependencies {
  * Creates the gRPC-Web transport every Console API client shares, so cross-cutting request policy
  * such as synthetic latency has one place to live.
  */
-export function createConsoleTransport(baseUrl: string, latency: LatencyDependencies = {}) {
-  return createGrpcWebTransport({ baseUrl, interceptors: [createLatencyInterceptor(latency)] });
+export function createConsoleTransport(
+  endpoint: string | Transport,
+  latency: LatencyDependencies = {},
+  session?: SessionAuthorization,
+) {
+  if (typeof endpoint !== "string") return endpoint;
+
+  const interceptors = [createLatencyInterceptor(latency)];
+  if (session) interceptors.unshift(sessionInterceptor(new URL(endpoint).origin, session));
+  return createGrpcWebTransport({ baseUrl: endpoint, interceptors });
 }
 
 /**
@@ -44,6 +53,64 @@ export function createLatencyInterceptor({
     }
 
     return next(request);
+  };
+}
+
+export interface SessionCredential {
+  token: string;
+  controller: AbortController;
+}
+
+interface SessionAuthorization {
+  credential(): SessionCredential | undefined;
+  rejected(credential: SessionCredential | undefined): void;
+}
+
+function sessionInterceptor(origin: string, session: SessionAuthorization): Interceptor {
+  return (next) => async (request) => {
+    const sessionMethod =
+      request.service.typeName === SessionService.typeName ? request.method.name : undefined;
+    if (new URL(request.url).origin !== origin || sessionMethod === "SignIn") return next(request);
+
+    const credential = session.credential();
+    if (credential) request.header.set("Authorization", `Bearer ${credential.token}`);
+
+    // Sign-out revokes the credential before returning the result of saving that change.
+    if (sessionMethod === "SignOut") return next(request);
+
+    const signal = credential
+      ? AbortSignal.any([request.signal, credential.controller.signal])
+      : request.signal;
+    const onError = (error: unknown): never => {
+      if (
+        !signal.aborted &&
+        !sessionMethod &&
+        ConnectError.from(error).code === Code.Unauthenticated
+      ) {
+        session.rejected(credential);
+      }
+      throw error;
+    };
+
+    try {
+      const response = await next({ ...request, signal });
+      if (!response.stream) return response;
+
+      const messages = response.message;
+      const message = (async function* () {
+        try {
+          for await (const item of messages) {
+            signal.throwIfAborted();
+            yield item;
+          }
+        } catch (error) {
+          onError(error);
+        }
+      })();
+      return { ...response, message };
+    } catch (error) {
+      return onError(error);
+    }
   };
 }
 

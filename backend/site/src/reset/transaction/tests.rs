@@ -358,12 +358,17 @@ async fn removed_site_stays_locked_and_unpublished_until_fresh_inputs_are_publis
         Err(SiteResetLockError::SiteRunning { .. })
     ));
 
-    transaction
+    let publication = transaction
         .publish_removed(removed, &inputs)
         .expect("publication after removal");
+    assert!(matches!(
+        SiteResetLock::try_acquire(&fixture.site_root),
+        Err(SiteResetLockError::SiteRunning { .. })
+    ));
+    drop(publication);
 
     assert_eq!(state.lock().expect("reset state").calls, ["publish"]);
-    SiteResetLock::try_acquire(&fixture.site_root).expect("publication releases the lock");
+    SiteResetLock::try_acquire(&fixture.site_root).expect("setup releases the lock");
 }
 
 #[tokio::test]

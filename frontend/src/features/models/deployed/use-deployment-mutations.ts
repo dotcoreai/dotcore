@@ -13,6 +13,7 @@ import {
   type useModelsPolling,
 } from "@/features/models/polling/use-models-polling";
 import {
+  hasSavedApiKey,
   toUpstreamConfiguration,
   type UpstreamFormValues,
 } from "@/features/models/upstream/upstream-form";
@@ -274,6 +275,7 @@ export function useDeploymentMutations({
   const updateUpstream = async (
     deployment: ModelDeployment,
     values: UpstreamFormValues,
+    confirmedOpenRoutes?: Record<string, bigint>,
   ): Promise<boolean> => {
     if (upstreamEditPendingRef.current) return false;
     upstreamEditPendingRef.current = true;
@@ -284,6 +286,8 @@ export function useDeploymentMutations({
       const response = await client.model.updateModelDeployment({
         modelDeploymentId: deployment.modelDeploymentId,
         upstreamDesiredConfiguration: requested,
+        removeApiKey: values.removeApiKey,
+        ...(confirmedOpenRoutes && { confirmedOpenRoutes }),
       });
       if (
         !response.deployment ||
@@ -293,16 +297,14 @@ export function useDeploymentMutations({
       }
       // Endpoint updates do not own the name: only the endpoint overlays the live deployment, so
       // a pending rename stays when the response carries a stale whole-deployment projection.
-      if (response.deployment.upstreamDesiredConfiguration) {
-        applyDeploymentEndpointOverlay(
-          deployment.modelDeploymentId,
-          response.deployment.upstreamDesiredConfiguration,
-        );
-      }
+      applyDeploymentEndpointOverlay(response.deployment);
       return true;
     } catch (error) {
-      const connectError = ConnectError.from(error);
-      if (!rejectedMutationCodes.has(connectError.code) && client.model.listModelDeployments) {
+      const failure = ConnectError.from(error);
+      const uncertain =
+        failure.metadata.get("dotcore-persistence") !== "unsaved" &&
+        !rejectedMutationCodes.has(failure.code);
+      if (uncertain && client.model.listModelDeployments) {
         try {
           const refreshed = await client.model.listModelDeployments({});
           const observed = refreshed.deployments.find(
@@ -311,12 +313,10 @@ export function useDeploymentMutations({
           if (
             !values.apiKey.trim() &&
             observed?.upstreamDesiredConfiguration &&
+            !(values.removeApiKey && hasSavedApiKey(observed)) &&
             matchesEndpoint(observed.upstreamDesiredConfiguration, requested)
           ) {
-            applyDeploymentEndpointOverlay(
-              deployment.modelDeploymentId,
-              observed.upstreamDesiredConfiguration,
-            );
+            applyDeploymentEndpointOverlay(observed);
             return true;
           }
         } catch {
@@ -324,7 +324,7 @@ export function useDeploymentMutations({
         }
       }
       setUpstreamError(
-        values.apiKey.trim()
+        uncertain && values.apiKey.trim()
           ? "Endpoint update outcome is uncertain because a replacement API key cannot be verified. Check the deployment before retrying."
           : describeMutationError("Update endpoint", error),
       );

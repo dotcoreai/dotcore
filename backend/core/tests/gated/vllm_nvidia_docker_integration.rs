@@ -58,7 +58,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
 };
-use tonic::{Request, transport::Channel};
+use tonic::Request;
 
 use crate::{
     nvidia_docker_integration::{
@@ -101,7 +101,7 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const RED_JPEG: &str = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCABAAEADAREAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFgEBAQEAAAAAAAAAAAAAAAAAAAcJ/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AnRDGqYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD//Z";
 
-type ModelClient = ModelDeploymentServiceClient<Channel>;
+type ModelClient = ModelDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 #[tokio::test]
 #[ignore = "hardware: just backend::test-nvidia"]
@@ -359,6 +359,7 @@ async fn qualify_inkling_images(
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: INKLING_ROUTE_NAME.to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),
@@ -1332,6 +1333,7 @@ async fn create_deployment(
                 kind: Some(model_deployment_exposure::Kind::Direct(
                     DirectRouteExposure {
                         route_name: ROUTE_NAME.to_owned(),
+                        ..Default::default()
                     },
                 )),
             }),
@@ -1597,17 +1599,16 @@ async fn wait_for_route(
     address: std::net::SocketAddr,
     route_name: &str,
 ) -> anyhow::Result<()> {
+    let client = support::inference::client(address).await;
     tokio::time::timeout(DEPLOYMENT_TIMEOUT, async {
         loop {
             anyhow::ensure!(
                 !backend.is_finished(),
                 "routed backend stopped before exposing vLLM"
             );
-            if let Ok(response) = raw_request(
-                address,
-                b"GET /v1/models HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
-            )
-            .await
+            if let Ok(response) = client
+                .exchange("GET", "/v1/models", b"", HTTP_TIMEOUT)
+                .await
                 && response
                     .windows(route_name.len())
                     .any(|part| part == route_name.as_bytes())
@@ -1657,13 +1658,11 @@ async fn post_raw(
     value: Value,
 ) -> anyhow::Result<Vec<u8>> {
     let body = serde_json::to_vec(&value)?;
-    let headers = format!(
-        "POST {path} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let mut request = headers.into_bytes();
-    request.extend(body);
-    raw_request(address, &request).await
+    support::inference::client(address)
+        .await
+        .exchange("POST", path, &body, HTTP_TIMEOUT)
+        .await
+        .context("send request to the fixture listener")
 }
 
 async fn raw_request(address: std::net::SocketAddr, request: &[u8]) -> anyhow::Result<Vec<u8>> {

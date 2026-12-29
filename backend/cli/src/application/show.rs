@@ -2,13 +2,14 @@
 //! node, endpoint, services or failure message.
 //!
 //! It prints labeled values for what is known, on the terminal or as plain text without one. Asked
-//! for YAML, it prints the deployment as the manager returns it, with secret values masked unless revealed.
+//! for YAML, it prints the deployment as the manager returns it, with the secret values it leaves
+//! out filled in when asked.
 
 use clap::Args;
 use dotcore_proto::dotcore::application::v1::ApplicationDeployment;
 
 use super::{
-    document, node_of, parameters,
+    node_of, parameters,
     projection::{
         application_display_name, desired_state_label, endpoint, observation_stale,
         presentation_name, readiness, readiness_label, service_label, state_label,
@@ -16,7 +17,9 @@ use super::{
     },
 };
 use crate::{
-    management::{ManagedDeployment, ManagerArgs, NodeNames, find_deployment, single_line},
+    management::{
+        DeploymentDocument, ManagedDeployment, ManagerArgs, NodeNames, find_deployment, single_line,
+    },
     output::{OutputFormat, present, write_yaml},
     parameters::{ParameterRow, parameter_messages},
     terminal::Message,
@@ -43,15 +46,18 @@ pub(crate) async fn application_show(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     let manager = arguments.manager.connect().await?;
-    let deployment =
+    let mut deployment =
         find_deployment::<ApplicationDeployment>(&manager, &arguments.reference).await?;
+    if arguments.reveal_secrets {
+        parameters::reveal_secrets(&manager, &mut deployment).await?;
+    }
     let nodes = manager.node_names().await;
 
     if format == OutputFormat::Yaml {
-        return write_yaml(&document(deployment, &nodes, arguments.reveal_secrets));
+        return write_yaml(&DeploymentDocument::new(deployment, &nodes));
     }
 
-    let details = Details::of(&deployment, &nodes, arguments.reveal_secrets);
+    let details = Details::of(&deployment, &nodes);
 
     let mut messages = vec![
         Message::Heading(format!("Application deployment {}", details.name)),
@@ -82,7 +88,7 @@ struct Details {
 }
 
 impl Details {
-    fn of(deployment: &ApplicationDeployment, nodes: &NodeNames, reveal_secrets: bool) -> Self {
+    fn of(deployment: &ApplicationDeployment, nodes: &NodeNames) -> Self {
         let state = state_label(deployment);
         let observed = deployment.state.as_ref();
         let failure = observed
@@ -156,7 +162,7 @@ impl Details {
             route: single_line(route),
             failure,
             message,
-            parameters: parameters::rows(deployment, reveal_secrets),
+            parameters: parameters::rows(deployment),
         }
     }
 

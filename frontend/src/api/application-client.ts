@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { type Client, createClient } from "@connectrpc/connect";
+import { type Client, createClient, type Transport } from "@connectrpc/connect";
 
 import { createConsoleTransport } from "@/api/console-transport";
 import {
@@ -7,7 +7,7 @@ import {
   type DeploymentLogOperations,
   toProtoTimestamp,
 } from "@/api/deployment-log-client";
-import { resolveManagementOrigin } from "@/api/management-origin";
+import { consoleManagementOrigin } from "@/api/management-origin";
 import type { DeploymentMetadata, DeploymentMetadataUpdate } from "@/domain/deployment-metadata";
 import { normalizeDeploymentName } from "@/domain/deployment-name";
 import {
@@ -35,11 +35,13 @@ type GeneratedApplicationDeploymentServiceClient = Pick<
   Client<typeof ApplicationDeploymentService>,
   | "listApplicationDeployments"
   | "listApplicationTargets"
+  | "getApplicationDeploymentDefaults"
   | "getApplicationDeployment"
   | "createApplicationDeployment"
   | "removeApplicationDeployment"
   | "pauseDeployment"
   | "resumeDeployment"
+  | "revealApplicationDeploymentSecret"
 >;
 type ApplicationDeploymentLogClient = DeploymentLogOperations;
 
@@ -56,16 +58,10 @@ export interface ApplicationClient {
   logs?: ApplicationDeploymentLogClient;
 }
 
-const applicationServerUrl = resolveManagementOrigin(
-  import.meta.env.VITE_DOTCORE_MANAGEMENT_ORIGIN,
-  {
-    allowTestFallback: import.meta.env.MODE === "test",
-    allowViteFallback: import.meta.env.DEV || import.meta.env.MODE === "test",
-  },
-);
-
-export function createApplicationClient(baseUrl = applicationServerUrl): ApplicationClient {
-  const transport = createConsoleTransport(baseUrl);
+export function createApplicationClient(
+  endpoint: string | Transport = consoleManagementOrigin(),
+): ApplicationClient {
+  const transport = createConsoleTransport(endpoint);
   const application = createClient(ApplicationDeploymentService, transport);
 
   return {
@@ -73,6 +69,7 @@ export function createApplicationClient(baseUrl = applicationServerUrl): Applica
     application: {
       listApplicationDeployments: application.listApplicationDeployments,
       listApplicationTargets: application.listApplicationTargets,
+      getApplicationDeploymentDefaults: application.getApplicationDeploymentDefaults,
       getApplicationDeployment: application.getApplicationDeployment,
       createApplicationDeployment: async (request) =>
         validateCreateApplicationResponse(
@@ -80,6 +77,7 @@ export function createApplicationClient(baseUrl = applicationServerUrl): Applica
           await application.createApplicationDeployment(request),
         ),
       removeApplicationDeployment: application.removeApplicationDeployment,
+      revealApplicationDeploymentSecret: application.revealApplicationDeploymentSecret,
       updateApplicationDeploymentMetadata: async (deploymentId, update) => {
         const requestedName = normalizeDeploymentName(update.metadata.displayName);
         const response = await application.updateApplicationDeploymentMetadata({

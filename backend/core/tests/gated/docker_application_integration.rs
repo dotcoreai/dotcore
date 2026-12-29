@@ -29,7 +29,7 @@ use dotcore_proto::dotcore::application::v1::{
     ApplicationReadinessState, ApplicationStorageChoice, CreateApplicationDeploymentRequest,
     FollowDeploymentLogsRequest, GetApplicationDeploymentRequest, PauseDeploymentRequest,
     ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveApplicationDeploymentRequest,
-    ResumeDeploymentRequest,
+    ResumeDeploymentRequest, RevealApplicationDeploymentSecretRequest,
     application_deployment_service_client::ApplicationDeploymentServiceClient,
     application_deployment_service_server::ApplicationDeploymentService as ApplicationServiceContract,
 };
@@ -65,7 +65,8 @@ use tonic::{Code, Request};
 
 use crate::support;
 
-type ApplicationClient = ApplicationDeploymentServiceClient<tonic::transport::Channel>;
+type ApplicationClient =
+    ApplicationDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const TARGET_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -425,6 +426,7 @@ async fn hw_docker_route_bound_application_keeps_rendered_configuration_and_data
                 exposure: Some(ModelDeploymentExposure {
                     kind: Some(model_deployment_exposure::Kind::Direct(DirectRouteExposure {
                         route_name: "fixture-route".to_owned(),
+                        ..Default::default()
                     })),
                 }),
                 model_deployment_name: None,
@@ -1956,23 +1958,19 @@ async fn hw_docker_secret_parameter_reaches_only_the_container_and_site_yaml() {
             let restart_result = async {
                 let mut applications = restarted.application_client();
                 let retained = wait_for_endpoint_client(&mut applications, &serving_id).await?;
-                let password = retained
-                    .snapshot
-                    .as_ref()
-                    .and_then(|snapshot| {
-                        snapshot
-                            .parameter_values
-                            .iter()
-                            .find(|value| value.parameter_id == "password")
-                    })
-                    .and_then(|value| value.value.clone());
-                if password
-                    != Some(
-                        dotcore_proto::dotcore::catalog::v1::parameter_value::Value::String(
-                            SECRET_SENTINEL.to_owned(),
-                        ),
+                assert_no_sentinel("retained deployment", &format!("{retained:?}"))?;
+                let password = applications
+                    .reveal_application_deployment_secret(
+                        RevealApplicationDeploymentSecretRequest {
+                            application_deployment_id: serving_id.clone(),
+                            parameter_id: "password".to_owned(),
+                        },
                     )
-                {
+                    .await
+                    .map_err(|error| format!("reveal the password: {error}"))?
+                    .into_inner()
+                    .value;
+                if password != SECRET_SENTINEL {
                     return Err("the restart changed the retained secret".to_owned());
                 }
                 let restarted_container =
@@ -2914,7 +2912,7 @@ async fn http_get(endpoint: &str) -> Result<String, String> {
 
 async fn wait_for_fixture_route(
     client: &mut dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     >,
 ) -> Result<dotcore_proto::dotcore::inference::v1::InferenceRoute, String> {
     timeout(READY_TIMEOUT, async {
@@ -3581,6 +3579,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -3624,6 +3623,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -3657,6 +3657,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -3716,6 +3717,7 @@ graph:
       artifact:
 {artifact}      command: ["sh", "-ec"]
       arguments: ["trap 'exit 0' TERM; printf 'beta stdout\\n'; printf 'beta stderr\\n' >&2; sleep 120 & wait $!"]
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "alpha"
     portName: "http"
@@ -3763,6 +3765,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "published"
     portName: "http"
@@ -3797,6 +3800,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "gpu"
     portName: "http"
@@ -3865,6 +3869,7 @@ graph:
         httpGet:
           portName: "http"
           path: "/"
+  noLogin: {{}}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -4411,6 +4416,7 @@ fn materialize_temporary_site_configuration(
     support::install_manager_trust(root);
     fs::copy(fixture.join("node.yaml"), root.join("node.yaml"))
         .map_err(|error| format!("copy Docker node fixture: {error}"))?;
+    support::management::administer_site(root);
     Ok(())
 }
 

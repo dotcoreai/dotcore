@@ -2,17 +2,20 @@
 //! example one ready Gemma on a GPU node and one paused.
 //!
 //! It prints a table, on the terminal or as plain text without one. Asked for YAML, it prints the
-//! deployments as the manager returns them, with secret values masked.
+//! deployments as the manager returns them, which leaves secret values out.
 
 use clap::Args;
 use dotcore_proto::dotcore::model::v1::ModelDeployment;
 
 use super::{
-    document, node_of,
+    node_of,
     projection::{model_display_name, presentation_name, state_label},
 };
 use crate::{
-    management::{DeploymentListDocument, ManagerArgs, NodeNames, list_deployments, single_line},
+    management::{
+        DeploymentDocument, DeploymentListDocument, ManagerArgs, NodeNames, list_deployments,
+        single_line,
+    },
     output::{OutputFormat, present, write_yaml},
     terminal::Message,
 };
@@ -37,7 +40,7 @@ pub(crate) async fn model_list(
         return write_yaml(&DeploymentListDocument::new(
             deployments
                 .into_iter()
-                .map(|deployment| document(deployment, &nodes, false))
+                .map(|deployment| DeploymentDocument::new(deployment, &nodes))
                 .collect(),
         ));
     }

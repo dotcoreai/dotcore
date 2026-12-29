@@ -1,11 +1,12 @@
 //! Cancellation of probes, engine invocations and response writers.
 //!
-//! A request is cancelled when its client goes away, it times out, or its serving targets are
-//! revoked. Revocation always wins over the other reasons, so work tied to a revoked target never
-//! reports a client cancellation instead.
+//! A request is cancelled when its client goes away, it times out, its credential ends, or its
+//! serving targets are revoked. Serving-target revocation takes precedence so work tied to a
+//! revoked target does not report a client cancellation instead.
 
 use std::fmt;
 
+use futures_util::future::{BoxFuture, Shared};
 use tokio::sync::watch;
 
 /// Cancellation reason shared by request routing and engine providers.
@@ -15,6 +16,7 @@ pub enum InferenceCancellationReason {
 
     RequestTimedOut,
 
+    CredentialEnded,
     RouteRevoked,
 }
 
@@ -23,6 +25,7 @@ impl fmt::Display for InferenceCancellationReason {
         formatter.write_str(match self {
             Self::ClientDisconnected => "client cancelled the request",
             Self::RequestTimedOut => "inference request timed out",
+            Self::CredentialEnded => "inference credential ended",
             Self::RouteRevoked => "serving targets were revoked",
         })
     }
@@ -34,6 +37,7 @@ pub(crate) struct InferenceCancellation {
     client: watch::Receiver<Option<InferenceCancellationReason>>,
     route: watch::Receiver<Option<InferenceCancellationReason>>,
     binding: Option<watch::Receiver<Option<InferenceCancellationReason>>>,
+    credential: Option<Shared<BoxFuture<'static, ()>>>,
     client_closed: bool,
     route_closed: bool,
     binding_closed: bool,
@@ -48,12 +52,22 @@ impl InferenceCancellation {
             client,
             route,
             binding: None,
+            credential: None,
             client_closed: false,
             route_closed: false,
             binding_closed: false,
         }
     }
 
+    /// Drives the same notification as the request watcher when a consumer can send or receive
+    /// buffered data without yielding to the outer request task.
+    pub(crate) fn with_credential(
+        mut self,
+        credential: Option<Shared<BoxFuture<'static, ()>>>,
+    ) -> Self {
+        self.credential = credential;
+        self
+    }
     pub(super) fn with_binding_revocation(
         mut self,
         binding: watch::Receiver<Option<InferenceCancellationReason>>,
@@ -88,6 +102,12 @@ impl InferenceCancellation {
                 std::future::pending::<()>().await;
             }
             tokio::select! {
+                biased;
+                () = async {
+                    self.credential.as_mut().expect("credential future").await
+                }, if self.credential.is_some() => {
+                    self.credential = None;
+                }
                 result = self.client.changed(), if !self.client_closed => {
                     if result.is_err() {
                         self.client_closed = true;
@@ -160,7 +180,8 @@ fn cancellation_priority(reason: Option<InferenceCancellationReason>) -> u8 {
         None => 0,
         Some(InferenceCancellationReason::ClientDisconnected) => 1,
         Some(InferenceCancellationReason::RequestTimedOut) => 2,
-        Some(InferenceCancellationReason::RouteRevoked) => 3,
+        Some(InferenceCancellationReason::CredentialEnded) => 3,
+        Some(InferenceCancellationReason::RouteRevoked) => 4,
     }
 }
 

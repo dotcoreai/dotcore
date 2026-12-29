@@ -1,22 +1,21 @@
-//! The engine parameters of one model deployment, as rows an operator can read.
+//! The parameters and secrets of one model deployment, as rows an operator can read, and the
+//! secret ones filled in when the operator asks for them.
 
 use dotcore_catalog::{
     shared_parameters::{CONTEXT_PER_REQUEST_PARAMETER_ID, TOTAL_CONTEXT_PARAMETER_ID},
-    typed_parameters::{default_value, is_secret},
+    typed_parameters::default_value,
 };
 use dotcore_proto::dotcore::{
-    catalog::v1::{ParameterDefinition, ParameterVisibility, parameter_value},
+    catalog::v1::{ParameterDefinition, ParameterValue, ParameterVisibility, parameter_value},
     model::v1::{
-        ModelDeployment, PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot,
-        StartedContext, UpstreamModelDesiredConfiguration, deployment_memory_mode,
-        model_deployment_snapshot, portable_model_launch_argument_token,
+        ModelDeployment, ResolvedLocalModelDeploymentSnapshot, RevealModelDeploymentSecretRequest,
+        StartedContext, UpstreamModelSecret, deployment_memory_mode,
+        model_deployment_secret::Secret, model_deployment_snapshot,
     },
 };
 
-use crate::management::single_line;
-use crate::parameters::{
-    ParameterInput, ParameterRow, SECRET_MASK, mask_secret_values, masked, retained, secret_row,
-};
+use crate::management::{DeploymentGroup, ManagementError, Manager, call_failed, single_line};
+use crate::parameters::{ParameterInput, ParameterRow, retained, secret_row};
 
 const UPSTREAM_API_KEY_NAME: &str = "API key";
 const ENGINE_DECIDES: &str = "engine decides";
@@ -26,8 +25,8 @@ const ENGINE_DECIDES: &str = "engine decides";
 /// retained value shows its default, and one with neither is left out. In full GPU, a parameter
 /// the engine sizes itself and nothing sets shows the value the engine started with, marked as
 /// the engine's, or that the engine decides until it has started. An upstream deployment shows
-/// its API key, when it has one, as a secret row.
-pub(super) fn rows(deployment: &ModelDeployment, reveal_secrets: bool) -> Vec<ParameterRow> {
+/// its API key, when it has one, as a secret row. A set secret the manager left out shows masked.
+pub(super) fn rows(deployment: &ModelDeployment) -> Vec<ParameterRow> {
     match deployment
         .snapshot
         .as_ref()
@@ -78,107 +77,68 @@ pub(super) fn rows(deployment: &ModelDeployment, reveal_secrets: bool) -> Vec<Pa
                         definition,
                         value: retained(values, id),
                         default: profile_default.or_else(|| default_value(definition)),
+                        secret_set: is_set(deployment, &Secret::EngineParameterId(id.to_owned())),
                     }
-                    .row(reveal_secrets)
+                    .row()
                 })
                 .collect()
         }
-        Some(model_deployment_snapshot::Source::Upstream(_)) | None => upstream_api_key(
-            deployment.upstream_desired_configuration.as_ref(),
-            reveal_secrets,
-        )
-        .into_iter()
-        .collect(),
-    }
-}
-
-/// Masks the deployment's secret values in place: its secret engine parameters, wherever their
-/// values appear in the launch arguments, and the upstream API key and tailcat address.
-pub(super) fn mask_secrets(deployment: &mut ModelDeployment) {
-    if let Some(model_deployment_snapshot::Source::Local(local)) = deployment
-        .snapshot
-        .as_mut()
-        .and_then(|snapshot| snapshot.source.as_mut())
-    {
-        let definitions = local
-            .engine_parameter_schema
-            .as_ref()
-            .map_or(&[][..], |schema| &schema.parameters);
-        let secrets = secret_texts(local, definitions);
-        mask_launch_arguments(
-            &mut local.desired_launch_plan,
-            &mut local.custom_argument_tokens,
-            &secrets,
-        );
-        for values in [
-            local.engine_parameter_values.as_mut(),
-            local.profile_engine_parameter_defaults.as_mut(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            mask_secret_values(definitions, &mut values.values);
-        }
-    }
-    if let Some(configuration) = deployment.upstream_desired_configuration.as_mut() {
-        configuration.api_key = masked(&configuration.api_key);
-        if let Some(endpoint) = configuration.endpoint.as_mut() {
-            endpoint.tailcat_address = masked(&endpoint.tailcat_address);
+        Some(model_deployment_snapshot::Source::Upstream(_)) | None => {
+            upstream_api_key(deployment).into_iter().collect()
         }
     }
 }
 
-/// The secret engine parameter values the deployment retains, longest first so a secret that
-/// contains another is masked whole.
-fn secret_texts(
-    local: &ResolvedLocalModelDeploymentSnapshot,
-    definitions: &[ParameterDefinition],
-) -> Vec<String> {
-    let mut secrets = [
-        local.engine_parameter_values.as_ref(),
-        local.profile_engine_parameter_defaults.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .flat_map(|values| &values.values)
-    .filter(|value| {
-        definitions.iter().any(|definition| {
-            definition.parameter_id == value.parameter_id && is_secret(definition)
-        })
-    })
-    .filter_map(|value| match &value.value {
-        Some(parameter_value::Value::String(text)) if !text.is_empty() => Some(text.clone()),
-        _ => None,
-    })
-    .collect::<Vec<_>>();
-    secrets.sort_by_key(|text| std::cmp::Reverse(text.len()));
-    secrets.dedup();
-    secrets
-}
+/// Asks the manager for each secret the deployment holds and puts its value where the deployment
+/// carries it. A friend's model keeps its secrets left out: the manager never reveals them.
+pub(super) async fn reveal_secrets(
+    manager: &Manager,
+    deployment: &mut ModelDeployment,
+) -> Result<(), ManagementError> {
+    if deployment.friend_model {
+        return Ok(());
+    }
 
-/// Masks each of `secrets` inside the launch plan's literal arguments and the custom argument
-/// tokens, where an engine receives a secret parameter as part of a command line argument.
-fn mask_launch_arguments(
-    plan: &mut Option<PortableModelLaunchPlan>,
-    custom_tokens: &mut [String],
-    secrets: &[String],
-) {
-    if secrets.is_empty() {
-        return;
-    }
-    let mask = |text: &mut String| {
-        for secret in secrets {
-            *text = text.replace(secret.as_str(), SECRET_MASK);
+    let mut client = manager.models();
+    for secret in deployment.set_secrets.clone() {
+        let value = client
+            .reveal_model_deployment_secret(RevealModelDeploymentSecretRequest {
+                model_deployment_id: deployment.model_deployment_id.clone(),
+                secret: Some(secret.clone()),
+            })
+            .await
+            .map_err(call_failed(
+                DeploymentGroup::Model,
+                "reveal the model deployment's secrets",
+            ))?
+            .into_inner()
+            .value;
+        match secret.secret {
+            Some(Secret::EngineParameterId(parameter_id)) => {
+                if let Some(model_deployment_snapshot::Source::Local(local)) = deployment
+                    .snapshot
+                    .as_mut()
+                    .and_then(|snapshot| snapshot.source.as_mut())
+                {
+                    local
+                        .engine_parameter_values
+                        .get_or_insert_default()
+                        .values
+                        .push(ParameterValue {
+                            parameter_id,
+                            value: Some(parameter_value::Value::String(value)),
+                        });
+                }
+            }
+            Some(Secret::Upstream(_)) => {
+                if let Some(configuration) = deployment.upstream_desired_configuration.as_mut() {
+                    configuration.api_key = value;
+                }
+            }
+            None => {}
         }
-    };
-    for token in plan.iter_mut().flat_map(|plan| &mut plan.arguments) {
-        if let Some(portable_model_launch_argument_token::Value::Literal(literal)) =
-            token.value.as_mut()
-        {
-            mask(literal);
-        }
     }
-    custom_tokens.iter_mut().for_each(mask);
+    Ok(())
 }
 
 /// The visibility a parameter shows with: the profile's override when it has one, else the
@@ -212,28 +172,36 @@ fn engine_row(definition: &ParameterDefinition, started: Option<&StartedContext>
     }
 }
 
-fn upstream_api_key(
-    configuration: Option<&UpstreamModelDesiredConfiguration>,
-    reveal_secrets: bool,
-) -> Option<ParameterRow> {
-    let key = configuration
-        .map(|configuration| configuration.api_key.as_str())
-        .filter(|key| !key.is_empty())?;
+/// The row of the upstream API key, when the deployment holds one.
+fn upstream_api_key(deployment: &ModelDeployment) -> Option<ParameterRow> {
+    is_set(
+        deployment,
+        &Secret::Upstream(UpstreamModelSecret::ApiKey.into()),
+    )
+    .then(|| {
+        let revealed = deployment
+            .upstream_desired_configuration
+            .as_ref()
+            .map_or("", |configuration| configuration.api_key.as_str());
+        secret_row(UPSTREAM_API_KEY_NAME, revealed)
+    })
+}
 
-    Some(secret_row(UPSTREAM_API_KEY_NAME, key, reveal_secrets))
+fn is_set(deployment: &ModelDeployment, secret: &Secret) -> bool {
+    deployment
+        .set_secrets
+        .iter()
+        .any(|set| set.secret.as_ref() == Some(secret))
 }
 
 #[cfg(test)]
 mod tests {
     use dotcore_proto::dotcore::{
         catalog::v1::{
-            EngineParameterSchema, ParameterValue, ParameterValues, SecretParameterSchema,
-            UnsignedIntegerParameterSchema, parameter_definition::ParameterType,
+            EngineParameterSchema, ParameterValues, UnsignedIntegerParameterSchema,
+            parameter_definition::ParameterType,
         },
-        model::v1::{
-            DeploymentMemoryMode, ModelDeploymentSnapshot, PortableModelLaunchArgumentToken,
-            PortableModelLaunchPlan,
-        },
+        model::v1::{DeploymentMemoryMode, ModelDeploymentSnapshot},
     };
 
     use super::*;
@@ -293,7 +261,7 @@ mod tests {
     }
 
     fn shown(deployment: &ModelDeployment) -> Vec<(String, String)> {
-        rows(deployment, false)
+        rows(deployment)
             .into_iter()
             .map(|row| (row.name, row.value))
             .collect()
@@ -357,108 +325,6 @@ mod tests {
         assert_eq!(
             rows[0],
             ("Context per request".to_owned(), "32768 tokens".to_owned())
-        );
-    }
-
-    fn literal(text: &str) -> PortableModelLaunchArgumentToken {
-        PortableModelLaunchArgumentToken {
-            value: Some(portable_model_launch_argument_token::Value::Literal(
-                text.to_owned(),
-            )),
-        }
-    }
-
-    fn secret_parameter() -> ParameterValue {
-        ParameterValue {
-            parameter_id: "api-key".to_owned(),
-            value: Some(parameter_value::Value::String("s3cr3t-value".to_owned())),
-        }
-    }
-
-    #[test]
-    fn a_secret_value_is_masked_in_launch_arguments_and_custom_tokens() {
-        let local = ResolvedLocalModelDeploymentSnapshot {
-            engine_parameter_schema: Some(EngineParameterSchema {
-                parameters: vec![ParameterDefinition {
-                    parameter_id: "api-key".to_owned(),
-                    parameter_type: Some(ParameterType::Secret(SecretParameterSchema {
-                        generated_length: 16,
-                        minimum_length: 1,
-                        maximum_length: None,
-                    })),
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }),
-            engine_parameter_values: Some(ParameterValues {
-                values: vec![
-                    secret_parameter(),
-                    ParameterValue {
-                        parameter_id: "threads".to_owned(),
-                        value: Some(parameter_value::Value::UnsignedInteger(4)),
-                    },
-                ],
-            }),
-            desired_launch_plan: Some(PortableModelLaunchPlan {
-                arguments: vec![
-                    literal("--api-key"),
-                    literal("s3cr3t-value"),
-                    literal("--header=Bearer s3cr3t-value"),
-                    PortableModelLaunchArgumentToken {
-                        value: Some(portable_model_launch_argument_token::Value::ServiceHost(
-                            "s3cr3t-value".to_owned(),
-                        )),
-                    },
-                ],
-                ..Default::default()
-            }),
-            custom_argument_tokens: vec!["--key=s3cr3t-value".to_owned(), "--verbose".to_owned()],
-            ..Default::default()
-        };
-        let mut deployment = ModelDeployment {
-            snapshot: Some(ModelDeploymentSnapshot {
-                source: Some(model_deployment_snapshot::Source::Local(local)),
-            }),
-            ..Default::default()
-        };
-
-        mask_secrets(&mut deployment);
-
-        let Some(model_deployment_snapshot::Source::Local(local)) =
-            deployment.snapshot.and_then(|snapshot| snapshot.source)
-        else {
-            panic!("local snapshot");
-        };
-        let literals = local
-            .desired_launch_plan
-            .expect("plan")
-            .arguments
-            .into_iter()
-            .map(|token| token.value.expect("token"))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            literals,
-            [
-                portable_model_launch_argument_token::Value::Literal("--api-key".to_owned()),
-                portable_model_launch_argument_token::Value::Literal("********".to_owned()),
-                portable_model_launch_argument_token::Value::Literal(
-                    "--header=Bearer ********".to_owned()
-                ),
-                portable_model_launch_argument_token::Value::ServiceHost("s3cr3t-value".to_owned()),
-            ]
-        );
-        assert_eq!(
-            local.custom_argument_tokens,
-            ["--key=********", "--verbose"]
-        );
-        let values = local.engine_parameter_values.expect("values").values;
-        assert_eq!(
-            values[0].value,
-            Some(parameter_value::Value::String("********".to_owned()))
-        );
-        assert_eq!(
-            values[1].value,
-            Some(parameter_value::Value::UnsignedInteger(4))
         );
     }
 }

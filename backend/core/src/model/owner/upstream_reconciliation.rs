@@ -441,6 +441,13 @@ impl UpstreamReconciler {
                     let revoked = stored_revocation(&stored, deployment);
                     self.health_entry(deployment, now, revoked)
                 });
+            // A display name changes neither the probe target nor its health history.
+            if entry.declaration.model_deployment_name != deployment.model_deployment_name {
+                entry
+                    .declaration
+                    .model_deployment_name
+                    .clone_from(&deployment.model_deployment_name);
+            }
             if entry.declaration != *deployment {
                 entry.cancellation.cancel();
                 // A revocation belongs to the endpoint and credential, so a change elsewhere,
@@ -1297,7 +1304,11 @@ mod tests {
             ..Default::default()
         };
         desired
-            .update_upstream_model(&deployment.model_deployment_id, &replacement)
+            .update_upstream_model(
+                &deployment.model_deployment_id,
+                &replacement,
+                &Default::default(),
+            )
             .expect("replace upstream declaration");
         assert!(
             !inner
@@ -1360,7 +1371,7 @@ mod tests {
         replacement.upstream_model_id = "replacement-model".to_owned();
         replacement.api_key = "replacement-key".to_owned();
         desired
-            .update_upstream_model("upstream-deployment", &replacement)
+            .update_upstream_model("upstream-deployment", &replacement, &Default::default())
             .expect("replacement desired configuration");
         controller
             .inner
@@ -1389,7 +1400,7 @@ mod tests {
         unavailable.upstream_model_id = "unavailable-model".to_owned();
         unavailable.api_key = "unavailable-key".to_owned();
         desired
-            .update_upstream_model("upstream-deployment", &unavailable)
+            .update_upstream_model("upstream-deployment", &unavailable, &Default::default())
             .expect("unavailable desired configuration");
         controller
             .inner
@@ -1463,6 +1474,8 @@ mod tests {
             .update_upstream_model(
                 ModelDeploymentId(deployment.model_deployment_id.clone()),
                 replacement,
+                false,
+                Default::default(),
             )
             .await
             .expect("update upstream deployment");

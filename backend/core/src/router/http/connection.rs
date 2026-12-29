@@ -1,22 +1,24 @@
 //! Inference HTTP connection routing and request lifecycle coordination.
 //!
-//! Reading a request and any hold while a sleeping route member wakes share one timeout from
-//! the connection's start; generating the answer gets the same timeout again from admission, so
-//! a hold never shortens it.
+//! A request's head has its own deadline and is judged before its body is read. Reading the body
+//! and any hold while a sleeping route member wakes then share one timeout; generating the answer
+//! gets the same timeout again from the start of generation, so a hold never shortens it.
 
 use std::{collections::BTreeSet, time::Duration};
 
 use dotcore_domain::real_time;
 use tokio::{
-    io::{AsyncRead, AsyncWrite},
+    io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _},
     sync::watch,
 };
 use tracing::{Instrument, Span, debug, field, info, warn};
 
 use super::{
     errors::{ConnectionError, OpenAiBodyReadError},
-    policy::{RequestHeadPolicy, RouteScope},
-    request::{path_component, read_openai_request_body, read_openai_request_head},
+    policy::{RequestAccess, RequestHeadPolicy, RouteScope},
+    request::{
+        OpenAiRequestHead, path_component, read_openai_request_body, read_openai_request_head,
+    },
     response::{
         ResponseWrite, cancellation_answer, write_cancelled_before_headers, write_openai_response,
         write_openai_response_cancellable,
@@ -27,26 +29,29 @@ use super::{
 use crate::{
     inference::{
         ChatResponse, DecisionResponse, InferenceAttempt, InferenceError, InferenceRequest,
-        InferenceResponse,
+        InferenceResponse, MAX_OPENAI_REQUEST_BODY_BYTES,
     },
     router::{
         cancellation::RequestCancellationReason,
         hold::Admission,
         metrics::{RequestMeter, RequestOutcome},
         openai::{self, OpenAiRequest, OpenAiResponse},
+        selection::InferenceRouter,
     },
 };
 
+/// Longest to discard incoming bytes after sending a refusal. Bounds real network I/O.
+const UNREAD_BODY_DEADLINE: Duration = Duration::from_secs(2);
+
 /// Serves one inference connection over its read and write halves: reads its request, routes it
-/// and writes the answer, each phase bounded by `timeout` as the module describes.
+/// and writes the answer. `policy` bounds and judges the head, and `timeout` bounds each phase
+/// after it as the module describes.
 ///
-/// `policy` bounds how long the head may take and judges it before the body is read: a refusal
-/// is answered and the body is never read, and an admitted request reaches only what the policy
-/// allows. The response ends on close, so the caller closes the halves afterwards.
+/// The response ends on close, so the caller closes the halves afterwards.
 pub(crate) async fn handle_inference_connection<R, W>(
-    mut reader: R,
-    mut writer: W,
-    router: crate::router::selection::InferenceRouter,
+    reader: R,
+    writer: W,
+    router: InferenceRouter,
     timeout: Duration,
     policy: &dyn RequestHeadPolicy,
 ) -> Result<(), ConnectionError>
@@ -54,39 +59,182 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin,
 {
-    let mut watchers = RequestWatchers::new();
-    let mut cancellation = watchers.subscribe();
-    watchers.start_timeout(timeout);
-    let head = read_openai_request_head(&mut reader, &mut cancellation);
-    let head =
-        match policy.header_deadline() {
-            Some(deadline) => real_time::bound(deadline, head).await.unwrap_or(Err(
-                OpenAiBodyReadError::Cancelled(RequestCancellationReason::RequestTimedOut),
-            )),
-            None => head.await,
-        };
-    let head = match head {
+    match admit_inference_connection(reader, writer, policy, &router).await? {
+        Some(admitted) => admitted.serve(&router, timeout).await,
+        None => Ok(()),
+    }
+}
+
+/// Reads the head of a connection's request within the policy's deadline and lets `policy` judge
+/// it. A refusal goes out before cleanup discards any pending upload. Only admitted connections
+/// return to the caller.
+pub(crate) async fn admit_inference_connection<R, W>(
+    mut reader: R,
+    mut writer: W,
+    policy: &dyn RequestHeadPolicy,
+    router: &InferenceRouter,
+) -> Result<Option<AdmittedConnection<R, W>>, ConnectionError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let head = real_time::bound(
+        policy.header_deadline(),
+        read_openai_request_head(&mut reader),
+    )
+    .await
+    .unwrap_or(Err(OpenAiBodyReadError::Cancelled(
+        RequestCancellationReason::RequestTimedOut,
+    )));
+    let mut head = match head {
         Ok(head) => head,
-        Err(error) => return answer_read_failure(&mut writer, &watchers, error).await,
+        Err(error) => return answer_read_failure(&mut writer, error).await.map(|()| None),
     };
-    let access = match policy.check(&head) {
-        Ok(access) => access,
-        Err(response) => {
-            return watchers.finish_write(write_openai_response(&mut writer, response).await);
+    let refusal = if let Some(message) = head.malformed_authorization() {
+        policy.malformed_authorization(message)
+    } else if let Err(error) = policy.check_body_framing(&head) {
+        return answer_read_failure(&mut writer, error).await.map(|()| None);
+    } else {
+        match policy.check(&head, router.has_open_routes()) {
+            Ok(access) => {
+                head.discard_authorization();
+                return Ok(Some(AdmittedConnection {
+                    reader,
+                    writer,
+                    head,
+                    access,
+                    upload_deadline: policy.header_deadline(),
+                }));
+            }
+            Err(response) => response,
         }
     };
-    let body = match read_openai_request_body(&mut reader, &head, &mut cancellation).await {
+    drop(head);
+    refuse(reader, writer, refusal).await?;
+    Ok(None)
+}
+
+/// A connection whose request the listener's policy admitted, with its body still unread.
+pub(crate) struct AdmittedConnection<R, W> {
+    reader: R,
+    writer: W,
+    head: OpenAiRequestHead,
+    access: RequestAccess,
+    upload_deadline: Duration,
+}
+
+impl<R, W> AdmittedConnection<R, W>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
+    pub(crate) fn anonymous(&self) -> bool {
+        matches!(self.access, RequestAccess::Anonymous)
+    }
+
+    /// Reads the request's body, routes the request and writes the answer, each phase bounded by
+    /// `timeout`. The request reaches only what the policy allowed, while its credential lasts.
+    pub(crate) async fn serve(
+        self,
+        router: &InferenceRouter,
+        timeout: Duration,
+    ) -> Result<(), ConnectionError> {
+        let Self {
+            reader,
+            writer,
+            head,
+            mut access,
+            upload_deadline,
+        } = self;
+        let mut watchers = RequestWatchers::new();
+        watchers.start_timeout(timeout);
+        let ended = watchers.watch_credential(access.take_credential_end());
+        let request = handle_admitted_request(
+            reader,
+            writer,
+            router,
+            head,
+            access,
+            upload_deadline,
+            watchers,
+        );
+        tokio::pin!(request);
+        if let Some(ended) = ended {
+            // Observe the credential in the same task, before polling the request again. A
+            // separate watcher task could lose the race to a buffered frame ready to be sent.
+            tokio::select! {
+                biased;
+                () = ended => {}
+                result = &mut request => return result,
+            }
+        }
+        request.await
+    }
+
+    /// Tells the client that every place to serve its request is taken and when to try again.
+    pub(crate) async fn refuse_busy(self, retry_after: Duration) -> Result<(), ConnectionError> {
+        refuse(self.reader, self.writer, openai::server_busy(retry_after)).await
+    }
+}
+
+async fn refuse(
+    reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+    response: OpenAiResponse,
+) -> Result<(), ConnectionError> {
+    write_openai_response(&mut writer, response)
+        .await
+        .map_err(ConnectionError::Write)?;
+
+    // Closing with unread bytes can reset TCP while the client is still sending. End the
+    // response first, then discard raw bytes without parsing the upload.
+    let _ = real_time::bound(UNREAD_BODY_DEADLINE, async {
+        writer.shutdown().await?;
+        let mut upload = reader.take(MAX_OPENAI_REQUEST_BODY_BYTES as u64);
+        tokio::io::copy(&mut upload, &mut tokio::io::sink()).await
+    })
+    .await;
+    Ok(())
+}
+
+async fn handle_admitted_request<R, W>(
+    mut reader: R,
+    mut writer: W,
+    router: &InferenceRouter,
+    mut head: OpenAiRequestHead,
+    access: RequestAccess,
+    upload_deadline: Duration,
+    mut watchers: RequestWatchers,
+) -> Result<(), ConnectionError>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
+    let mut cancellation = watchers.subscribe();
+    let upload = read_openai_request_body(&mut reader, &mut head, &mut cancellation);
+    let result = if matches!(access, RequestAccess::Anonymous) {
+        real_time::bound(upload_deadline, upload)
+            .await
+            .unwrap_or(Err(OpenAiBodyReadError::Cancelled(
+                RequestCancellationReason::RequestTimedOut,
+            )))
+    } else {
+        upload.await
+    };
+    let body = match result {
         Ok(body) => body,
-        Err(error) => return answer_read_failure(&mut writer, &watchers, error).await,
+        Err(error) => return answer_read_failure(&mut writer, error).await,
     };
     watchers.start_client(reader);
     let path = path_component(&head.path).to_owned();
     let span = tracing::info_span!("inference_request", operation = "inference_request", method = %head.method, route = %path, route_classification = route_classification(&path), model_id = field::Empty, status = field::Empty, outcome = field::Empty, cancellation_reason = field::Empty, error_kind = field::Empty);
     let decoded = span.in_scope(|| openai::decode(&head.method, &path, &body));
+    // The decoded request holds what it needs, and the answer can take minutes.
+    drop(body);
     let tool_namespaces;
     let (route, request) = match decoded {
         Ok(OpenAiRequest::Models) => {
-            let response = access.models(&router);
+            let response = access.models(router);
             return answer_unrouted(&mut writer, response, cancellation, &span, &watchers).await;
         }
         Ok(OpenAiRequest::Chat(request)) => (
@@ -109,26 +257,44 @@ where
             return answer_unrouted(&mut writer, response, cancellation, &span, &watchers).await;
         }
     };
-    let scope = match access.scope(route, &request) {
+    let token = if matches!(access, RequestAccess::Anonymous) {
+        router.anonymous_access(request.model_id())
+    } else {
+        None
+    };
+    let scope = match access.scope(token.as_ref(), route, &request) {
         Ok(scope) => scope,
         Err(response) => {
             log_request_rejected(&span, &response);
             return answer_unrouted(&mut writer, response, cancellation, &span, &watchers).await;
         }
     };
-    serve_route(
+    let ended = token.as_ref().and_then(|token| {
+        watchers.watch_credential(Some(Box::pin(
+            router.anonymous_end(request.model_id().to_owned(), token.clone()),
+        )))
+    });
+    let serving = serve_route(
         RoutedRequest {
             route,
             request,
             scope,
         },
         &mut writer,
-        &router,
+        router,
         cancellation,
         &span,
         &mut watchers,
-    )
-    .await
+    );
+    tokio::pin!(serving);
+    if let Some(ended) = ended {
+        tokio::select! {
+            biased;
+            () = ended => {}
+            result = &mut serving => return result,
+        }
+    }
+    serving.await
 }
 
 /// Answers a request with `response` before any route was involved.
@@ -141,6 +307,7 @@ async fn answer_unrouted<W: AsyncWrite + Unpin>(
 ) -> Result<(), ConnectionError> {
     let (_, route) = watch::channel(None);
     let cancellation = crate::router::cancellation::RequestCancellation::new(cancellation, route);
+    let cancellation = watchers.with_credential(cancellation);
     let (result, _) = write_response(writer, response, None, cancellation, span).await;
     watchers.finish_write(result)
 }
@@ -149,22 +316,22 @@ async fn answer_unrouted<W: AsyncWrite + Unpin>(
 /// unanswered, the others get their HTTP answer.
 async fn answer_read_failure<W: AsyncWrite + Unpin>(
     writer: &mut W,
-    watchers: &RequestWatchers,
     error: OpenAiBodyReadError,
 ) -> Result<(), ConnectionError> {
-    match error {
-        error @ OpenAiBodyReadError::Io(_) => Err(ConnectionError::Request(error)),
+    let written = match error {
+        error @ OpenAiBodyReadError::Io(_) => return Err(ConnectionError::Request(error)),
         OpenAiBodyReadError::Cancelled(reason) => {
-            watchers.finish_write(write_cancelled_before_headers(writer, reason).await)
+            write_cancelled_before_headers(writer, reason).await
         }
         OpenAiBodyReadError::TooLarge => {
-            watchers.finish_write(write_openai_response(writer, openai::body_too_large()).await)
+            write_openai_response(writer, openai::body_too_large()).await
         }
-        OpenAiBodyReadError::BadRequest(message) => watchers.finish_write(
+        OpenAiBodyReadError::BadRequest(message) => {
             write_openai_response(writer, openai::error(400, "invalid_request_error", message))
-                .await,
-        ),
-    }
+                .await
+        }
+    };
+    written.map_err(ConnectionError::Write)
 }
 
 /// One admitted request on the route it arrived on, within the routes it may reach.
@@ -179,7 +346,7 @@ struct RoutedRequest<'a> {
 async fn serve_route<W: AsyncWrite + Unpin>(
     routed: RoutedRequest<'_>,
     writer: &mut W,
-    router: &crate::router::selection::InferenceRouter,
+    router: &InferenceRouter,
     mut cancellation: watch::Receiver<Option<RequestCancellationReason>>,
     span: &Span,
     watchers: &mut RequestWatchers,
@@ -278,6 +445,7 @@ async fn serve_route<W: AsyncWrite + Unpin>(
         );
         meter.start_attempt(lease.target(), images);
         let (target, target_cancellation, activity) = lease.into_request(cancellation.clone());
+        let target_cancellation = watchers.with_credential(target_cancellation);
         // Replacing the previous attempt's claim ends the request on that deployment.
         _activity = Some(activity);
         let attempt = crate::router::adapters::invoke(

@@ -83,6 +83,7 @@ graph:
       ports: [{ portName: "http", portNumber: 8080 }]
       storageBindings: [{ bindingName: "data", displayName: "Data", description: "Application files.", mountPath: "/data", kind: "STORAGE_KIND_DATA", placements: ["STORAGE_PLACEMENT_DEPLOYMENT"] }]
       readiness: { httpGet: { portName: "http", path: "/" } }
+  noLogin: {}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -118,6 +119,7 @@ graph:
           - { operatingSystem: "linux", architecture: "amd64" }
           - { operatingSystem: "linux", architecture: "arm64" }
       ports: [{ portName: "http", portNumber: 8080 }]
+  noLogin: {}
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
@@ -462,9 +464,9 @@ async fn rejoin_and_verify(mut harness: TwoProcessObservationHarness, new_host: 
 
 /// Waits until the manager reads the worker's backend diagnostics over its private channel.
 async fn assert_worker_diagnostics_available(manager_address: std::net::SocketAddr) {
-    let mut diagnostics = DiagnosticServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager diagnostic API connection");
+    let mut diagnostics = DiagnosticServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    );
     let mut last = None;
     let available = tokio::time::timeout(APPLICATION_DEADLINE, async {
         loop {
@@ -591,15 +593,17 @@ fn trust_files(node_root: &std::path::Path) -> std::collections::BTreeMap<String
 
 async fn application_client(
     manager_address: std::net::SocketAddr,
-) -> ApplicationDeploymentServiceClient<tonic::transport::Channel> {
-    ApplicationDeploymentServiceClient::connect(format!("http://{manager_address}"))
-        .await
-        .expect("manager application API connection")
+) -> ApplicationDeploymentServiceClient<crate::support::management::ManagementChannel> {
+    ApplicationDeploymentServiceClient::new(
+        support::management::management_channel(manager_address).await,
+    )
 }
 
 /// Waits until the manager projects the deployment Ready from current worker status.
 async fn wait_for_ready(
-    applications: &mut ApplicationDeploymentServiceClient<tonic::transport::Channel>,
+    applications: &mut ApplicationDeploymentServiceClient<
+        crate::support::management::ManagementChannel,
+    >,
     deployment_id: &str,
 ) -> ApplicationDeployment {
     let mut last = None;
@@ -631,7 +635,9 @@ async fn wait_for_ready(
 /// Waits until the manager projects the deployment Ready from current worker status with an
 /// endpoint on `host`.
 async fn wait_for_ready_at(
-    applications: &mut ApplicationDeploymentServiceClient<tonic::transport::Channel>,
+    applications: &mut ApplicationDeploymentServiceClient<
+        crate::support::management::ManagementChannel,
+    >,
     deployment_id: &str,
     host: std::net::Ipv4Addr,
 ) -> ApplicationDeployment {

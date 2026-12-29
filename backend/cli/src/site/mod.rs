@@ -4,6 +4,7 @@
 //! capabilities being selected, then writes or validates the site input bundle without starting any
 //! services. Missing values can be collected interactively from the terminal before persisting.
 
+mod administrator;
 mod collection;
 mod delete;
 mod init;
@@ -41,10 +42,11 @@ use dotcore_site::{
 use crate::{
     RootPathArgs,
     hosts::{HostEnvironment, ListenerHost, SystemHostEnvironment, host_warning},
-    output::OutputFormat,
+    output::{LazyTerminal, OutputFormat},
     runtime_confirmation::RuntimeRemovalArgs,
     terminal::{TerminalCondition, controlling_terminal_condition},
 };
+pub use administrator::{AdministratorArgs, SiteAdministratorArgs};
 pub(crate) use collection::InitialSiteChoices;
 use output::write_validate_success;
 
@@ -67,6 +69,13 @@ enum SiteSubcommand {
     /// The same as `site init --replace --force`: removes the runtime resources, workload caches,
     /// state and trust, then writes new inputs. Previously joined nodes become invalid.
     Reset(SiteResetArgs),
+
+    /// Create the site's administrator or set a new password, with the site stopped
+    ///
+    /// Ends every session and keeps the site. A password change keeps your API keys. Recreating
+    /// a missing or damaged account revokes its API keys. The password comes from a hidden prompt
+    /// or from standard input, never from an argument.
+    Administrator(SiteAdministratorArgs),
 
     /// Delete a stopped site, its runtime resources and its caches
     Delete(delete::SiteDeleteArgs),
@@ -148,6 +157,18 @@ pub struct InitialSiteConfigurationArgs {
     /// Defaults to persistent.
     #[arg(long, value_enum)]
     pub native_workload_lifetime: Option<NativeWorkloadLifetimeChoice>,
+
+    #[command(flatten)]
+    pub administrator: AdministratorArgs,
+
+    /// Require sign-in for management and credentials for inference. Administrator options
+    /// also enable authentication. By default anyone who can reach the site can manage it and use models.
+    #[arg(long, conflicts_with = "no_auth")]
+    pub auth: bool,
+
+    /// Explicitly leave site authentication off (the default).
+    #[arg(long, conflicts_with_all = ["administrator_name", "administrator_password_stdin"])]
+    pub no_auth: bool,
 
     /// Require deterministic non-interactive behavior.
     #[arg(long)]
@@ -408,16 +429,28 @@ impl SiteCommand {
         self,
         paths: &RootPathArgs,
         format: OutputFormat,
+        verbose: bool,
     ) -> anyhow::Result<()> {
         let unattended = format == OutputFormat::Yaml;
         match self.command {
             Some(SiteSubcommand::Init(mut arguments)) => {
                 arguments.configuration.non_interactive |= unattended;
-                init::initialize(arguments, paths, format).await
+                init::initialize(arguments, paths, format, verbose).await
             }
             Some(SiteSubcommand::Reset(mut arguments)) => {
                 arguments.configuration.non_interactive |= unattended;
                 reset::reset(arguments, paths, format).await
+            }
+            Some(SiteSubcommand::Administrator(arguments)) => {
+                let site_dir = paths.site_dir()?;
+                administrator::administer(
+                    &arguments,
+                    &site_dir,
+                    format,
+                    &mut LazyTerminal::new(),
+                    &mut std::io::stdin().lock(),
+                )
+                .context("site administrator failed")
             }
             Some(SiteSubcommand::Delete(mut arguments)) => {
                 arguments.non_interactive |= unattended;
@@ -441,19 +474,31 @@ impl SiteCommand {
                 {
                     return Some("--yes and --skip-runtime-cleanup require --replace --force");
                 }
-                initial_configuration_argument_error(&arguments.configuration, yaml)
+                initial_configuration_argument_error(
+                    &arguments.configuration,
+                    yaml,
+                    !arguments.if_missing,
+                )
             }
             Some(SiteSubcommand::Reset(arguments)) => {
-                initial_configuration_argument_error(&arguments.configuration, yaml)
+                initial_configuration_argument_error(&arguments.configuration, yaml, true)
             }
-            Some(SiteSubcommand::Delete(_) | SiteSubcommand::Validate) | None => None,
+            Some(
+                SiteSubcommand::Administrator(_)
+                | SiteSubcommand::Delete(_)
+                | SiteSubcommand::Validate,
+            )
+            | None => None,
         }
     }
 }
 
+/// `needs_administrator` is false when the site may already exist, which `--if-missing` leaves
+/// alone, so setup only needs a way to create the administrator once it creates the site.
 fn initial_configuration_argument_error(
     arguments: &InitialSiteConfigurationArgs,
     yaml: bool,
+    needs_administrator: bool,
 ) -> Option<&'static str> {
     if yaml && arguments.interactive {
         return Some("--interactive cannot be combined with --yaml, which never asks");
@@ -498,6 +543,13 @@ fn initial_configuration_argument_error(
     {
         return Some(
             "missing workload choices; pass --inference and --applications or use --interactive in a TTY",
+        );
+    }
+    if needs_administrator
+        && administrator::AdministratorPlan::from_arguments(arguments, yaml).is_none()
+    {
+        return Some(
+            "authentication requires a password; pass --administrator-password-stdin or use a terminal",
         );
     }
     None
@@ -702,6 +754,7 @@ mod tests {
             "dotc",
             "site",
             "init",
+            "--no-auth",
             "--inference",
             "nvidia",
             "--applications",
@@ -755,6 +808,7 @@ mod tests {
             "dotc",
             "site",
             "init",
+            "--no-auth",
             "--site-dir",
             "/tmp/site",
             "--inference",
@@ -798,7 +852,14 @@ mod tests {
     #[test]
     fn simulated_hardware_names_reach_the_request_in_order() {
         let parse = |inference: &[&str]| {
-            let mut arguments = vec!["dotc", "site", "init", "--site-dir", "/tmp/site"];
+            let mut arguments = vec![
+                "dotc",
+                "site",
+                "init",
+                "--no-auth",
+                "--site-dir",
+                "/tmp/site",
+            ];
             for value in inference {
                 arguments.extend(["--inference", value]);
             }
@@ -882,8 +943,14 @@ mod tests {
 
     #[test]
     fn interactive_flag_is_accepted_for_phase_six_guided_execution() {
-        let command = Cli::try_parse_from(["dotc", "site", "init", "--interactive"])
-            .expect("interactive init arguments");
+        let command = Cli::try_parse_from([
+            "dotc",
+            "site",
+            "init",
+            "--interactive",
+            "--administrator-password-stdin",
+        ])
+        .expect("interactive init arguments");
         assert!(matches!(command.command, Some(crate::Command::Site(_))));
     }
 
@@ -988,6 +1055,7 @@ mod tests {
             "Shared node",
             "--host",
             "192.0.2.10",
+            "--no-auth",
             "--non-interactive",
         ];
         let mut init_arguments = vec!["dotc", "site", "init"];

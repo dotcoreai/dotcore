@@ -3,13 +3,14 @@
 applicationId: "hermes-app"
 displayName: "Hermes"
 description: "Autonomous AI agent with tools, memory, and a web dashboard that has a chat page."
-version: "0.2.1"
+version: "0.2.2"
 license:
   id: MIT
   termsUrl: https://opensource.org/license/mit
 notes: |-
   Chat with the agent on the dashboard's Chat page.
 graph:
+  loginAlwaysOn: {}
   parameterGroups:
     - groupId: "dashboard-login"
       displayName: "Dashboard login"
@@ -82,6 +83,10 @@ graph:
         - bindingName: "dashboard-login-password"
           environmentVariable: "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"
           parameterId: "dashboard-password"
+          form: "APPLICATION_SECRET_FORM_PLAIN"
+        - bindingName: "inference-key"
+          environmentVariable: "HERMES_INFERENCE_API_KEY"
+          inferenceApiKey: {}
           form: "APPLICATION_SECRET_FORM_PLAIN"
       readiness:
         httpGet:

@@ -31,6 +31,7 @@ import {
 } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { MetricSeries } from "@/gen/dotcore/metrics/v1/metric_pb";
 import { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
+import { ConsoleAccessContext } from "@/hooks/console-access-context";
 import * as clipboard from "@/lib/clipboard";
 import { moreActionNames } from "@/test/inspector-actions";
 import { expectResourceMarker } from "@/test/resource-marker";
@@ -166,8 +167,30 @@ describe("RouteDetails sleeping member policy", () => {
   });
 });
 
+describe("RouteDetails access", () => {
+  it.each([
+    { openSite: false, allowAnonymous: false, expected: "Required" },
+    { openSite: false, allowAnonymous: true, expected: "Not required" },
+    { openSite: true, allowAnonymous: false, expected: "Not required" },
+  ])(
+    "shows API key: $expected for openSite=$openSite, allowAnonymous=$allowAnonymous",
+    ({ openSite, allowAnonymous, expected }) => {
+      const selected = view();
+      selected.route!.allowAnonymous = allowAnonymous;
+      render(
+        <ConsoleAccessContext value={openSite ? null : undefined}>
+          <RouteDetails deploymentMentions={new Map()} view={selected} />
+        </ConsoleAccessContext>,
+      );
+
+      const details = screen.getByRole("region", { name: "Details" });
+      expect(within(details).getByText("API key").nextElementSibling).toHaveTextContent(expected);
+    },
+  );
+});
+
 describe("RouteDetails shares", () => {
-  it("lists the route's shares before Details, with Share in the header", async () => {
+  it("lists the route's shares after Details, with Share in the header", async () => {
     const user = setupUser();
     const onShare = vi.fn();
     render(
@@ -191,7 +214,7 @@ describe("RouteDetails shares", () => {
       within(inspector)
         .getAllByRole("region")
         .map((section) => within(section).getByRole("heading", { level: 2 }).textContent),
-    ).toEqual(["Routing", "Shares", "Details"]);
+    ).toEqual(["Routing", "Details", "Shares"]);
     expect(screen.getByRole("link", { name: "Sam" })).toHaveAttribute(
       "href",
       "/routes?panel=shares%2Fshare%3Ashare-1",
@@ -237,6 +260,9 @@ describe("RouteInspector", () => {
     const examples = buildModelConnectionExamples(origin, "route/model-alpha");
     render(<RouteConnectionView name="route/model-alpha" />);
     expect(screen.getByTestId("route-connection-view")).toHaveTextContent("route/model-alpha");
+    expect(screen.getByTestId("route-connection-view")).not.toHaveTextContent(
+      "Replace YOUR_API_KEY with a key from the API keys page.",
+    );
     // The section and its code block share the label, so the block is addressed by element.
     for (const [label, command] of [
       ["OpenCode", examples.opencodeCommand],
@@ -248,15 +274,30 @@ describe("RouteInspector", () => {
       await user.click(screen.getByRole("button", { name: `Copy ${label}` }));
       expect(writeClipboard).toHaveBeenLastCalledWith(command);
     }
-    expect(examples.opencodeCommand).toBe(
-      `dotc code opencode --model route/model-alpha --inference-addr ${origin}`,
+    expect(examples.opencodeCommand).toBe("dotc code opencode --model route/model-alpha");
+    expect(examples.piCommand).toBe("dotc code pi --model route/model-alpha");
+    expect(examples.codexCommand).toBe("dotc code codex --model route/model-alpha");
+    expect(screen.queryByText("Run coding agents on the site manager.")).toBeNull();
+  });
+
+  it("omits the key for an open route on a protected site", () => {
+    render(<RouteConnectionView name="chat" allowAnonymous />);
+    expect(screen.getByLabelText("curl example", { selector: "pre" })).not.toHaveTextContent(
+      "Authorization",
     );
-    expect(examples.piCommand).toBe(
-      `dotc code pi --model route/model-alpha --inference-addr ${origin}`,
+  });
+  it("copies curl without a credential on an open site", async () => {
+    const user = setupUser();
+    render(
+      <ConsoleAccessContext value={null}>
+        <RouteConnectionView name="chat" />
+      </ConsoleAccessContext>,
     );
-    expect(examples.codexCommand).toBe(
-      `dotc code codex --model route/model-alpha --inference-addr ${origin}`,
-    );
+    const curl = screen.getByLabelText("curl example", { selector: "pre" }).textContent;
+    expect(screen.getByTestId("route-connection-view")).not.toHaveTextContent("YOUR_API_KEY");
+    expect(curl).not.toContain("Authorization");
+    await user.click(screen.getByRole("button", { name: "Copy curl example" }));
+    expect(writeClipboard).toHaveBeenLastCalledWith(curl);
   });
 
   it("titles every Connect section and derives ids a document can carry", () => {

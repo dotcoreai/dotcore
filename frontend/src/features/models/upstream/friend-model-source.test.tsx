@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   ModelDeploymentSchema,
-  OpenAiCompatibleEndpointConfigurationSchema,
   UpstreamModelDesiredConfigurationSchema,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import {
@@ -20,14 +19,12 @@ function friendModel(
   observation: Parameters<typeof create<typeof SharingSiteObservationSchema>>[1],
 ) {
   return create(ModelDeploymentSchema, {
+    friendModel: true,
     state: create(ModelDeploymentStateSchema, {
       sharingSite: create(SharingSiteObservationSchema, observation),
     }),
     upstreamDesiredConfiguration: create(UpstreamModelDesiredConfigurationSchema, {
       boundary: { trustDomain: "home" },
-      endpoint: create(OpenAiCompatibleEndpointConfigurationSchema, {
-        tailcatAddress: "tcp-address-credential",
-      }),
       upstreamModelId: "gemma",
     }),
   });

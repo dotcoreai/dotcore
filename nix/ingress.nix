@@ -11,10 +11,38 @@ let
   # Management and inference handlers shared by every generated Caddyfile.
   routes = builtins.readFile ./routes.caddy;
 
+  # Browser protections for the packaged console only. The console keeps its session token in page
+  # storage, so scripts must come from its own files: the build has no inline script, font, worker
+  # or data: URL, and only React style attributes need inline styles. The management and inference
+  # handlers answer API clients, not documents, and development serves the console from Vite, which
+  # needs inline scripts for hot reload, so neither gets these.
+  browserHeaders = {
+    Content-Security-Policy = lib.concatStringsSep "; " [
+      "default-src 'none'"
+      "script-src 'self'"
+      "style-src 'self'"
+      "style-src-attr 'unsafe-inline'"
+      "img-src 'self'"
+      "connect-src 'self'"
+      "base-uri 'none'"
+      "form-action 'self'"
+      "object-src 'none'"
+      "frame-ancestors 'none'"
+    ];
+    Referrer-Policy = "no-referrer";
+    X-Content-Type-Options = "nosniff";
+    X-Frame-Options = "DENY";
+  };
+
   caddyfiles = {
     prod = mkCaddyfile {
       name = "dotcore-ingress-prod-Caddyfile";
       consoleHandler = ''
+        header {
+        ${lib.concatMapStringsSep "\n" (name: "\t${name} ${builtins.toJSON browserHeaders.${name}}") (
+          builtins.attrNames browserHeaders
+        )}
+        }
         root * "{$DOTCORE_FRONTEND_STATIC_SERVER_ROOT}"
         try_files {path} /index.html
         file_server
@@ -79,6 +107,16 @@ let
         "\tauto_https off"
         # Several workspace stacks and the package run their own Caddy; none resumes a saved config.
         "\tpersist_config off"
+        # Bounds what a client can hold before its request is known. No body or write timeout:
+        # either would cut long uploads, answers and streams. Caddy can't limit connections, so
+        # their number is bounded only by the process's file descriptors.
+        "\tservers {"
+        "\t\tmax_header_size 64KiB"
+        "\t\ttimeouts {"
+        "\t\t\tread_header 10s"
+        "\t\t\tidle 2m"
+        "\t\t}"
+        "\t}"
         "}"
         ""
         "http://:{$DOTCORE_PUBLIC_PORT} {"

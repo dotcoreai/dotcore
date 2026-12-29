@@ -12,7 +12,7 @@ use dotcore_domain::inference_route::{RouteUnloadPlan, classify_unload};
 use dotcore_domain::scheduling_rule::remove_deployments;
 use dotcore_proto::{
     dotcore::{
-        access::v1::ModelShare,
+        access::v1::{ModelShare, StoredApiKey},
         application::v1::{ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState},
         inference::v1::InferenceRoute,
         model::v1::{
@@ -167,6 +167,7 @@ impl SiteRepository {
         let mut candidate = current.site.clone();
         let mut transaction = ModelSiteTransaction {
             deployments: &mut candidate.model_deployments,
+            routes: &candidate.inference_routes,
         };
         let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
@@ -189,6 +190,7 @@ impl SiteRepository {
         self.mutate_without_reconciliation(|candidate| {
             let mut transaction = ModelSiteTransaction {
                 deployments: &mut candidate.model_deployments,
+                routes: &candidate.inference_routes,
             };
             operation(&mut transaction)
         })
@@ -368,6 +370,29 @@ impl SiteRepository {
             shares: &mut candidate.model_shares,
         };
         let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
+        validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
+        let contents = yaml::to_string(&candidate)
+            .map_err(SiteRepositoryError::SerializeYaml)
+            .map_err(ScopedSiteMutationError::Repository)?;
+        self.persist_mutation(&mut current, candidate, &contents)
+            .map_err(ScopedSiteMutationError::Repository)?;
+        Ok(result)
+    }
+
+    /// Runs an access-manager-defined mutation of user API keys only. Accepted changes notify
+    /// observers even when writing the site fails.
+    pub fn mutate_api_keys<T, E: std::error::Error + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Vec<StoredApiKey>) -> Result<T, E>,
+    ) -> Result<T, ScopedSiteMutationError<E>> {
+        let mut current = lock(&self.state).map_err(ScopedSiteMutationError::Repository)?;
+        let mut candidate = current.site.clone();
+        let result = operation(&mut candidate.api_keys).map_err(ScopedSiteMutationError::Owner)?;
+        if candidate == current.site {
+            self.flush(&mut current)
+                .map_err(ScopedSiteMutationError::Repository)?;
+            return Ok(result);
+        }
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
         let contents = yaml::to_string(&candidate)
             .map_err(SiteRepositoryError::SerializeYaml)
@@ -710,6 +735,15 @@ impl SiteRepository {
         Ok(read(&current.site.application_deployments))
     }
 
+    /// Runs a read over the accepted user API keys. The reader may not call back into the store.
+    pub fn with_api_keys<T>(
+        &self,
+        read: impl FnOnce(&[StoredApiKey]) -> T,
+    ) -> Result<T, SiteRepositoryError> {
+        let current = lock(&self.state)?;
+        Ok(read(&current.site.api_keys))
+    }
+
     /// Runs `read` over the complete accepted site while holding the site guard, so no site
     /// mutation can interleave with it. `read` may take only leaf locks, never site or current
     /// state.
@@ -871,6 +905,7 @@ pub struct ApplicationRouteReference {
 /// Mutable inference-controller-owned deployment section.
 pub struct ModelSiteTransaction<'a> {
     pub deployments: &'a mut Vec<ModelDeploymentDeclaration>,
+    pub routes: &'a [InferenceRoute],
 }
 
 /// Exact teardown that authorizes removal of one owner's deployment declaration: its owner,

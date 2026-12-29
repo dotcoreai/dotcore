@@ -412,6 +412,39 @@ impl LaunchRecords {
             .is_some()
     }
 
+    /// Records a stopped engine before its unusable container is replaced. Only a matching
+    /// live launch has timing evidence; discovery handles launches left on disk separately.
+    pub(super) fn unusable_exit(
+        &self,
+        deployment_id: &str,
+        workload: &ObservedWorkload,
+        exit: dotcore_runtime::WorkloadExit,
+    ) {
+        let mut launches = self.lock();
+        let Some(tracked) = launches.get(deployment_id) else {
+            return;
+        };
+        if !tracked
+            .instance
+            .continues_as(&WorkloadInstance::of(workload))
+        {
+            return;
+        }
+        tracked.end(
+            LaunchEnd::Exited {
+                exit_status: exit.exit_status,
+                out_of_memory_killed: exit.out_of_memory_killed,
+                refusal: None,
+            },
+            self.context.recording.clock.as_ref(),
+            exit.exited_at,
+            None,
+        );
+        launches.remove(deployment_id);
+        drop(launches);
+        self.context.notify_changed();
+    }
+
     /// Ends the deployment's launch, which then writes how its startup ended, or its stop line
     /// once ready. `exited_at` is when the runtime saw the engine's last process end, which can be
     /// well before this call. An end with no tracked launch may close the deployment's open launch
@@ -465,12 +498,20 @@ impl LaunchRecords {
                 let (instance, state) = match observation {
                     WorkloadObservation::Starting(workload)
                     | WorkloadObservation::Running(workload)
-                    | WorkloadObservation::Stopping(workload) => {
-                        (WorkloadInstance::of(workload), DiscoveredState::Running)
-                    }
-                    WorkloadObservation::Unavailable(workload) => {
-                        (WorkloadInstance::of(workload), DiscoveredState::Unknown)
-                    }
+                    | WorkloadObservation::Stopping(workload)
+                    | WorkloadObservation::Unusable {
+                        workload,
+                        exit: None,
+                    } => (WorkloadInstance::of(workload), DiscoveredState::Running),
+                    WorkloadObservation::Unusable {
+                        workload,
+                        exit: Some(exit),
+                    } => (
+                        WorkloadInstance::of(workload),
+                        DiscoveredState::Stopped {
+                            exit_status: exit.exit_status,
+                        },
+                    ),
                     WorkloadObservation::Stopped {
                         workload,
                         exit_status,

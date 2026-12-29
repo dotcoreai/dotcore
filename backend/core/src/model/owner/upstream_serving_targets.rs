@@ -67,6 +67,7 @@ pub(super) fn upstream_serving_targets(
         ),
     };
     let target = UpstreamServingTarget {
+        lifecycle_generation: deployment.lifecycle_generation,
         deployment_id: ModelDeploymentId(deployment.model_deployment_id.clone()),
         reconcile_generation: upstream_reconcile_generation(deployment),
         upstream_model_template_id: template.upstream_model_template_id.clone(),

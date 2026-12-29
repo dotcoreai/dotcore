@@ -1,7 +1,7 @@
 //! Parameters of a deployment as rows an operator can read.
 //!
-//! Each row carries the parameter's display name and its value. Secret values are masked unless
-//! the caller asks to reveal them.
+//! Each row carries the parameter's display name and its value. The manager leaves secret values
+//! out of a deployment, so a secret shows as a mask until its value was revealed into it.
 
 use dotcore_catalog::typed_parameters::is_secret;
 use dotcore_proto::dotcore::catalog::v1::{
@@ -30,21 +30,22 @@ pub(crate) struct ParameterInput<'a> {
     pub(crate) value: Option<&'a parameter_value::Value>,
     /// The value the deployment's owner defaults to, shown when nothing is retained.
     pub(crate) default: Option<parameter_value::Value>,
+    /// Whether the deployment holds a secret value for the parameter, retained here or left out.
+    pub(crate) secret_set: bool,
 }
 
 impl ParameterInput<'_> {
-    /// The row of this parameter. A parameter without a retained value shows its default, and one
-    /// with neither is left out.
-    pub(crate) fn row(&self, reveal_secrets: bool) -> Option<ParameterRow> {
+    /// The row of this parameter. A parameter without a retained value shows its default, a secret
+    /// whose value was left out shows the mask, and one with none of them is left out.
+    pub(crate) fn row(&self) -> Option<ParameterRow> {
         let definition = self.definition;
-        let value = self.value.or(self.default.as_ref())?;
-        let text = if is_secret(definition) && !reveal_secrets {
-            SECRET_MASK.to_owned()
-        } else {
-            match single_line(&display(value, definition)) {
+        let text = match self.value.or(self.default.as_ref()) {
+            Some(value) => match single_line(&display(value, definition)) {
                 empty if empty.is_empty() => EMPTY_TEXT.to_owned(),
                 text => text,
-            }
+            },
+            None if self.secret_set => SECRET_MASK.to_owned(),
+            None => return None,
         };
         Some(ParameterRow {
             name: single_line(&definition.display_name),
@@ -53,14 +54,14 @@ impl ParameterInput<'_> {
     }
 }
 
-/// The row of a secret that has no parameter definition, masked unless revealed.
-pub(crate) fn secret_row(name: &str, secret: &str, reveal_secrets: bool) -> ParameterRow {
+/// The row of a set secret that has no parameter definition, masked while its `value` is empty.
+pub(crate) fn secret_row(name: &str, value: &str) -> ParameterRow {
     ParameterRow {
         name: name.to_owned(),
-        value: if reveal_secrets {
-            single_line(secret)
-        } else {
+        value: if value.is_empty() {
             SECRET_MASK.to_owned()
+        } else {
+            single_line(value)
         },
     }
 }
@@ -78,15 +79,6 @@ pub(crate) fn mask_secret_values(
         if secret && value.value.is_some() {
             value.value = Some(parameter_value::Value::String(SECRET_MASK.to_owned()));
         }
-    }
-}
-
-/// Returns the mask shown in place of a secret value.
-pub(crate) fn masked(secret: &str) -> String {
-    if secret.is_empty() {
-        String::new()
-    } else {
-        SECRET_MASK.to_owned()
     }
 }
 

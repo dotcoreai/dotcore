@@ -57,7 +57,7 @@ use tracing::{Instrument, Span, debug, error, field, info, info_span, warn};
 use crate::{
     application::{
         ApplicationConfigurationSources, ApplicationController, ApplicationControllerConfiguration,
-        service::ApplicationService,
+        ApplicationLoginDefault, service::ApplicationService,
     },
     model::{
         owner::{DeploymentProjection, InferenceController, ModelOwnerDependencies},
@@ -123,7 +123,12 @@ struct ManagerBackendServices {
     catalog_service: SelectedCatalogService,
     route_service: SelectedRouteService,
     scheduling_rule_service: SchedulingRuleService,
+    api_key_service: crate::access::ApiKeyService,
     model_share_service: crate::access::ModelShareService,
+    session_service: crate::access::SessionService,
+
+    /// Who may manage the site: the administrator, console sessions and the local credential.
+    sign_in: crate::access::SignInManager,
 
     /// The model scheduler's decision task, stopped with this composition.
     scheduler_task: SchedulerTask,
@@ -189,6 +194,7 @@ pub async fn model_service_with_sources_for(
                 telemetry_sink: None,
                 dotcore_sources,
                 timing: settings.checked_timing()?,
+                manager_write_custody: None,
             },
             0,
             settings,
@@ -230,6 +236,7 @@ pub async fn application_service_for(
                 telemetry_sink: None,
                 dotcore_sources: Default::default(),
                 timing: settings.checked_timing()?,
+                manager_write_custody: None,
             },
             inference_port,
             settings,
@@ -266,6 +273,7 @@ where
             telemetry_sink,
             dotcore_sources: Default::default(),
             timing: settings.checked_timing()?,
+            manager_write_custody: None,
         },
         inference_port,
         settings,
@@ -279,6 +287,7 @@ where
 /// Inputs of the site manager and its own SiteNode taken from the process rather than the site.
 struct ManagerProcessInputs {
     telemetry_sink: Option<Arc<dyn crate::telemetry::TelemetrySink>>,
+    manager_write_custody: Option<Arc<dyn Send + Sync>>,
 
     /// Dotcore sources the manager node builds Nix artifacts from, when it hosts them.
     dotcore_sources: dotcore_domain::nix::DotcoreSources,
@@ -322,6 +331,13 @@ where
             timing,
         )
         .await?;
+        let sign_in = sign_in_for(
+            configuration,
+            &foundation,
+            &timing,
+            process.manager_write_custody.clone(),
+        )
+        .await?;
         #[cfg(test)]
         let model_pointers = (
             Arc::as_ptr(&foundation.inputs.catalog),
@@ -332,6 +348,7 @@ where
         // writes launch and memory lines to.
         let routing = routing_for(
             &foundation.inputs.site_repository,
+            sign_in.authentication_disabled(),
             serving_targets,
             Arc::clone(&foundation.clock),
             &timing,
@@ -344,16 +361,21 @@ where
             &dotcore_domain::SystemHostResolver,
         )
         .await?;
+        let app_login_default = ApplicationLoginDefault::for_site(
+            process.dotcore_sources.development.is_some(),
+            sign_in.authentication_disabled(),
+        );
         let owners = owners_for(
             &foundation,
             &routing,
             serving_targets_publisher,
             &worker_channels,
-            manager_host,
-            inference_port,
+            ApplicationConfigurationSources::new(manager_host, inference_port),
+            app_login_default,
             &timing,
         )?;
         let node_views = node_views_for(&foundation, &owners, &routing);
+        let write_custody = process.manager_write_custody.clone();
         let manager_node = manager_node_for(
             configuration,
             &foundation,
@@ -382,6 +404,8 @@ where
             node_views,
             &manager_node,
             worker_channels,
+            sign_in,
+            write_custody,
             &timing,
         )?;
         let (node_starters, node_lifecycle) = manager_node.into_starters(None);
@@ -600,8 +624,8 @@ fn owners_for(
     routing: &ManagerRoutingComposition,
     serving_targets: ServingTargetsPublisher,
     worker_channels: &WorkerChannels,
-    manager_host: dotcore_domain::SiteNodeHost,
-    inference_port: u16,
+    configuration_sources: ApplicationConfigurationSources,
+    app_login_default: ApplicationLoginDefault,
     timing: &Timing,
 ) -> CompositionResult<ManagerOwners> {
     let inputs = &foundation.inputs;
@@ -617,10 +641,8 @@ fn owners_for(
     let (application_controller, application_service) = application_owner_for(
         inputs,
         ApplicationControllerConfiguration {
-            configuration_sources: ApplicationConfigurationSources::new(
-                manager_host,
-                inference_port,
-            ),
+            login_default: app_login_default,
+            configuration_sources,
             inference_route_resolver: inference_route_resolver(routing.route_manager.clone()),
             target_capabilities: Arc::clone(&target_capabilities),
             secret_generator: Arc::new(crate::RandomSecretGenerator),
@@ -629,7 +651,8 @@ fn owners_for(
         },
         log_admission.clone(),
     )?;
-    let model_projection = model_projection_for(inputs, foundation.node_control.clone());
+    let model_projection =
+        model_projection_for(inputs, foundation.node_control.clone(), routing.open_site);
     let site_workloads: Arc<dyn crate::capacity::workloads::SiteWorkloadSource> = Arc::new(
         controllers::ControllerWorkloads::new(model_projection.clone(), {
             let applications = application_controller.clone();
@@ -742,9 +765,39 @@ async fn manager_node_for(
     .await
 }
 
+/// Loads the site's sign-in state off the async executor. The saved policy determines whether
+/// the site needs an administrator before it can start.
+async fn sign_in_for(
+    configuration: &SitePaths,
+    foundation: &ManagerFoundation,
+    timing: &Timing,
+    custody: Option<Arc<dyn Send + Sync>>,
+) -> CompositionResult<crate::access::SignInManager> {
+    let site_root = configuration.root.clone();
+    let clock = Arc::clone(&foundation.clock);
+    let sign_in_timing = timing.sign_in;
+    let sign_in = tokio::task::spawn_blocking(move || {
+        crate::access::SignInManager::open_with_custody(&site_root, clock, sign_in_timing, custody)
+    })
+    .await
+    .map_err(|error| CompositionError::composition_with_source("Sign-in composition", error))?
+    .map_err(|error| CompositionError::composition_with_source("Sign-in composition", error))?;
+    if sign_in.authentication_disabled() {
+        warn!(
+            event_kind = "authentication_disabled",
+            "site authentication is disabled; management calls do not require a credential"
+        );
+    }
+    Ok(sign_in)
+}
+
 /// Composes the manager's public services over its owners and its own node: diagnostics, the
-/// inference router, the model scheduler, model shares and their entry point, node memory and the
-/// resource watch.
+/// inference router, the model scheduler, model shares and their entry point, sign-in, node memory
+/// and the resource watch.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a composed part the services are built over, in build order"
+)]
 fn manager_services_for(
     foundation: &ManagerFoundation,
     owners: &ManagerOwners,
@@ -752,6 +805,8 @@ fn manager_services_for(
     node_views: ManagerNodeViews,
     manager_node: &node::NodeServices,
     worker_channels: WorkerChannels,
+    sign_in: crate::access::SignInManager,
+    write_custody: Option<Arc<dyn Send + Sync>>,
     timing: &Timing,
 ) -> CompositionResult<ManagerBackendServices> {
     let inputs = &foundation.inputs;
@@ -813,7 +868,7 @@ fn manager_services_for(
     .map_err(|error| {
         CompositionError::composition_with_source("Model scheduler composition", error)
     })?;
-    let access = crate::access::AccessManager::new(
+    let access = crate::access::ShareManager::new(
         inputs.site_repository.clone(),
         Arc::new(foundation.tailcat_server.clone()),
         Arc::clone(&foundation.clock),
@@ -852,7 +907,15 @@ fn manager_services_for(
         catalog_service: CatalogService::new(Arc::clone(&inputs.catalog)),
         route_service: routing.route_service,
         scheduling_rule_service: SchedulingRuleService::new(scheduler.clone()),
+        api_key_service: crate::access::ApiKeyService::new(
+            inputs.site_repository.clone(),
+            Arc::clone(&foundation.clock),
+            sign_in.clone(),
+            write_custody,
+        ),
         model_share_service: crate::access::ModelShareService::new(access),
+        session_service: crate::access::SessionService::new(sign_in.clone()),
+        sign_in,
         scheduler_task: scheduler.start(),
         inference_router,
         sharing,
@@ -885,6 +948,7 @@ struct CompleteCompositionInputs {
 }
 
 struct ManagerRoutingComposition {
+    open_site: bool,
     /// Serving targets the model owner publishes, which routing and the scheduler read.
     serving_targets: ServingTargetsSource,
     route_manager: RouteManager,
@@ -968,13 +1032,15 @@ fn model_owner_for(
 fn model_projection_for(
     inputs: &CompleteCompositionInputs,
     node_status: ManagerNodeControlCoordinator,
+    open_site: bool,
 ) -> DeploymentProjection {
     DeploymentProjection::new(
         Arc::new(
             crate::model::repository::SiteModelDeclarationRepository::new(
                 inputs.site_repository.clone(),
                 inputs.current.clone(),
-            ),
+            )
+            .with_site_access(open_site),
         ),
         Arc::new(inputs.current.clone()),
         node_status,
@@ -998,6 +1064,7 @@ fn manager_node_targets(
 /// publishes. Request batches go to `request_sink` when telemetry records are kept.
 fn routing_for(
     site_repository: &SiteRepository,
+    open_site: bool,
     serving_targets: ServingTargetsSource,
     clock: Arc<dyn Clock>,
     timing: &Timing,
@@ -1005,7 +1072,7 @@ fn routing_for(
 ) -> CompositionResult<ManagerRoutingComposition> {
     let (wake_signals, wakes) = wake_channel(Arc::clone(&clock), timing.scheduling);
     let route_manager = RouteManager::new(
-        RouteDeclarationRepository::new(site_repository.clone()),
+        RouteDeclarationRepository::new(site_repository.clone()).with_site_access(open_site),
         RouteAvailabilityTargetsSource::new(serving_targets.clone())
             .with_sleeping_members(wake_signals.wakeable()),
     )
@@ -1023,6 +1090,7 @@ fn routing_for(
     activity.follow_serving_targets(&serving_targets);
     let route_service = RouteService::new(route_manager.clone());
     Ok(ManagerRoutingComposition {
+        open_site,
         serving_targets,
         route_manager,
         route_service,

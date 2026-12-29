@@ -15,8 +15,9 @@ use dotcore_domain::diagnostic::diagnostic_chain;
 use dotcore_proto::dotcore::model::v1::{
     CreateUpstreamModelDeploymentRequest, CurrentModelDeployment, ModelDeployment,
     ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentState,
-    ModelDeploymentStatus, ModelWorkloadProcess, SharingSiteConnection, SharingSiteObservation,
-    UpstreamModelDesiredConfiguration,
+    ModelDeploymentStatus, ModelWorkloadProcess, OpenAiCompatibleEndpointConfiguration,
+    SharingSiteConnection, SharingSiteObservation, UpstreamModelDesiredConfiguration,
+    model_deployment_secret::Secret,
 };
 use dotcore_site::{
     node::target_inventory::TargetCapabilityInventory,
@@ -35,10 +36,13 @@ use crate::model::deployment_state::{desired_state, is_absent};
 use crate::model::domain::ModelDeploymentExposureIntent;
 use crate::model::lifecycle::{
     AddedShare, ModelLifecycleController, ModelLifecycleError, ModelPlanningInputs, PlanningRead,
-    SharedModelAdd, SharedModelCheck, record_operation_result,
+    SharedModelAdd, SharedModelCheck, UpstreamUpdateRefusal, record_operation_result,
 };
 use crate::model::memory_evidence::ProjectedDeployment;
-use crate::model::owner::ModelOwner;
+use crate::model::owner::{
+    ModelOwner,
+    secrets::{is_friend_model, reveal, secret_name},
+};
 use crate::model::planner::PlanningInputs;
 use crate::model::shared_model::{AddedShareKey, shared_name};
 use crate::model::upstream_verification::{
@@ -237,10 +241,40 @@ impl ModelLifecycleController for crate::model::owner::InferenceController {
         .instrument(span))
     }
 
+    fn reveal_secret(
+        &self,
+        deployment_id: ModelDeploymentId,
+        secret: Secret,
+    ) -> BoxFuture<'_, Result<String, ModelLifecycleError>> {
+        let inner = self.inner.clone();
+        let deployment_id = deployment_id.0;
+        let span = info_span!(
+            "model_reveal_secret",
+            operation = "model_reveal_secret",
+            deployment_id = %deployment_id,
+            outcome = field::Empty,
+            error_kind = field::Empty,
+        );
+        let operation_span = span.clone();
+        Box::pin(
+            async move {
+                let result = execute_reveal_secret(&inner, &deployment_id, &secret);
+                if result.is_ok() {
+                    info!(event_kind = "model_secret_revealed", deployment_id = %deployment_id, secret = secret_name(&secret), "model deployment secret revealed");
+                }
+                record_operation_result(&operation_span, &result);
+                result
+            }
+            .instrument(span),
+        )
+    }
+
     fn update_upstream_model(
         &self,
         deployment_id: ModelDeploymentId,
         replacement: UpstreamModelDesiredConfiguration,
+        remove_api_key: bool,
+        confirmed_open_routes: std::collections::HashMap<String, u64>,
     ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
         let inner = self.inner.clone();
         let deployment_id = deployment_id.0;
@@ -255,7 +289,7 @@ impl ModelLifecycleController for crate::model::owner::InferenceController {
         );
         let operation_span = span.clone();
         Box::pin(async move {
-            let result = execute_update_upstream(&inner, &deployment_id, &replacement).await;
+            let result = execute_update_upstream(&inner, &deployment_id, replacement, remove_api_key, confirmed_open_routes).await;
             if result.is_ok() {
                 info!(parent: &operation_span, event_kind = "model_mutation_accepted", operation = "update_upstream", deployment_id = %deployment_id, "model deployment mutation accepted");
             }
@@ -564,6 +598,8 @@ async fn execute_add_shared(
         Some(exposure) => exposure,
         None => ModelDeploymentExposureIntent::Direct {
             route_name: free_shared_route_name(inner, configuration)?,
+            allow_anonymous: false,
+            confirm_anonymous_upstream: false,
         },
     };
     save_upstream(inner, request, configuration, &exposure, name).map(SharedModelAdd::Added)
@@ -734,10 +770,21 @@ async fn execute_update_metadata(
     inner.project_deployment(&desired, state)
 }
 
+fn execute_reveal_secret(
+    inner: &ModelOwner,
+    deployment_id: &str,
+    secret: &Secret,
+) -> Result<String, ModelLifecycleError> {
+    validate_id(deployment_id)?;
+    reveal(&find_desired(inner, deployment_id)?, secret)
+}
+
 async fn execute_update_upstream(
     inner: &ModelOwner,
     deployment_id: &str,
-    replacement: &UpstreamModelDesiredConfiguration,
+    replacement: UpstreamModelDesiredConfiguration,
+    remove_api_key: bool,
+    confirmed_open_routes: std::collections::HashMap<String, u64>,
 ) -> Result<ModelDeployment, ModelLifecycleError> {
     validate_id(deployment_id)?;
     let _operation = inner.operation.lock().await;
@@ -745,46 +792,91 @@ async fn execute_update_upstream(
     if !crate::model::lifecycle::is_upstream_deployment(&existing) {
         return Err(ModelLifecycleError::FailedPrecondition);
     }
-    let mut candidate = replacement.clone();
-    if let Some(current) = existing.upstream_desired_configuration.as_ref() {
-        if candidate.endpoint.is_none() {
-            candidate.endpoint = current.endpoint.clone();
-        }
-        if candidate.boundary.is_none() {
-            candidate.boundary = current.boundary.clone();
-        }
-        if candidate.input_capabilities.is_none() {
-            candidate.input_capabilities = current.input_capabilities;
-        }
-        if candidate.upstream_model_id.is_empty() {
-            candidate.upstream_model_id = current.upstream_model_id.clone();
-        }
-    }
-    preflight_upstream_candidate(inner, &candidate, Intent::Check).await?;
-    let desired = match inner
-        .desired
-        .update_upstream_model(deployment_id, replacement)
-    {
-        Ok(desired) => desired,
-        Err(error) if replacement_persistence_failed(&error) => {
-            let desired = find_desired(inner, deployment_id)?;
-            inner
-                .serving_targets_publisher
-                .withdraw_deployment(&ModelDeploymentId(deployment_id.to_owned()));
-            record_load_intent(inner, &desired)?;
-            return Err(ModelLifecycleError::desired_persistence(error));
-        }
-        Err(error) => {
-            inner.notify_reconciliation();
-            return Err(ModelLifecycleError::from_declaration(error));
-        }
-    };
+    let saved = existing.upstream_desired_configuration.ok_or_else(|| {
+        ModelLifecycleError::configuration("upstream deployment has no saved configuration")
+    })?;
+    let updated = updated_upstream_configuration(saved, replacement, remove_api_key)?;
+    preflight_upstream_candidate(inner, &updated, Intent::Check).await?;
+    let desired =
+        match inner
+            .desired
+            .update_upstream_model(deployment_id, &updated, &confirmed_open_routes)
+        {
+            Ok(desired) => desired,
+            Err(error) if replacement_persistence_failed(&error) => {
+                let desired = find_desired(inner, deployment_id)?;
+                inner
+                    .serving_targets_publisher
+                    .withdraw_deployment(&ModelDeploymentId(deployment_id.to_owned()));
+                record_load_intent(inner, &desired)?;
+                return Err(ModelLifecycleError::desired_persistence(error));
+            }
+            Err(error) => {
+                inner.notify_reconciliation();
+                return Err(ModelLifecycleError::from_declaration(error));
+            }
+        };
     inner
         .serving_targets_publisher
         .withdraw_deployment(&ModelDeploymentId(deployment_id.to_owned()));
     inner.upstream.cancel_health(deployment_id).await;
     let state = record_load_intent(inner, &desired)?;
     inner.project_deployment(&desired, state)
+}
+
+/// The configuration that replaces `saved`: `replacement`, with each part it leaves out kept, and
+/// the saved API key too unless `remove_api_key` is set or a new key is given. It is refused when
+/// that would send the saved key to another scheme, host or port.
+fn updated_upstream_configuration(
+    saved: UpstreamModelDesiredConfiguration,
+    replacement: UpstreamModelDesiredConfiguration,
+    remove_api_key: bool,
+) -> Result<UpstreamModelDesiredConfiguration, ModelLifecycleError> {
+    if is_friend_model(&saved) {
+        return Err(UpstreamUpdateRefusal::FriendsModel.into());
+    }
+    if is_friend_model(&replacement) {
+        return Err(UpstreamUpdateRefusal::TailcatAddress.into());
+    }
+
+    let saved_origin = endpoint_origin(saved.endpoint.as_ref())?;
+    let endpoint = replacement.endpoint.or(saved.endpoint);
+    let origin = endpoint_origin(endpoint.as_ref())?;
+
+    let api_key = if !replacement.api_key.trim().is_empty() {
+        replacement.api_key
+    } else if remove_api_key {
+        String::new()
+    } else if saved.api_key.is_empty() || origin == saved_origin {
+        saved.api_key
+    } else {
+        return Err(UpstreamUpdateRefusal::KeySavedForAnotherAddress.into());
+    };
+
+    Ok(UpstreamModelDesiredConfiguration {
+        upstream_model_id: if replacement.upstream_model_id.is_empty() {
+            saved.upstream_model_id
+        } else {
+            replacement.upstream_model_id
+        },
+        api_key,
+        input_capabilities: replacement.input_capabilities.or(saved.input_capabilities),
+        endpoint,
+        boundary: replacement.boundary.or(saved.boundary),
+    })
+}
+
+/// The scheme, host and port of an upstream base URL, which a credential saved for it is bound to.
+fn endpoint_origin(
+    endpoint: Option<&OpenAiCompatibleEndpointConfiguration>,
+) -> Result<url::Origin, ModelLifecycleError> {
+    let endpoint = endpoint.ok_or_else(|| {
+        invalid_preflight_error("", "The upstream endpoint configuration has no endpoint.")
+    })?;
+    match UpstreamEndpoint::from_configuration(endpoint) {
+        Ok(UpstreamEndpoint::BaseUrl(url)) => Ok(url.origin()),
+        _ => Err(invalid_endpoint_preflight_error(endpoint)),
+    }
 }
 
 /// Why an upstream endpoint is checked: to add its model, which a sharing site learns from the
@@ -884,7 +976,6 @@ async fn preflight_upstream_candidate(
                 request_label,
                 Some(u32::from(observation.status)),
                 None,
-                None,
             ))
         }
         Ok(observation) => Err(ModelLifecycleError::upstream_preflight(
@@ -892,7 +983,6 @@ async fn preflight_upstream_candidate(
             "HTTP response received",
             request_label,
             Some(u32::from(observation.status)),
-            Some(observation.body.into_boxed_slice()),
             None,
         )),
         Err(error) => {
@@ -903,7 +993,6 @@ async fn preflight_upstream_candidate(
                 summary,
                 primary_cause,
                 request_label,
-                None,
                 None,
                 Some(source),
             ))
@@ -916,7 +1005,7 @@ const SHARE_REQUEST_LABEL: &str = "the sharing site's model list";
 
 /// The preflight error of an endpoint configuration that names no single valid endpoint.
 fn invalid_endpoint_preflight_error(
-    endpoint: &dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration,
+    endpoint: &OpenAiCompatibleEndpointConfiguration,
 ) -> ModelLifecycleError {
     let cause = match UpstreamEndpoint::from_configuration(endpoint) {
         Err(InvalidEndpoint(EndpointProblem::BothAddresses)) => {
@@ -957,7 +1046,6 @@ fn unreachable_preflight_error(
         primary_cause,
         request_label,
         None,
-        None,
         Some(anyhow::Error::new(unreachable)),
     )
 }
@@ -996,7 +1084,6 @@ fn invalid_preflight_error_with_optional_source(
         "The endpoint configuration is invalid",
         cause,
         request_label,
-        None,
         None,
         source,
     )
@@ -1293,7 +1380,7 @@ fn pause_state(
 
 fn exposure_fields(exposure: &ModelDeploymentExposureIntent) -> (&'static str, &str) {
     match exposure {
-        ModelDeploymentExposureIntent::Direct { route_name } => ("direct", route_name),
+        ModelDeploymentExposureIntent::Direct { route_name, .. } => ("direct", route_name),
         ModelDeploymentExposureIntent::Hidden => ("hidden", ""),
     }
 }
@@ -1304,7 +1391,6 @@ fn record_upstream_operation_result<T>(span: &Span, result: &Result<T, ModelLife
         primary_cause,
         request_url,
         http_status,
-        response_body,
         source,
     }) = result
     else {
@@ -1325,11 +1411,6 @@ fn record_upstream_operation_result<T>(span: &Span, result: &Result<T, ModelLife
         http_status = ?http_status,
         summary,
         primary_cause,
-        response_body_size = response_body.as_ref().map_or(0, |body| body.len()),
-        response_body_excerpt = %response_body
-            .as_deref()
-            .map(crate::model::lifecycle::response_excerpt)
-            .unwrap_or_default(),
         source = ?source,
         "upstream model preflight failed"
     );
@@ -1470,7 +1551,7 @@ mod tests {
         model::v1::{
             CreateUpstreamModelDeploymentRequest, ModelDeploymentDeclaration,
             ModelDeploymentDesiredState, ModelDeploymentStatus, ModelWorkloadProcess,
-            UpstreamModelDesiredConfiguration,
+            OpenAiCompatibleEndpointConfiguration, UpstreamModelDesiredConfiguration,
         },
     };
 
@@ -1479,7 +1560,7 @@ mod tests {
     use crate::model::deployment_state::pausing_state;
     use crate::model::lifecycle::{
         AddedShare, ModelLifecycleController, ModelLifecycleError, ModelPlanningInputs,
-        PlanningRead, SharedModelAdd, SharedModelCheck,
+        PlanningRead, SharedModelAdd, SharedModelCheck, UpstreamUpdateRefusal,
     };
     use crate::model::owner::InferenceController;
     use crate::model::realizer::ModelRealizationInput;
@@ -1817,6 +1898,8 @@ mod tests {
                 },
                 ModelDeploymentExposureIntent::Direct {
                     route_name: "external".to_owned(),
+                    allow_anonymous: false,
+                    confirm_anonymous_upstream: false,
                 },
                 None,
             )
@@ -1827,7 +1910,6 @@ mod tests {
             summary,
             request_url,
             http_status,
-            response_body,
             source,
             ..
         }) = result
@@ -1837,22 +1919,17 @@ mod tests {
         assert_eq!(summary, "The endpoint rejected the verification request");
         assert_eq!(request_url.as_ref(), "https://upstream.test/v1/models");
         assert_eq!(http_status, Some(503));
-        assert_eq!(
-            response_body.as_deref(),
-            Some(b"temporarily unavailable".as_slice())
-        );
         assert!(source.is_none());
         assert!(
             records.iter().any(|record| matches!(
                 record,
                 Record::Event { fields, .. }
                     if fields.get("event_kind") == Some(&"\"upstream_preflight_failed\"".to_owned())
-                        && fields.get("response_body_size") == Some(&"23".to_owned())
-                        && fields.get("response_body_excerpt")
-                            == Some(&"temporarily unavailable".to_owned())
+                        && fields.get("http_status") == Some(&"Some(503)".to_owned())
             )),
             "{records:#?}"
         );
+        assert!(!format!("{records:?}").contains("temporarily unavailable"));
     }
 
     #[tokio::test]
@@ -1875,6 +1952,8 @@ mod tests {
                 friend_request(),
                 ModelDeploymentExposureIntent::Direct {
                     route_name: "gemma".to_owned(),
+                    allow_anonymous: false,
+                    confirm_anonymous_upstream: false,
                 },
                 None,
             ),
@@ -1890,7 +1969,14 @@ mod tests {
 
         let added = added.expect("friend's model added");
         assert_eq!(
-            added.upstream_desired_configuration,
+            desired
+                .state
+                .lock()
+                .expect("saved site")
+                .model_deployments
+                .iter()
+                .find(|saved| saved.model_deployment_id == added.model_deployment_id)
+                .and_then(|saved| saved.upstream_desired_configuration.clone()),
             Some(friend_configuration())
         );
         assert_eq!(
@@ -2066,6 +2152,8 @@ mod tests {
                 friend_request(),
                 Some(ModelDeploymentExposureIntent::Direct {
                     route_name: "other".to_owned(),
+                    allow_anonymous: false,
+                    confirm_anonymous_upstream: false,
                 }),
                 None,
             )
@@ -2157,17 +2245,14 @@ mod tests {
                     r#"{"error":{"message":"The share token is not valid.","code":"invalid_share_token"}}"#,
                 )),
                 "Upstream endpoint preflight failed: The share was revoked; request URL: the \
-                 sharing site's model list; HTTP status: 401; response: {\"error\":{\"message\":\"The share token is not \
-                 valid.\",\"code\":\"invalid_share_token\"}}",
+                 sharing site's model list; HTTP status: 401",
             ),
             (
                 FakeTunnel::Connected("http://127.0.0.1:9/v1".parse().expect("tunnel URL")),
                 Some(refusal(400, version_refusal)),
                 "Upstream endpoint preflight failed: The sharing site runs a Dotcore version \
                  this site can't share with; request URL: the sharing site's model list; HTTP \
-                 status: 400; response: {\"error\":{\"message\":\"The sharing site runs an \
-                 older version of Dotcore; ask its owner to update Dotcore.\",\"code\":\
-                 \"share_version_mismatch\"}}",
+                 status: 400",
             ),
         ];
 
@@ -2191,6 +2276,8 @@ mod tests {
                     friend_request(),
                     ModelDeploymentExposureIntent::Direct {
                         route_name: "gemma".to_owned(),
+                        allow_anonymous: false,
+                        confirm_anonymous_upstream: false,
                     },
                     None,
                 )
@@ -2235,6 +2322,8 @@ mod tests {
                 },
                 ModelDeploymentExposureIntent::Direct {
                     route_name: "external".to_owned(),
+                    allow_anonymous: false,
+                    confirm_anonymous_upstream: false,
                 },
                 None,
             )
@@ -2289,6 +2378,8 @@ mod tests {
                 },
                 ModelDeploymentExposureIntent::Direct {
                     route_name: "external".to_owned(),
+                    allow_anonymous: false,
+                    confirm_anonymous_upstream: false,
                 },
                 None,
             )
@@ -2323,8 +2414,6 @@ mod tests {
                             == Some(&"\"The endpoint could not be reached\"".to_owned())
                         && fields.get("primary_cause")
                             == Some(&"\"network connection failed\"".to_owned())
-                        && fields.get("response_body_excerpt") == Some(&String::new())
-                        && fields.get("response_body_size") == Some(&"0".to_owned())
             ),
             "{failure_events:#?}"
         );
@@ -2363,6 +2452,8 @@ mod tests {
             controller.update_upstream_model(
                 ModelDeploymentId("deployment".to_owned()),
                 UpstreamModelDesiredConfiguration::default(),
+                false,
+                Default::default(),
             )
         })
         .await;
@@ -2395,8 +2486,6 @@ mod tests {
                             == Some(&"\"The endpoint could not be reached\"".to_owned())
                         && fields.get("primary_cause")
                             == Some(&"\"network connection failed\"".to_owned())
-                        && fields.get("response_body_excerpt") == Some(&String::new())
-                        && fields.get("response_body_size") == Some(&"0".to_owned())
             ),
             "{failure_events:#?}"
         );
@@ -2440,6 +2529,8 @@ mod tests {
             controller.update_upstream_model(
                 ModelDeploymentId("deployment".to_owned()),
                 UpstreamModelDesiredConfiguration::default(),
+                false,
+                Default::default(),
             )
         })
         .await;
@@ -2490,11 +2581,79 @@ mod tests {
                 .update_upstream_model(
                     ModelDeploymentId("deployment".to_owned()),
                     UpstreamModelDesiredConfiguration::default(),
+                    false,
+                    Default::default(),
                 )
                 .await,
             Err(ModelLifecycleError::FailedPrecondition)
         ));
         assert_eq!(controller.serving_targets().snapshot().targets.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn updates_of_a_friends_model_or_to_a_tailcat_address_are_refused_and_send_nothing() {
+        let to_provider = UpstreamModelDesiredConfiguration {
+            api_key: "key-for-the-provider".to_owned(),
+            endpoint: Some(OpenAiCompatibleEndpointConfiguration {
+                base_url: "https://elsewhere.test/v1".to_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let cases = [
+            (
+                friend_desired_deployment(),
+                to_provider,
+                UpstreamUpdateRefusal::FriendsModel,
+            ),
+            (
+                friend_desired_deployment(),
+                UpstreamModelDesiredConfiguration::default(),
+                UpstreamUpdateRefusal::FriendsModel,
+            ),
+            (
+                upstream_desired_deployment(),
+                friend_configuration(),
+                UpstreamUpdateRefusal::TailcatAddress,
+            ),
+        ];
+
+        for (deployment, replacement, expected) in cases {
+            let desired = TestDesired::new(Arc::new(Mutex::new(Vec::new())));
+            desired
+                .state
+                .lock()
+                .expect("desired state")
+                .model_deployments
+                .push(deployment.clone());
+            let verification = ready_verification();
+            let controller = friend_controller(desired.clone(), verification.clone());
+
+            for remove_api_key in [false, true] {
+                let refused = controller
+                    .update_upstream_model(
+                        ModelDeploymentId(deployment.model_deployment_id.clone()),
+                        replacement.clone(),
+                        remove_api_key,
+                        Default::default(),
+                    )
+                    .await;
+
+                assert!(
+                    matches!(
+                        &refused,
+                        Err(ModelLifecycleError::UpstreamUpdateRefused(refusal))
+                            if *refusal == expected
+                    ),
+                    "{refused:?}"
+                );
+            }
+            assert_eq!(verification.requests().len(), 0);
+            assert_eq!(
+                desired.model_deployments().expect("declared"),
+                std::slice::from_ref(&deployment)
+            );
+        }
     }
 
     #[tokio::test]
@@ -2520,7 +2679,12 @@ mod tests {
 
         assert!(matches!(
             controller
-                .update_upstream_model(ModelDeploymentId("deployment".to_owned()), replacement)
+                .update_upstream_model(
+                    ModelDeploymentId("deployment".to_owned()),
+                    replacement,
+                    false,
+                    Default::default(),
+                )
                 .await,
             Err(ModelLifecycleError::DesiredPersistence(_))
         ));

@@ -546,7 +546,7 @@ async fn create_deployment(
 
 async fn only_route(
     routes: &mut dotcore_proto::dotcore::inference::v1::route_service_client::RouteServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     >,
 ) -> InferenceRoute {
     let listed = routes
@@ -604,6 +604,7 @@ fn direct_exposure(route_name: &str) -> ModelDeploymentExposure {
         kind: Some(model_deployment_exposure::Kind::Direct(
             DirectRouteExposure {
                 route_name: route_name.to_owned(),
+                ..Default::default()
             },
         )),
     }

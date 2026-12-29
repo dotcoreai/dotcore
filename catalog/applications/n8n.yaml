@@ -13,6 +13,7 @@ license:
   id: SUL-1.0
   termsUrl: https://docs.n8n.io/sustainable-use-license/
 graph:
+  loginAlwaysOn: {}
   parameterGroups:
     - groupId: "owner-account"
       displayName: "Owner account"
@@ -62,8 +63,8 @@ graph:
         - "/bin/sh"
         - "-c"
         # One line: Docker Runtime rejects control characters in command values. A stable credential
-        # ID makes every start overwrite the credential with the current Inference URL; the key is a
-        # fixed non-secret placeholder because the Inference API requires none.
+        # ID makes every start overwrite the credential with this deployment's inference connection.
+        # n8n reads the import from stdin, leaving no plaintext credentials file.
         - >-
           set -eu;
           url=${DOTCORE_INFERENCE_BASE_URL:-};
@@ -71,8 +72,10 @@ graph:
           *) echo 'DOTCORE_INFERENCE_BASE_URL must be an HTTP(S) Inference API URL ending in /v1.' >&2; exit 64 ;; esac;
           case $url in *[!]A-Za-z0-9./:_[-]*)
           echo 'DOTCORE_INFERENCE_BASE_URL contains unsupported characters.' >&2; exit 64 ;; esac;
-          printf '[{"id":"dotcoreInference","name":"Dotcore Inference","type":"openAiApi","data":{"apiKey":"dotcore-no-key","url":"%s"}}]' "$url" >/tmp/dotcore-credentials.json;
-          n8n import:credentials --input=/tmp/dotcore-credentials.json;
+          case ${DOTCORE_INFERENCE_API_KEY:-} in ''|*[!A-Za-z0-9_-]*)
+          echo 'DOTCORE_INFERENCE_API_KEY is missing or invalid.' >&2; exit 64 ;; esac;
+          printf '[{"id":"dotcoreInference","name":"Dotcore Inference","type":"openAiApi","data":{"apiKey":"%s","url":"%s"}}]' "$DOTCORE_INFERENCE_API_KEY" "$url" | n8n import:credentials --input=/dev/stdin;
+          unset DOTCORE_INFERENCE_API_KEY;
           exec n8n start
       ports:
         - portName: "http"
@@ -124,6 +127,10 @@ graph:
           environmentVariable: "N8N_INSTANCE_OWNER_PASSWORD_HASH"
           parameterId: "owner-password"
           form: "APPLICATION_SECRET_FORM_BCRYPT"
+        - bindingName: "inference-key"
+          environmentVariable: "DOTCORE_INFERENCE_API_KEY"
+          inferenceApiKey: {}
+          form: "APPLICATION_SECRET_FORM_PLAIN"
       storageBindings:
         - bindingName: "data"
           displayName: "Workflow data"

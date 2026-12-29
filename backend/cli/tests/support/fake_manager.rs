@@ -12,7 +12,7 @@
 //! encodes, and a revocation that stays.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     net::SocketAddr,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, mpsc},
@@ -22,10 +22,15 @@ use std::{
 
 use dotcore_proto::dotcore::{
     access::v1::{
-        CreateModelShareRequest, CreateModelShareResponse, ListModelSharesRequest,
-        ListModelSharesResponse, ModelShare, ModelShareUsage, ModelShareView,
-        RevokeModelShareRequest, RevokeModelShareResponse,
+        ApiKey, CreateApiKeyRequest, CreateApiKeyResponse, CreateModelShareRequest,
+        CreateModelShareResponse, GetSignInStatusRequest, GetSignInStatusResponse,
+        ListApiKeysRequest, ListApiKeysResponse, ListModelSharesRequest, ListModelSharesResponse,
+        ModelShare, ModelShareUsage, ModelShareView, RevokeApiKeyRequest, RevokeApiKeyResponse,
+        RevokeModelShareRequest, RevokeModelShareResponse, SignInRequest, SignInResponse,
+        SignOutRequest, SignOutResponse,
+        api_key_service_server::{ApiKeyService, ApiKeyServiceServer},
         model_share_service_server::{ModelShareService, ModelShareServiceServer},
+        session_service_server::{SessionService, SessionServiceServer},
     },
     application::v1::{
         self as application, ApplicationDeployment, ApplicationDeploymentDesiredState,
@@ -97,6 +102,7 @@ use dotcore_proto::dotcore::{
         watch_resources_response,
     },
 };
+use dotcore_proto::google::protobuf::Timestamp;
 use tokio::sync::{mpsc as async_mpsc, oneshot};
 use tonic::{
     Request, Response, Status,
@@ -139,6 +145,7 @@ pub struct FakeManager {
 impl FakeManager {
     /// Starts serving `state` on a free loopback port.
     pub fn start(state: FakeState) -> Self {
+        let open_site = state.authentication_disabled;
         let state = Arc::new(Mutex::new(state));
         let (bound, address) = mpsc::channel();
         let (shutdown, stop) = oneshot::channel::<()>();
@@ -170,6 +177,10 @@ impl FakeManager {
                         state: Arc::clone(&served),
                     }))
                     .add_service(ModelShareServiceServer::new(FakeShares {
+                        state: Arc::clone(&served),
+                    }))
+                    .add_service(SessionServiceServer::new(FakeSessions(open_site)))
+                    .add_service(ApiKeyServiceServer::new(FakeKeys {
                         state: Arc::clone(&served),
                     }))
                     .add_service(SiteServiceServer::new(FakeSite {
@@ -271,11 +282,15 @@ impl Drop for FakeManager {
 /// What the fake serves and what it has received.
 #[derive(Debug, Default)]
 pub struct FakeState {
+    pub authentication_disabled: bool,
     /// Model deployments in list order.
     pub model_deployments: Vec<ModelDeployment>,
 
     /// Application deployments in list order.
     pub application_deployments: Vec<ApplicationDeployment>,
+
+    /// Values the reveal calls return, by parameter ID or upstream secret name.
+    pub secrets: BTreeMap<String, String>,
 
     /// Execution targets that carry the node display names.
     pub execution_targets: Vec<ConfiguredExecutionTarget>,
@@ -297,6 +312,9 @@ pub struct FakeState {
 
     /// Model shares in list order, and the share changes received.
     pub shares: FakeModelShares,
+
+    /// API key inventory and the creation requests received.
+    pub api_keys: FakeApiKeys,
 
     /// Scripted answers that replace the normal behavior of one call.
     pub scripted: HashMap<Rpc, Scripted>,
@@ -396,6 +414,8 @@ pub enum Rpc {
 
     RemoveModelDeployment,
 
+    RevealModelDeploymentSecret,
+
     GetApplicationDeployment,
 
     ListApplicationDeployments,
@@ -405,6 +425,8 @@ pub enum Rpc {
     ResumeApplicationDeployment,
 
     RemoveApplicationDeployment,
+
+    RevealApplicationDeploymentSecret,
 
     ListConfiguredExecutionTargets,
 
@@ -421,6 +443,12 @@ pub enum Rpc {
     CreateModelShare,
 
     RevokeModelShare,
+
+    ListApiKeys,
+
+    CreateApiKey,
+
+    RevokeApiKey,
 
     ReadModelLogs,
 
@@ -476,6 +504,16 @@ pub struct FakeSchedulingRules {
     /// Creations accepted so far, which numbers the ids of new rules.
     created_count: usize,
 }
+
+/// API key metadata and the requests that created it.
+#[derive(Debug, Default)]
+pub struct FakeApiKeys {
+    pub keys: Vec<ApiKey>,
+    pub created: Vec<CreateApiKeyRequest>,
+}
+
+/// Synthetic bearer value returned only by the create call.
+pub const FAKE_API_KEY_SECRET: &str = "synthetic-inference-bearer";
 
 /// The model shares the share service holds, and the share changes it received.
 #[derive(Debug, Default)]
@@ -981,7 +1019,38 @@ impl ModelDeploymentService for FakeModels {
         &self,
         _request: Request<CheckSharedModelRequest>,
     ) -> Result<Response<CheckSharedModelResponse>, Status> {
-        Err(not_faked())
+        Ok(Response::new(CheckSharedModelResponse {
+            shared_name: "Shared".into(),
+            shared_by: "Friend".into(),
+            proposed_route_name: Some("suggested".into()),
+            ..Default::default()
+        }))
+    }
+
+    async fn reveal_model_deployment_secret(
+        &self,
+        request: Request<model::RevealModelDeploymentSecretRequest>,
+    ) -> Result<Response<model::RevealModelDeploymentSecretResponse>, Status> {
+        let request = request.into_inner();
+        let mut state = self.state.lock().expect("fake manager state");
+        record(
+            &mut state,
+            Rpc::RevealModelDeploymentSecret,
+            Some(&request.model_deployment_id),
+        )?;
+        let name = match request.secret.and_then(|secret| secret.secret) {
+            Some(model::model_deployment_secret::Secret::EngineParameterId(id)) => id,
+            Some(model::model_deployment_secret::Secret::Upstream(secret)) => {
+                model::UpstreamModelSecret::try_from(secret)
+                    .expect("known upstream secret")
+                    .as_str_name()
+                    .to_owned()
+            }
+            None => return Err(Status::invalid_argument("no secret named")),
+        };
+        Ok(Response::new(model::RevealModelDeploymentSecretResponse {
+            value: revealed(&state, &name)?,
+        }))
     }
 
     async fn update_model_deployment(
@@ -1076,6 +1145,99 @@ impl FakeScheduling {
             )));
         }
         Ok(view)
+    }
+}
+
+struct FakeSessions(bool);
+
+#[tonic::async_trait]
+impl SessionService for FakeSessions {
+    async fn get_sign_in_status(
+        &self,
+        _: Request<GetSignInStatusRequest>,
+    ) -> Result<Response<GetSignInStatusResponse>, Status> {
+        Ok(Response::new(GetSignInStatusResponse {
+            signed_in: false,
+            authentication_disabled: self.0,
+        }))
+    }
+
+    async fn sign_in(&self, _: Request<SignInRequest>) -> Result<Response<SignInResponse>, Status> {
+        Err(Status::unimplemented("sign in"))
+    }
+
+    async fn sign_out(
+        &self,
+        _: Request<SignOutRequest>,
+    ) -> Result<Response<SignOutResponse>, Status> {
+        Err(Status::unimplemented("sign out"))
+    }
+}
+
+/// The inference API key inventory served by the fake manager.
+struct FakeKeys {
+    state: Arc<Mutex<FakeState>>,
+}
+
+#[tonic::async_trait]
+impl ApiKeyService for FakeKeys {
+    async fn create_api_key(
+        &self,
+        request: Request<CreateApiKeyRequest>,
+    ) -> Result<Response<CreateApiKeyResponse>, Status> {
+        let request = request.into_inner();
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::CreateApiKey, None)?;
+        let key = ApiKey {
+            api_key_id: format!("key-{}", state.api_keys.keys.len() + 1),
+            name: request.name.clone(),
+            owner_user_id: Some("owner-1".to_owned()),
+            created_at: Some(Timestamp {
+                seconds: 1_767_323_045,
+                nanos: 0,
+            }),
+            expires_at: request.expires_at,
+            ..ApiKey::default()
+        };
+        state.api_keys.created.push(request);
+        state.api_keys.keys.push(key.clone());
+        Ok(Response::new(CreateApiKeyResponse {
+            key: Some(key),
+            secret: FAKE_API_KEY_SECRET.to_owned(),
+        }))
+    }
+
+    async fn list_api_keys(
+        &self,
+        _request: Request<ListApiKeysRequest>,
+    ) -> Result<Response<ListApiKeysResponse>, Status> {
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::ListApiKeys, None)?;
+        Ok(Response::new(ListApiKeysResponse {
+            keys: state.api_keys.keys.clone(),
+        }))
+    }
+
+    async fn revoke_api_key(
+        &self,
+        request: Request<RevokeApiKeyRequest>,
+    ) -> Result<Response<RevokeApiKeyResponse>, Status> {
+        let id = request.into_inner().api_key_id;
+        let mut state = self.state.lock().expect("fake manager state");
+        record(&mut state, Rpc::RevokeApiKey, Some(&id))?;
+        let key = state
+            .api_keys
+            .keys
+            .iter_mut()
+            .find(|key| key.api_key_id == id)
+            .ok_or_else(|| Status::not_found("API key not found"))?;
+        key.revoked_at.get_or_insert(Timestamp {
+            seconds: 1_767_323_075,
+            nanos: 0,
+        });
+        Ok(Response::new(RevokeApiKeyResponse {
+            key: Some(key.clone()),
+        }))
     }
 }
 
@@ -1395,6 +1557,24 @@ impl ApplicationDeploymentService for FakeApplications {
         }))
     }
 
+    async fn reveal_application_deployment_secret(
+        &self,
+        request: Request<application::RevealApplicationDeploymentSecretRequest>,
+    ) -> Result<Response<application::RevealApplicationDeploymentSecretResponse>, Status> {
+        let request = request.into_inner();
+        let mut state = self.state.lock().expect("fake manager state");
+        record(
+            &mut state,
+            Rpc::RevealApplicationDeploymentSecret,
+            Some(&request.application_deployment_id),
+        )?;
+        Ok(Response::new(
+            application::RevealApplicationDeploymentSecretResponse {
+                value: revealed(&state, &request.parameter_id)?,
+            },
+        ))
+    }
+
     async fn pause_deployment(
         &self,
         request: Request<PauseDeploymentRequest>,
@@ -1529,6 +1709,14 @@ impl ApplicationDeploymentService for FakeApplications {
         )))
     }
 
+    async fn get_application_deployment_defaults(
+        &self,
+        _request: Request<application::GetApplicationDeploymentDefaultsRequest>,
+    ) -> Result<Response<application::GetApplicationDeploymentDefaultsResponse>, Status> {
+        Ok(Response::new(
+            application::GetApplicationDeploymentDefaultsResponse::default(),
+        ))
+    }
     async fn list_application_targets(
         &self,
         request: Request<application::ListApplicationTargetsRequest>,
@@ -1982,7 +2170,7 @@ fn created_deployment(request: &CreateModelDeploymentRequest, count: usize) -> M
         intent.placement = local.placement.clone();
     }
     if let Some(model::create_model_deployment_request::Source::Shared(shared)) = &request.source {
-        // A friend's model holds the share's credentials as the real manager returns them.
+        // A friend's model names the share's credentials without returning them.
         let share = dotcore::testing::ShareString::parse(&shared.share_string)
             .expect("a share string the test encoded");
         deployment.intent = None;
@@ -1991,14 +2179,17 @@ fn created_deployment(request: &CreateModelDeploymentRequest, count: usize) -> M
                 Default::default(),
             )),
         });
+        deployment.friend_model = true;
+        deployment.set_secrets = [
+            model::UpstreamModelSecret::ApiKey,
+            model::UpstreamModelSecret::TailcatAddress,
+        ]
+        .map(upstream_secret)
+        .to_vec();
         deployment.upstream_desired_configuration =
             Some(model::UpstreamModelDesiredConfiguration {
                 upstream_model_id: share.shared_name,
-                api_key: share.token.expose().to_owned(),
-                endpoint: Some(model::OpenAiCompatibleEndpointConfiguration {
-                    tailcat_address: share.address.expose().to_owned(),
-                    ..Default::default()
-                }),
+                endpoint: Some(Default::default()),
                 boundary: Some(dotcore_proto::dotcore::catalog::v1::UpstreamModelBoundary {
                     trust_domain: share.shared_by,
                     ..Default::default()
@@ -2007,6 +2198,24 @@ fn created_deployment(request: &CreateModelDeploymentRequest, count: usize) -> M
             });
     }
     deployment
+}
+
+/// Names a secret of an upstream model configuration, as a deployment lists it.
+pub fn upstream_secret(secret: model::UpstreamModelSecret) -> model::ModelDeploymentSecret {
+    model::ModelDeploymentSecret {
+        secret: Some(model::model_deployment_secret::Secret::Upstream(
+            secret.into(),
+        )),
+    }
+}
+
+/// The value of the secret named `name`, which no deployment read returns.
+fn revealed(state: &FakeState, name: &str) -> Result<String, Status> {
+    state
+        .secrets
+        .get(name)
+        .cloned()
+        .ok_or_else(|| Status::not_found("the deployment has no value for this secret"))
 }
 
 fn not_faked() -> Status {

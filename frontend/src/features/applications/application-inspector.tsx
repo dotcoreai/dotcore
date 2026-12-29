@@ -8,7 +8,7 @@ import {
   type InspectorActionError,
   InspectorActions,
 } from "@/components/inspector-actions/inspector-actions";
-import { ParametersDetails } from "@/components/parameters/parameters";
+import { ParametersDetails, type ParameterSecrets } from "@/components/parameters/parameters";
 import { Button } from "@/components/ui/button";
 import { CopyableValue } from "@/components/ui/copyable-value";
 import { Detail, DetailList } from "@/components/ui/detail-list";
@@ -105,6 +105,8 @@ export interface DeploymentApplicationInspectorProps extends InspectorProps {
   placementMachine?: Machine;
   /** Link to the placement machine's inspector, when the site still lists that machine. */
   placementMachineHref?: string;
+  /** The secret parameters the deployment holds; none are shown when absent. */
+  secrets?: ParameterSecrets;
   suspendDismissal?: boolean;
 }
 
@@ -130,6 +132,7 @@ export function DeploymentApplicationInspector({
   pending,
   placementMachine,
   placementMachineHref,
+  secrets,
   suspendDismissal = false,
 }: DeploymentApplicationInspectorProps) {
   const [confirmingRemoval, setConfirmingRemoval] = useState(false);
@@ -201,7 +204,7 @@ export function DeploymentApplicationInspector({
       <InspectorShell
         onBack={onBack}
         body={
-          <div className="inspector-sections">
+          <div className="inspector-sections" key={deployment.applicationDeploymentId}>
             <section aria-labelledby="application-deployment-status-heading">
               <InspectorSectionHeader
                 action={
@@ -337,6 +340,7 @@ export function DeploymentApplicationInspector({
                 <DetailList>
                   <ParametersDetails
                     parameters={retainedParameters}
+                    secrets={secrets}
                     values={retainedParameterValues(snapshot)}
                   />
                   {deployment.storageAttachments.map((attachment) => (

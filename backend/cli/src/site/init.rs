@@ -6,12 +6,15 @@
 
 use std::path::Path;
 
+use anyhow::Context;
+
 use dotcore_site::initial::input_store::{
-    InitialSiteInputWriter, InitialSitePresence, InitialSiteWriteError,
+    InitialSiteInputWriter, InitialSitePresence, InitialSiteWriteError, LockedManagerSite,
 };
 
 use super::{
     HostAwareIdentityGenerator, SiteInitArgs, SiteLocation, SiteResetArgs,
+    administrator::{self, AdministratorPlan},
     collection::{CollectionAdapters, CollectionMode, collect_initial_site},
     output::{SiteDocument, SiteReport},
     recorded_host, reset, system_initial_site_prober, system_listener_host, validator,
@@ -20,8 +23,8 @@ use crate::{
     RootPathArgs,
     hosts::{ListenerHost, SystemHostEnvironment},
     launcher::StartCommand,
-    output::{OutputFormat, write_yaml},
-    terminal::open_terminal,
+    output::{LazyTerminal, OutputFormat, write_yaml},
+    terminal::{Message, open_terminal},
 };
 
 /// Initializes the site the root path options name, from the arguments or guided answers.
@@ -29,6 +32,7 @@ pub(super) async fn initialize(
     arguments: SiteInitArgs,
     paths: &RootPathArgs,
     format: OutputFormat,
+    verbose: bool,
 ) -> anyhow::Result<()> {
     if arguments.replace && arguments.force {
         return reset::reset(
@@ -43,6 +47,10 @@ pub(super) async fn initialize(
     }
     let location = SiteLocation::resolve(paths)?;
     let site_dir = location.site_dir.as_path();
+    let configuration = &arguments.configuration;
+    let explicit_access =
+        configuration.no_auth || AdministratorPlan::protection_requested(configuration);
+    let require_auth = arguments.from_launcher && configuration.auth;
     if arguments.if_missing {
         let writer = InitialSiteInputWriter::new(validator(location.catalog_dir.as_deref()));
         match writer
@@ -51,6 +59,19 @@ pub(super) async fn initialize(
         {
             InitialSitePresence::Missing => {}
             InitialSitePresence::Initialized => {
+                if explicit_access && !require_auth {
+                    administrator::warn_retained_access();
+                }
+                let can_ask =
+                    administrator::can_ask(&arguments.configuration, format == OutputFormat::Yaml);
+                administrator::offer(
+                    site_dir,
+                    can_ask,
+                    require_auth,
+                    verbose,
+                    &mut LazyTerminal::new(),
+                    &mut std::io::stdin().lock(),
+                )?;
                 if format == OutputFormat::Yaml {
                     write_yaml(&SiteDocument::at("alreadyInitialized", site_dir)?)?;
                 }
@@ -58,15 +79,32 @@ pub(super) async fn initialize(
             }
         }
     }
+    let plan =
+        AdministratorPlan::from_arguments(&arguments.configuration, format == OutputFormat::Yaml)
+            .context("authentication requires --administrator-password-stdin or a terminal")?;
     let start = (!arguments.from_launcher).then(|| StartCommand::for_paths(paths));
     let listener = system_listener_host(&arguments.configuration).await?;
     let prober = system_initial_site_prober();
     let mut identities = HostAwareIdentityGenerator::new();
     let mut terminal = None;
-    let mode = CollectionMode::select(&arguments.configuration, || {
+    let mut mode = CollectionMode::select(&arguments.configuration, || {
         terminal.insert(open_terminal()).as_mut()
     })?;
-    initialize_site(
+    if let CollectionMode::Guided { terminal } = &mut mode
+        && plan == AdministratorPlan::DisableAuthentication
+    {
+        let warning = if arguments.from_launcher {
+            "Authentication will be off. Anyone who can reach this site can manage it and use its models. \
+             Cancel setup and run dotcore --auth to require sign-in."
+        } else {
+            administrator::OPEN_WARNING
+        };
+        terminal.prompt_context(&Message::Warning(warning.to_owned()))?;
+    }
+    let warn_after_write = matches!(mode, CollectionMode::Arguments)
+        && !arguments.configuration.no_auth
+        && plan == AdministratorPlan::DisableAuthentication;
+    let (report, setup) = initialize_site(
         arguments,
         &location,
         listener.as_ref(),
@@ -77,8 +115,19 @@ pub(super) async fn initialize(
             identities: &mut identities,
         },
     )
-    .await?
-    .print(format, start.as_ref())
+    .await?;
+    drop(terminal);
+    if let Some(site) = setup {
+        administrator::setup_after_write(site, &plan)?;
+        if warn_after_write {
+            administrator::warn_open();
+        }
+    } else if require_auth {
+        anyhow::bail!("site setup changed while starting; run dotcore --auth again");
+    } else if explicit_access {
+        administrator::warn_retained_access();
+    }
+    report.print(format, start.as_ref())
 }
 
 /// Collects the site in `mode`, then writes it unless an existing site already matches, and
@@ -89,7 +138,7 @@ async fn initialize_site(
     listener: Option<&ListenerHost>,
     mode: CollectionMode<'_>,
     adapters: CollectionAdapters<'_>,
-) -> anyhow::Result<SiteReport> {
+) -> anyhow::Result<(SiteReport, Option<LockedManagerSite>)> {
     let site_dir = location.site_dir.as_path();
     let recorded = if arguments.replace {
         None
@@ -141,7 +190,7 @@ fn initialization_transaction_failure(
         ),
         InitialSiteWriteError::RetainedStateResetRequired => {
             return anyhow::anyhow!(
-                "Site at {} has deployments or state from a backend run that --replace keeps; rerun with --replace --force, or run dotc site reset, to start a fresh site",
+                "Site at {} has deployments, API keys or state from a backend run that --replace keeps; rerun with --replace --force, or run dotc site reset, to start a fresh site",
                 site_dir.display()
             );
         }
@@ -184,6 +233,69 @@ mod tests {
         },
         terminal::{ScriptedAnswer, ScriptedTerminal},
     };
+
+    #[test]
+    fn replacement_keeps_a_fresh_sites_authentication_choice() {
+        let runtime = crate::build_runtime().expect("runtime");
+        let prober = InitialSiteProber::new(Box::new(FakeDocker), Box::new(UnavailableNvidia));
+        for protected in [true, false] {
+            let fixture = SiteRoot::new();
+            let site_dir = fixture.root.join("site");
+            let initialize = |replace| {
+                let mut arguments = init_arguments(ApplicationsChoice::Simulated);
+                arguments.replace = replace;
+                if replace {
+                    arguments.configuration.display_name = Some("Replacement".to_owned());
+                }
+                runtime
+                    .block_on(initialize_site(
+                        arguments,
+                        &location(&site_dir),
+                        None,
+                        CollectionMode::Arguments,
+                        adapters(&prober, &mut named_identities(None)),
+                    ))
+                    .expect("publish inputs")
+                    .1
+            };
+
+            let site = initialize(false).expect("new site");
+            assert!(matches!(
+                dotcore::StoppedSiteAccess::open(&site_dir),
+                Err(dotcore::AccessStoreError::SiteRunning)
+            ));
+            let mut access = dotcore::StoppedSiteAccess::open_locked(site).expect("setup");
+            if protected {
+                access
+                    .set_administrator(
+                        "owner",
+                        &dotcore_domain::deployment::secret::SecretValue::new(
+                            "correct horse battery",
+                        ),
+                    )
+                    .expect("protected");
+            } else {
+                access.disable_authentication().expect("open");
+            }
+            drop(access);
+            let account = site_dir.join("access/users.json");
+            let before = fs::read(&account).expect("saved account");
+
+            assert!(initialize(true).is_none());
+            assert!(
+                fs::read_to_string(site_dir.join("site.yaml"))
+                    .expect("inputs")
+                    .contains("displayName: Replacement")
+            );
+            assert!(fs::read(&account).expect("preserved account") == before);
+            let access = dotcore::StoppedSiteAccess::open(&site_dir).expect("reopen");
+            assert_eq!(access.authentication_disabled(), !protected);
+            assert_eq!(
+                access.administrator_username(),
+                protected.then_some("owner")
+            );
+        }
+    }
 
     #[test]
     fn apple_init_declares_a_native_target_with_the_observed_device_and_lifetime() {

@@ -79,6 +79,24 @@ function deferred<T>() {
 }
 
 describe("FriendModelDialog", () => {
+  it("asks before extending a friend's grant to anonymous callers", async () => {
+    const user = setupUser();
+    const { add } = renderDialog();
+    await user.click(await screen.findByLabelText("Share string"));
+    await user.paste("dcshare1.abc");
+    await user.click(await screen.findByRole("switch", { name: "Require API key" }));
+    await user.click(screen.getByRole("button", { name: "Add model" }));
+    const prompt = await screen.findByRole("dialog", { name: "Allow anonymous access?" });
+    expect(prompt).toHaveTextContent(offer.sharedName);
+    expect(add).not.toHaveBeenCalled();
+    await user.click(within(prompt).getByRole("button", { name: "Allow access" }));
+    expect(add).toHaveBeenCalledExactlyOnceWith({
+      routeName: offer.proposedRouteName,
+      shareString: "dcshare1.abc",
+      allowAnonymous: true,
+      confirmAnonymousUpstream: true,
+    });
+  });
   it("closes on an outside click", async () => {
     const user = setupUser();
     const { onOpenChange } = renderDialog();

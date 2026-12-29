@@ -107,6 +107,8 @@ pub(super) enum FieldKey {
     /// The route created with the deployment.
     Route,
 
+    RequireKey,
+
     /// Whether the advanced steps are asked.
     Advanced,
 
@@ -138,6 +140,7 @@ impl Draft {
         };
         draft.payload.name = defaults.name.clone();
         draft.payload.route = defaults.route.clone();
+        draft.payload.allow_anonymous = defaults.allow_anonymous;
         draft.reset(defaults)?;
         Ok(draft)
     }
@@ -169,7 +172,9 @@ impl Draft {
 
     fn reset(&mut self, defaults: &WizardDefaults) -> anyhow::Result<()> {
         let (name, route) = (self.payload.name.take(), self.payload.route.take());
+        let allow_anonymous = self.payload.allow_anonymous;
         self.payload = starting_payload(&self.selection);
+        self.payload.allow_anonymous = allow_anonymous;
         self.payload.name = match name {
             Some(name) if self.name_edited => Some(name),
             _ => Some(self.selection.model.display_name.clone()),
@@ -335,6 +340,9 @@ impl Draft {
                 if defaults.route.is_none() {
                     keys.push(FieldKey::Route);
                 }
+                if defaults.protected_site && !defaults.allow_anonymous {
+                    keys.push(FieldKey::RequireKey);
+                }
                 keys
             }
             Step::ModelAndMachine => Vec::new(),
@@ -360,6 +368,7 @@ impl Draft {
                     self.payload.route = Some(field.effective().to_owned());
                 }
                 FieldKey::Advanced => self.advanced = field.value == YES,
+                FieldKey::RequireKey => self.payload.allow_anonymous = field.value == NO,
                 FieldKey::EngineRelease => {
                     let picked = self.releases().map(|releases| releases.picked);
                     self.payload.engine_release = Some(field.value.clone())
@@ -426,7 +435,7 @@ impl Draft {
                         String::new()
                     };
                 }
-                FieldKey::Advanced | FieldKey::CustomArguments => {}
+                FieldKey::RequireKey | FieldKey::Advanced | FieldKey::CustomArguments => {}
                 FieldKey::EngineRelease => {
                     field.hidden = !self.advanced;
                     field.accepts = self
@@ -689,6 +698,20 @@ impl Draft {
                     self.payload.route.clone().unwrap_or_default()
                 },
                 summary: "The model name callers use.".to_owned(),
+                ..FormField::default()
+            },
+            FieldKey::RequireKey => FormField {
+                label: "Require API key".to_owned(),
+                value: if self.payload.allow_anonymous {
+                    NO
+                } else {
+                    YES
+                }
+                .to_owned(),
+                summary:
+                    "Without a key, anyone who can reach this site can use and wake the model."
+                        .to_owned(),
+                choices: vec![YES.to_owned(), NO.to_owned()],
                 ..FormField::default()
             },
             FieldKey::Advanced => FormField {

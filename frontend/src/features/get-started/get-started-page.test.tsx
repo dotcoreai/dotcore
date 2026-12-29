@@ -31,6 +31,8 @@ import {
   ApplicationTargetOptionSchema,
   type CreateApplicationDeploymentResponse,
   CreateApplicationDeploymentResponseSchema,
+  type GetApplicationDeploymentDefaultsRequest,
+  GetApplicationDeploymentDefaultsResponseSchema,
   ListApplicationDeploymentsResponseSchema,
   type ListApplicationTargetsRequest,
   ListApplicationTargetsResponseSchema,
@@ -132,6 +134,7 @@ interface Site {
   failSettings?: boolean;
   /** Targets per app id, as `[machine, matches preference, deployment id?]`. */
   targets: Record<string, [string, boolean, string?][]>;
+  applicationWarnings?: Record<string, string>;
 }
 
 /** A recommendation row: model, profile, context per request, machine and running deployment. */
@@ -337,8 +340,12 @@ describe("GetStartedPage", () => {
 
   it("opens a served use case on its ready step, with its card saying what runs it and no Machines card", async () => {
     const user = setupUser();
+    const app = readyApp();
+    app.snapshot = create(ApplicationDeploymentSchema, {
+      snapshot: { graph: { login: { case: "loginAlwaysOn", value: {} } } },
+    }).snapshot;
     const { site, watch } = await renderPage({
-      applicationDeployments: [readyApp()],
+      applicationDeployments: [app],
       machines: [{ id: "gpu1", vramGib: 32 }],
       modelDeployments: [modelDeployment("dep-1", "gpu1", 65536n, 23n * gib)],
       routes: [routeView("qwen3.8-27b", ["dep-1"])],
@@ -351,6 +358,22 @@ describe("GetStartedPage", () => {
       { action: "Chat", kind: "Model", name: "Qwen3.8 27B", status: "Ready" },
       { action: "Open", kind: "App", name: "Open WebUI", status: "Ready" },
     ]);
+    expect(within(ready).getByRole("link", { name: "Login details" })).toHaveAttribute(
+      "href",
+      "/apps?panel=apps%2Fdeployment%3Aapp-new",
+    );
+    for (const enabled of [false, true]) {
+      const updated = readyApp();
+      updated.snapshot = create(ApplicationDeploymentSchema, {
+        snapshot: {
+          graph: { login: { case: "loginSwitchParameterId", value: "sign-in" } },
+          parameterValues: [{ parameterId: "sign-in", value: { case: "boolean", value: enabled } }],
+        },
+      }).snapshot;
+      site.applicationDeployments!.splice(0, 1, updated);
+      await act(() => watch.tick());
+      expect(!!screen.queryByRole("link", { name: "Login details" })).toBe(enabled);
+    }
     expect(screen.queryByRole("button", { name: /^Deploy$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Machines" })).not.toBeInTheDocument();
     expect(cardSummary("Chat assistant")).toEqual({
@@ -400,16 +423,21 @@ describe("GetStartedPage", () => {
     expect(primaryAction()).toEqual({ disabled: true, name: "Deploy" });
   });
 
-  it("proposes only the app for image generation and warns it runs on the CPU", async () => {
+  it("warns before deploying the image generation app when it has no login", async () => {
     const user = setupUser();
-    await renderPage({
+    const warning = "This app has no login of its own.";
+    const { createApplicationDeployment } = await renderPage({
+      applicationWarnings: { comfyui: warning },
       machines: [{ id: "mac1" }],
       rows: { [CHAT_ASSISTANT]: [["qwen-27b", "q5", 32768, "mac1"]] },
       targets: { comfyui: [["mac1", false]], "open-webui": [["mac1", true]] },
     });
 
+    expect(screen.queryByText(warning)).not.toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: /Image generation/ }));
 
+    expect(within(screen.getByRole("region", { name: "App" })).getByText(warning)).toBeVisible();
+    expect(createApplicationDeployment).not.toHaveBeenCalled();
     expect(screen.queryByRole("region", { name: "Model" })).not.toBeInTheDocument();
     expect(appItem()).toEqual({
       description: "Node-based image and video generation.",
@@ -417,6 +445,10 @@ describe("GetStartedPage", () => {
       notice: "ComfyUI is only supported on NVIDIA machines.It will run slowly on the CPU of mac1.",
     });
     expect(primaryAction()).toEqual({ disabled: false, name: "Deploy" });
+    await user.click(screen.getByRole("button", { name: "Deploy" }));
+    expect(createApplicationDeployment).toHaveBeenCalledWith(
+      expect.objectContaining({ applicationId: "comfyui" }),
+    );
   });
 
   it("says no machine can run apps when the app has no target", async () => {
@@ -1287,6 +1319,7 @@ describe("GetStartedPage", () => {
         { action: "Chat", kind: "Model", name: "Qwen coder", status: "Ready" },
       ]);
       const agent = screen.getByRole("region", { name: "Coding agent" });
+      expect(agent).toHaveTextContent("Run this on the site manager.");
       const agents = within(agent).getByRole("radiogroup", { name: "Coding agent" });
       expect(
         within(agents)
@@ -1298,27 +1331,17 @@ describe("GetStartedPage", () => {
         ["Codex", "false"],
       ]);
       const shown = () => [...agent.querySelectorAll("code")].map((code) => code.textContent);
-      expect(shown()).toEqual([
-        "dotc code opencode --model qwen-coder --inference-addr http://192.0.2.10:6208",
-      ]);
+      expect(shown()).toEqual(["dotc code opencode --model qwen-coder"]);
       await user.click(within(agent).getByRole("button", { name: "Copy OpenCode command" }));
-      expect(writeClipboard).toHaveBeenLastCalledWith(
-        "dotc code opencode --model qwen-coder --inference-addr http://192.0.2.10:6208",
-      );
+      expect(writeClipboard).toHaveBeenLastCalledWith("dotc code opencode --model qwen-coder");
 
       await user.click(within(agents).getByRole("radio", { name: "Pi" }));
-      expect(shown()).toEqual([
-        "dotc code pi --model qwen-coder --inference-addr http://192.0.2.10:6208",
-      ]);
+      expect(shown()).toEqual(["dotc code pi --model qwen-coder"]);
 
       await user.click(within(agents).getByRole("radio", { name: "Codex" }));
-      expect(shown()).toEqual([
-        "dotc code codex --model qwen-coder --inference-addr http://192.0.2.10:6208",
-      ]);
+      expect(shown()).toEqual(["dotc code codex --model qwen-coder"]);
       await user.click(within(agent).getByRole("button", { name: "Copy Codex command" }));
-      expect(writeClipboard).toHaveBeenLastCalledWith(
-        "dotc code codex --model qwen-coder --inference-addr http://192.0.2.10:6208",
-      );
+      expect(writeClipboard).toHaveBeenLastCalledWith("dotc code codex --model qwen-coder");
       expect(within(agent).getAllByRole("button")).toHaveLength(1);
     });
 
@@ -1557,6 +1580,14 @@ async function renderPage(site: Site) {
     application: {
       createApplicationDeployment,
       removeApplicationDeployment,
+      getApplicationDeploymentDefaults: vi.fn(
+        ({ applicationId }: GetApplicationDeploymentDefaultsRequest) =>
+          Promise.resolve(
+            create(GetApplicationDeploymentDefaultsResponseSchema, {
+              warning: site.applicationWarnings?.[applicationId],
+            }),
+          ),
+      ),
       listApplicationTargets: vi.fn((request: ListApplicationTargetsRequest) =>
         Promise.resolve(
           create(ListApplicationTargetsResponseSchema, {
@@ -1876,7 +1907,7 @@ function readyItems(card: HTMLElement) {
   return within(card)
     .getAllByRole("region")
     .map((item) => {
-      const link = within(item).queryByRole("link");
+      const link = within(item).queryByRole("link", { name: /^Open / });
       return {
         action: (within(item).queryByRole("button") ?? link)?.textContent,
         details: detailsOf(item.getAttribute("aria-label")!),

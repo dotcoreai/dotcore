@@ -17,7 +17,7 @@ sync host:
 run host *args:
   @cd ../.. && exec node dev/remote/remote-exec.mjs run "$@"
 
-# Run a shell command in the remote workspace's dev shell on `host`, without syncing and without the run lock.
+# Run a shell command in the remote workspace's dev shell on `host`, without syncing and without the run lock; `--stdin-file <path>` before the host feeds it a local file.
 exec host *command:
   @cd ../.. && exec node dev/remote/remote-exec.mjs exec "$@"
 

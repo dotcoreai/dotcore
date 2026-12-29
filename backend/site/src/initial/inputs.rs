@@ -103,6 +103,7 @@ impl InitialSiteInputs {
             scheduling_rules: Vec::new(),
             scheduling_rule_identity_allocator: None,
             model_shares: Vec::new(),
+            api_keys: Vec::new(),
             route_identity_allocator: None,
             deployment_identity_allocator: Some(DeploymentIdentityAllocator {
                 suffix_key: crate::deployment_identity::format_suffix_key(
@@ -145,7 +146,7 @@ impl InitialSiteInputs {
         request: &InitialSiteRequest,
         composed: &InitialSiteInputs,
     ) -> bool {
-        if self.contains_runtime_declarations() || self.site.nodes.len() != 1 {
+        if contains_workload_declarations(&self.site) || self.site.nodes.len() != 1 {
             return false;
         }
         let Some(node) = self
@@ -175,7 +176,7 @@ impl InitialSiteInputs {
 
     /// Returns whether runtime-owned declarations are present.
     pub fn contains_runtime_declarations(&self) -> bool {
-        contains_runtime_declarations(&self.site)
+        contains_workload_declarations(&self.site) || !self.site.api_keys.is_empty()
     }
 
     /// Returns the complete desired site declaration.
@@ -297,7 +298,7 @@ pub enum InitialSiteInputLoadError {
     NodeBinding(#[from] NodeBindingError),
 }
 
-fn contains_runtime_declarations(site: &Site) -> bool {
+pub(super) fn contains_workload_declarations(site: &Site) -> bool {
     !site.model_deployments.is_empty()
         || !site.application_deployments.is_empty()
         || !site.inference_routes.is_empty()

@@ -35,6 +35,7 @@ use dotcore_proto::dotcore::model::v1::{
     PreviewLocalModelDeploymentRequest, PreviewLocalModelDeploymentResponse,
     ReadDeploymentLogsRequest, ReadDeploymentLogsResponse, RemoveModelDeploymentRequest,
     RemoveModelDeploymentResponse, ResumeModelRequest, ResumeModelResponse,
+    RevealModelDeploymentSecretRequest, RevealModelDeploymentSecretResponse,
     UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentMetadataResponse,
     UpdateModelDeploymentRequest, UpdateModelDeploymentResponse,
     create_model_deployment_request::Source as CreateModelDeploymentSource,
@@ -123,9 +124,13 @@ impl ModelDeploymentService {
             return Status::failed_precondition(message);
         }
         if matches!(error, ModelLifecycleError::DesiredPersistence(_)) {
-            return Status::unavailable(
+            let mut status = Status::unavailable(
                 "Upstream model replacement persistence failed. The replacement remains active in memory but will be lost after restart unless persistence is repaired.",
             );
+            status
+                .metadata_mut()
+                .insert("dotcore-persistence", "unsaved".parse().unwrap());
+            return status;
         }
         match error.category() {
             ModelLifecycleErrorCategory::Configuration => {
@@ -153,6 +158,15 @@ impl ModelDeploymentService {
                         names.join(", ")
                     ))
                 }
+                ModelLifecycleError::UpstreamUpdateRefused(refusal) => {
+                    Status::failed_precondition(refusal.to_string())
+                }
+                ModelLifecycleError::AnonymousConfirmationRequired => {
+                    Status::failed_precondition(error.to_string())
+                }
+                ModelLifecycleError::FriendsSecret => {
+                    Status::failed_precondition(error.to_string())
+                }
                 ModelLifecycleError::ModelShareConflict(conflict) => {
                     Status::failed_precondition(conflict.to_string())
                 }
@@ -178,6 +192,7 @@ impl ModelDeploymentService {
                 _ => Status::invalid_argument("model lifecycle request contains an invalid ID"),
             },
             ModelLifecycleErrorCategory::NotFound => match error {
+                ModelLifecycleError::SecretNotSet => Status::not_found(error.to_string()),
                 ModelLifecycleError::ModelNotFound(model_id) => {
                     Status::not_found(format!("Catalog model {model_id:?} was not found"))
                 }
@@ -586,10 +601,17 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
         let configuration = request.upstream_desired_configuration.ok_or_else(|| {
             Status::invalid_argument("Upstream model update requires replacement configuration")
         })?;
+        if request.remove_api_key && !configuration.api_key.trim().is_empty() {
+            return Err(Status::invalid_argument(
+                "An upstream model update can't both set and remove the API key",
+            ));
+        }
         self.lifecycle
             .update_upstream_model(
                 ModelDeploymentId(request.model_deployment_id),
                 configuration,
+                request.remove_api_key,
+                request.confirmed_open_routes,
             )
             .await
             .map(|deployment| {
@@ -597,6 +619,22 @@ impl ModelDeploymentServiceContract for ModelDeploymentService {
                     deployment: Some(deployment),
                 })
             })
+            .map_err(Self::translate_controller_error)
+    }
+
+    async fn reveal_model_deployment_secret(
+        &self,
+        request: Request<RevealModelDeploymentSecretRequest>,
+    ) -> Result<Response<RevealModelDeploymentSecretResponse>, Status> {
+        let request = request.into_inner();
+        let secret = request
+            .secret
+            .and_then(|secret| secret.secret)
+            .ok_or_else(|| Status::invalid_argument("Revealing a secret requires naming it"))?;
+        self.lifecycle
+            .reveal_secret(ModelDeploymentId(request.model_deployment_id), secret)
+            .await
+            .map(|value| Response::new(RevealModelDeploymentSecretResponse { value }))
             .map_err(Self::translate_controller_error)
     }
 
@@ -1169,6 +1207,8 @@ fn parse_exposure(
         {
             Ok(ModelDeploymentExposureIntent::Direct {
                 route_name: direct.route_name,
+                allow_anonymous: direct.allow_anonymous,
+                confirm_anonymous_upstream: direct.confirm_anonymous_upstream,
             })
         }
         Some(ModelDeploymentExposureKind::Direct(_)) => Err(Status::invalid_argument(
@@ -1289,6 +1329,7 @@ mod tests {
         let exposure = parse_exposure(Some(ModelDeploymentExposure {
             kind: Some(ModelDeploymentExposureKind::Direct(DirectRouteExposure {
                 route_name: "claude-3.5-sonnet".to_owned(),
+                ..Default::default()
             })),
         }))
         .expect("Direct exposure accepts a dotted route name");
@@ -1297,6 +1338,8 @@ mod tests {
             exposure,
             ModelDeploymentExposureIntent::Direct {
                 route_name: "claude-3.5-sonnet".to_owned(),
+                allow_anonymous: false,
+                confirm_anonymous_upstream: false,
             }
         );
     }
@@ -1418,19 +1461,18 @@ mod tests {
             "HTTP response received",
             "https://provider.example/v1/models",
             Some(503),
-            Some(b"temporarily unavailable".to_vec()),
         ));
 
         assert_eq!(status.code(), Code::FailedPrecondition);
         assert_eq!(
             status.message(),
-            "Upstream endpoint preflight failed: The endpoint rejected the verification request; request URL: https://provider.example/v1/models; HTTP status: 503; response: temporarily unavailable"
+            "Upstream endpoint preflight failed: The endpoint rejected the verification request; request URL: https://provider.example/v1/models; HTTP status: 503"
         );
         assert_eq!(status.details(), b"");
     }
 
     #[test]
-    fn plain_preflight_message_bounds_multibyte_components_and_normalizes_response_whitespace() {
+    fn plain_preflight_message_bounds_multibyte_components() {
         let summary = Box::leak("é".repeat(300).into_boxed_str());
         let request_url = "u".repeat(800);
         let status = ModelDeploymentService::translate_controller_error(preflight_error(
@@ -1438,10 +1480,9 @@ mod tests {
             "HTTP response received",
             request_url,
             Some(503),
-            Some(b" provider\n\t temporarily   unavailable ".to_vec()),
         ));
         let expected = format!(
-            "Upstream endpoint preflight failed: {}…; request URL: {}…; HTTP status: 503; response: provider temporarily unavailable",
+            "Upstream endpoint preflight failed: {}…; request URL: {}…; HTTP status: 503",
             "é".repeat(190),
             "u".repeat(765),
         );
@@ -1462,7 +1503,6 @@ mod tests {
             "The upstream endpoint URL is invalid.",
             raw_request_url,
             None,
-            None,
         ));
         let expected_request_url = format!("{} {}…", "é".repeat(190), "é".repeat(192));
 
@@ -1482,7 +1522,6 @@ mod tests {
             "The endpoint configuration is invalid",
             "The upstream endpoint URL is invalid.",
             "https://[not-an-ipv6-address",
-            None,
             None,
         ));
 
@@ -1771,6 +1810,7 @@ mod tests {
                 exposure: Some(ModelDeploymentExposure {
                     kind: Some(ModelDeploymentExposureKind::Direct(DirectRouteExposure {
                         route_name: "route-one".to_owned(),
+                        ..Default::default()
                     })),
                 }),
                 ..Default::default()
@@ -1823,6 +1863,7 @@ mod tests {
             Some(ModelDeploymentExposure {
                 kind: Some(ModelDeploymentExposureKind::Direct(DirectRouteExposure {
                     route_name: "friend-gemma".to_owned(),
+                    ..Default::default()
                 })),
             }),
         )
@@ -2209,14 +2250,12 @@ mod tests {
         primary_cause: &'static str,
         request_url: impl Into<Box<str>>,
         http_status: Option<u32>,
-        response_body: Option<Vec<u8>>,
     ) -> ModelLifecycleError {
         ModelLifecycleError::upstream_preflight(
             summary,
             primary_cause,
             request_url,
             http_status,
-            response_body.map(Vec::into_boxed_slice),
             None,
         )
     }
@@ -2704,7 +2743,7 @@ mod tests {
             name: Option<String>,
         ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
             let route_name = match exposure {
-                ModelDeploymentExposureIntent::Direct { route_name } => route_name,
+                ModelDeploymentExposureIntent::Direct { route_name, .. } => route_name,
                 ModelDeploymentExposureIntent::Hidden => String::new(),
             };
             Box::pin(ready(Ok(ModelDeployment {
@@ -2721,7 +2760,7 @@ mod tests {
             name: Option<String>,
         ) -> BoxFuture<'_, Result<SharedModelAdd, ModelLifecycleError>> {
             let route_name = match exposure {
-                Some(ModelDeploymentExposureIntent::Direct { route_name }) => route_name,
+                Some(ModelDeploymentExposureIntent::Direct { route_name, .. }) => route_name,
                 Some(ModelDeploymentExposureIntent::Hidden) | None => String::new(),
             };
             Box::pin(ready(Ok(SharedModelAdd::Added(ModelDeployment {
@@ -2742,6 +2781,13 @@ mod tests {
             Box::pin(ready(Ok(SharedModelCheck::Addable {
                 proposed_route_name: shared_name,
             })))
+        }
+        fn reveal_secret(
+            &self,
+            _deployment_id: ModelDeploymentId,
+            _secret: dotcore_proto::dotcore::model::v1::model_deployment_secret::Secret,
+        ) -> BoxFuture<'_, Result<String, ModelLifecycleError>> {
+            Box::pin(ready(Err(ModelLifecycleError::SecretNotSet)))
         }
         fn update_metadata(
             &self,
@@ -2774,6 +2820,8 @@ mod tests {
             &self,
             _deployment_id: ModelDeploymentId,
             _replacement: UpstreamModelDesiredConfiguration,
+            _remove_api_key: bool,
+            _confirmed_open_routes: std::collections::HashMap<String, u64>,
         ) -> BoxFuture<'_, Result<ModelDeployment, ModelLifecycleError>> {
             Box::pin(ready(Ok(ModelDeployment::default())))
         }

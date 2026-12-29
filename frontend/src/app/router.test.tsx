@@ -101,6 +101,7 @@ const deterministicModelClient: ModelClient = {
     updateModelDeploymentMetadata: () => Promise.reject(new Error("metadata not configured")),
     pauseModel: () => Promise.reject(new Error("pause not configured")),
     resumeModel: () => Promise.reject(new Error("resume not configured")),
+    revealModelDeploymentSecret: () => Promise.reject(new Error("reveal not configured")),
   },
 };
 
@@ -145,6 +146,7 @@ const deterministicApplicationClient: ApplicationClient = {
   },
   application: {
     listApplicationTargets: () => Promise.reject(new Error("not faked")),
+    getApplicationDeploymentDefaults: () => Promise.reject(new Error("not faked")),
     listApplicationDeployments: () =>
       Promise.resolve(create(ListApplicationDeploymentsResponseSchema)),
     getApplicationDeployment: () => Promise.resolve(create(GetApplicationDeploymentResponseSchema)),
@@ -155,6 +157,7 @@ const deterministicApplicationClient: ApplicationClient = {
     updateApplicationDeploymentMetadata: () => Promise.reject(new Error("metadata not configured")),
     pauseDeployment: () => Promise.reject(new Error("pause not configured")),
     resumeDeployment: () => Promise.reject(new Error("resume not configured")),
+    revealApplicationDeploymentSecret: () => Promise.reject(new Error("reveal not configured")),
   },
   site: {
     listConfiguredExecutionTargets: () =>
@@ -227,7 +230,7 @@ describe("application router", () => {
     expect(modelsChildLink).toHaveAttribute("aria-current", "page");
     expect(machinesLink).not.toHaveAttribute("aria-current");
 
-    expect(screen.getByRole("button", { name: "Open profile menu" })).toHaveTextContent("LU");
+    expect(screen.getByRole("button", { name: "Open console menu" })).toBeVisible();
 
     const h1 = await screen.findByRole("heading", { level: 1, name: "Models" });
     expect(screen.getByRole("main")).toContainElement(h1);
@@ -319,7 +322,7 @@ describe("application router", () => {
     const user = setupUser();
     const { router } = renderAt("/machines");
 
-    await user.click(screen.getByRole("button", { name: "Open profile menu" }));
+    await user.click(screen.getByRole("button", { name: "Open console menu" }));
     await user.click(screen.getByRole("menuitem", { name: "Preferences" }));
 
     await screen.findByRole("heading", { level: 1, name: "Preferences" });
@@ -330,7 +333,7 @@ describe("application router", () => {
     await user.click(darkModeSwitch);
     expect(darkModeSwitch).toHaveAttribute("aria-checked", before === "true" ? "false" : "true");
 
-    await user.click(screen.getByRole("button", { name: "Open profile menu" }));
+    await user.click(screen.getByRole("button", { name: "Open console menu" }));
     expect(screen.getByRole("menuitemcheckbox", { name: "Dark mode" })).toHaveAttribute(
       "aria-checked",
       before === "true" ? "false" : "true",

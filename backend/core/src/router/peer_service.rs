@@ -382,9 +382,10 @@ async fn failed(
     error: &InferenceError,
 ) -> &'static str {
     let kind = match error {
-        InferenceError::Cancelled(RequestCancellationReason::ClientDisconnected) => {
-            ExactTargetFailureKind::ClientDisconnected
-        }
+        InferenceError::Cancelled(
+            RequestCancellationReason::ClientDisconnected
+            | RequestCancellationReason::CredentialEnded,
+        ) => ExactTargetFailureKind::ClientDisconnected,
         InferenceError::Cancelled(RequestCancellationReason::RequestTimedOut) => {
             ExactTargetFailureKind::RequestTimedOut
         }

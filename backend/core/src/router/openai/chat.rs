@@ -4,7 +4,7 @@
 //! other top-level field becomes an engine-specific control forwarded as its original JSON text.
 //! Errors name only recognized public fields, never caller-supplied keys or values.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use dotcore_proto::dotcore::inference::v1::AvailableModels;
 use dotcore_proto::dotcore::inference::v1::{
@@ -402,6 +402,18 @@ pub(crate) fn not_ready_after_hold(end: WakeEnd) -> OpenAiResponse {
         WakeEnd::Ready | WakeEnd::NotWakeable => return no_ready_target(),
     };
     error_response(503, "server_error", message, None, Some("model_not_ready"))
+}
+
+/// Answers an admitted request that found every place to serve it taken, saying when to try again.
+pub(crate) fn server_busy(retry_after: Duration) -> OpenAiResponse {
+    error_response(
+        503,
+        "server_error",
+        "Too many requests are being served. Try again shortly.",
+        None,
+        Some("server_busy"),
+    )
+    .retry_after(retry_after)
 }
 
 pub(crate) fn route_unavailable() -> OpenAiResponse {

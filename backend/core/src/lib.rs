@@ -46,6 +46,7 @@ pub(crate) mod upstream_endpoint;
 pub(crate) mod workload_metrics;
 pub(crate) mod workload_storage;
 
+pub use access::{AccessStoreError, LocalCredential, PasswordError, StoppedSiteAccess};
 pub use secret_generator::{RandomSecretGenerator, SecretGenerator};
 
 pub(crate) mod inference;

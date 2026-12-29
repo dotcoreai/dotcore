@@ -8,7 +8,8 @@ Code: `backend/core/src/route_manager/`, `backend/core/src/router/`,
 
 ## Capabilities
 
-- Call models by stable route names, never catalog model or deployment identities.
+- Call models by stable route names, never catalog model or deployment identities. You can open
+  individual routes to [callers without credentials](access.md#calling-a-model).
 - Use OpenAI-compatible model discovery, Chat Completions, and stateless Responses with text,
   client-defined function tools and supported image inputs. Supported models keep their reasoning
   output separate.
@@ -85,7 +86,8 @@ sequenceDiagram
   R->>C: Answer streams back
 ```
 
-The router resolves the route, admits the request to an eligible member, and invokes it.
+The router resolves the route, admits the request to an eligible member, and invokes it. Only
+requests the inference API accepted reach it ([access](access.md#calling-a-model)).
 
 - Public requests resolve by route name, never by catalog model or deployment identity.
 - Chat and decision requests travel as inference request kinds through one pipeline. Each public wire
@@ -227,8 +229,8 @@ scheduler to wake one and holds the request until a member is ready.
 - The time a request is held is measured apart from request latency and time to first output. A
   hold a later member answered and a request that runs out of time waiting each have their own
   outcome.
-- Model discovery lists every route with a ready or sleeping member, so clients still offer a
-  sleeping model.
+- Model discovery lists routes the caller may use with a ready or sleeping member, so clients
+  still offer a sleeping model.
 
 ### Refreshing a friend's model
 
@@ -388,6 +390,11 @@ recent requests and a deployment's recent attempts as they run
 - Has an identity that's never reused, a callable name, members, a routing policy, availability and
   status.
 - References deployments. Deployments and catalog models aren't directly callable.
+- Anonymous access is an explicit property of the route, not its name or any deployment. It covers
+  all fallback groups. New routes start protected on protected sites.
+- Exposing an upstream to anonymous callers requires confirmation, including when adding or
+  changing a destination behind an open route. A friend's model requires the same confirmation
+  even on an open site. The serving destination must match the one approved.
 - Its routing policy includes what happens when an earlier member is sleeping: use the ready member,
   or wait for it to wake ([waking a sleeping route](#waking-a-sleeping-route)).
 - Apps link a route by identity ([apps](apps.md#linking-a-route)).
@@ -483,7 +490,6 @@ recent requests and a deployment's recent attempts as they run
 
 ## Open decisions
 
-- Inference access enforcement, entitlement integration, serving-state persistence and remote
-  exposure.
+- Entitlement integration, serving-state persistence and remote exposure.
 - Routing beyond bounded safe fallback, and external-provider authority.
 - Batch inference ownership, scheduling and result retention.

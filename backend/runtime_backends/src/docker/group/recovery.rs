@@ -413,7 +413,7 @@ impl<C: DockerClient> DockerAdapter<C> {
         network_name: &str,
     ) -> Result<Vec<DockerNetwork>, RuntimeBackendError> {
         self.client
-            .list_group_networks(network_name)
+            .list_networks_named(network_name)
             .await
             .map_err(|error| {
                 super::runtime_error_with_source("Docker group network discovery failed", error)

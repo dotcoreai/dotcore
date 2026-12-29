@@ -21,14 +21,15 @@ use super::{
     },
     group::{
         GROUP_SCHEMA, SiteResetGroupIdentity, expected_group_labels,
-        group_network_has_expected_ownership, site_reset_group_container_identity,
-        site_reset_group_network_identity, validate_reset_unit_network,
+        site_reset_group_container_identity, site_reset_group_network_identity,
+        validate_reset_unit_network,
     },
     ownership::{
         LABEL_CORRELATION, LABEL_EXECUTION_TARGET, LABEL_MANAGED, LABEL_SCHEMA, LABEL_SITE,
         OWNERSHIP_SCHEMA,
     },
-    request::DockerGroupNetworkRequest,
+    request::DockerNetworkRequest,
+    workload_network::workload_network_request,
 };
 
 /// Docker cleanup implementation used only by the stopped-site runtime reset boundary.
@@ -174,6 +175,8 @@ impl<C: DockerClient> DockerSiteReset<C> {
         let mut individual_correlations = BTreeSet::new();
         let mut groups = BTreeMap::<String, ResetGroup>::new();
         let mut containers = Vec::new();
+        let mut individual_ids = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut networks = Vec::new();
 
         for listed in listed_containers {
             require_target_site(&listed.labels, site_id, "container")?;
@@ -225,6 +228,12 @@ impl<C: DockerClient> DockerSiteReset<C> {
                             "target-site individual ownership changed during discovery",
                         ));
                     }
+                    let target =
+                        required_label(&inspected.labels, LABEL_EXECUTION_TARGET, "container")?;
+                    individual_ids
+                        .entry(target.to_owned())
+                        .or_default()
+                        .insert(inspected.id.clone());
                     containers.push(ResetContainer::Individual(inspected));
                 }
                 GROUP_SCHEMA => {
@@ -257,6 +266,13 @@ impl<C: DockerClient> DockerSiteReset<C> {
             validate_unique_resource(&listed.id, &listed.name, &mut ids, &mut names)?;
             require_managed(&listed.labels, "network")?;
             let schema = required_label(&listed.labels, LABEL_SCHEMA, "network")?;
+            if schema == OWNERSHIP_SCHEMA {
+                let network = self
+                    .inspect_workload_network(&listed, site_id, &individual_ids)
+                    .await?;
+                networks.push(ResetNetwork::Workloads(network));
+                continue;
+            }
             if schema != GROUP_SCHEMA {
                 return Err(invalid_evidence(format!(
                     "target-site Docker network uses unsupported ownership schema {schema}"
@@ -264,9 +280,10 @@ impl<C: DockerClient> DockerSiteReset<C> {
             }
             let identity = site_reset_group_network_identity(&listed, site_id)
                 .map_err(runtime_evidence_error)?;
-            let expected = DockerGroupNetworkRequest {
+            let expected = DockerNetworkRequest {
                 name: identity.network_name(),
                 labels: identity.network_labels(),
+                container_traffic: true,
             };
             let inspected = self
                 .client
@@ -274,7 +291,7 @@ impl<C: DockerClient> DockerSiteReset<C> {
                 .await
                 .map_err(|source| discovery_error("group network ownership inspection", source))?;
             if !network_summary_matches(&listed, &inspected)
-                || !group_network_has_expected_ownership(&inspected, &expected)
+                || !inspected.matches_request(&expected)
             {
                 return Err(invalid_evidence(
                     "target-site group network was replaced during discovery",
@@ -291,7 +308,6 @@ impl<C: DockerClient> DockerSiteReset<C> {
             }
         }
 
-        let mut networks = Vec::new();
         for group in groups.into_values() {
             let network = group.network.ok_or_else(|| {
                 invalid_evidence("target-site group containers have no exact owned network")
@@ -345,15 +361,55 @@ impl<C: DockerClient> DockerSiteReset<C> {
                 .map_err(runtime_evidence_error)?;
                 containers.push(ResetContainer::Group(ownership));
             }
-            networks.push(network);
+            networks.push(ResetNetwork::Group(network));
         }
 
         containers.sort_by(|left, right| left.id().cmp(right.id()));
-        networks.sort_by(|left, right| left.id.cmp(&right.id));
+        networks.sort_by(|left, right| left.network().id.cmp(&right.network().id));
         Ok(DockerResetPlan {
             containers,
             networks,
         })
+    }
+
+    /// Inspects a listed network of the site's individual workloads and checks that only the
+    /// target's own workloads, whose container IDs `individual_ids` holds per target, are on it.
+    async fn inspect_workload_network(
+        &self,
+        listed: &DockerNetworkSummary,
+        site_id: &str,
+        individual_ids: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<DockerNetwork, DockerSiteResetError> {
+        let target = required_label(&listed.labels, LABEL_EXECUTION_TARGET, "network")?;
+        let expected = workload_network_request(site_id, target);
+        if !dotcore_domain::valid_id(target)
+            || listed.name != expected.name
+            || listed.labels != expected.labels
+        {
+            return Err(invalid_evidence(
+                "target-site workload network has malformed ownership labels",
+            ));
+        }
+        let inspected = self
+            .client
+            .inspect_owned_network(&listed.id)
+            .await
+            .map_err(|source| discovery_error("workload network ownership inspection", source))?;
+        if !network_summary_matches(listed, &inspected) || !inspected.matches_request(&expected) {
+            return Err(invalid_evidence(
+                "target-site workload network was replaced during discovery",
+            ));
+        }
+        if !inspected.attached_container_ids.iter().all(|attached| {
+            individual_ids
+                .get(target)
+                .is_some_and(|ids| ids.contains(attached))
+        }) {
+            return Err(invalid_evidence(
+                "target-site workload network has foreign attachments",
+            ));
+        }
+        Ok(inspected)
     }
 
     async fn remove_exact_container(
@@ -398,45 +454,45 @@ impl<C: DockerClient> DockerSiteReset<C> {
 
     async fn confirmed_remaining_networks(
         &self,
-        initial: &[DockerNetwork],
-        discovered: &[DockerNetwork],
+        initial: &[ResetNetwork],
+        discovered: &[ResetNetwork],
     ) -> Result<Vec<DockerNetwork>, DockerSiteResetError> {
         let discovered_by_id = discovered
             .iter()
-            .map(|network| (network.id.as_str(), network))
+            .map(|network| (network.network().id.as_str(), network.network()))
             .collect::<BTreeMap<_, _>>();
         let initial_ids = initial
             .iter()
-            .map(|network| network.id.as_str())
+            .map(|network| network.network().id.as_str())
             .collect::<BTreeSet<_>>();
         if discovered
             .iter()
-            .any(|network| !initial_ids.contains(network.id.as_str()))
+            .any(|network| !initial_ids.contains(network.network().id.as_str()))
         {
             return Err(invalid_evidence(
-                "target-site group network was replaced during container cleanup",
+                "target-site network was replaced during container cleanup",
             ));
         }
         let mut remaining = Vec::new();
-        for network in initial {
+        for network in initial.iter().map(ResetNetwork::network) {
             if let Some(current) = discovered_by_id.get(network.id.as_str()) {
                 if !same_network_ownership(network, current)
                     || !current.attached_container_ids.is_empty()
                 {
                     return Err(invalid_evidence(
-                        "target-site group network is changed or nonempty after container cleanup",
+                        "target-site network is changed or nonempty after container cleanup",
                     ));
                 }
                 remaining.push((*current).clone());
             } else if !self
                 .client
-                .list_group_networks(&network.name)
+                .list_networks_named(&network.name)
                 .await
                 .map_err(|source| discovery_error("network replacement inspection", source))?
                 .is_empty()
             {
                 return Err(invalid_evidence(
-                    "target-site group network was replaced during container cleanup",
+                    "target-site network was replaced during container cleanup",
                 ));
             }
         }
@@ -451,7 +507,7 @@ impl<C: DockerClient> DockerSiteReset<C> {
             Ok(current) if current == *network && current.attached_container_ids.is_empty() => {}
             Ok(_) => {
                 return Err(invalid_evidence(
-                    "target-site group network changed before removal",
+                    "target-site network changed before removal",
                 ));
             }
             Err(source) if source.is_not_found() => {
@@ -480,14 +536,14 @@ impl<C: DockerClient> DockerSiteReset<C> {
     ) -> Result<(), DockerSiteResetError> {
         let networks = self
             .client
-            .list_group_networks(network_name)
+            .list_networks_named(network_name)
             .await
             .map_err(|source| discovery_error("network absence inspection", source))?;
         if networks.is_empty() {
             Ok(())
         } else {
             Err(invalid_evidence(
-                "target-site group network removal is uncertain or replaced",
+                "target-site network removal is uncertain or replaced",
             ))
         }
     }
@@ -516,16 +572,13 @@ pub(super) enum DockerSiteResetError {
 #[derive(Default)]
 struct DockerResetPlan {
     containers: Vec<ResetContainer>,
-    networks: Vec<DockerNetwork>,
+    networks: Vec<ResetNetwork>,
 }
 
 impl DockerResetPlan {
     fn descriptions(&self) -> Vec<String> {
         let containers = self.containers.iter().map(ResetContainer::description);
-        let networks = self
-            .networks
-            .iter()
-            .map(|network| format!("application network {}", network.name));
+        let networks = self.networks.iter().map(ResetNetwork::description);
         containers.chain(networks).collect()
     }
 }
@@ -580,6 +633,29 @@ impl ResetContainer {
                 "target-site Docker container changed before removal",
             )),
             Err(source) => Err(discovery_error("container removal preflight", source)),
+        }
+    }
+}
+
+enum ResetNetwork {
+    /// The network the individual workloads of one execution target share.
+    Workloads(DockerNetwork),
+
+    /// The network of one workload group.
+    Group(DockerNetwork),
+}
+
+impl ResetNetwork {
+    fn network(&self) -> &DockerNetwork {
+        match self {
+            Self::Workloads(network) | Self::Group(network) => network,
+        }
+    }
+
+    fn description(&self) -> String {
+        match self {
+            Self::Workloads(network) => format!("model network {}", network.name),
+            Self::Group(network) => format!("application network {}", network.name),
         }
     }
 }
@@ -816,6 +892,10 @@ mod tests {
             UnsafeCase::Replaced,
             UnsafeCase::Ambiguous,
             UnsafeCase::ForeignAttachment,
+            UnsafeCase::ForeignWorkloadAttachment,
+            UnsafeCase::AnotherTargetsWorkloadAttachment,
+            UnsafeCase::MalformedWorkloadNetwork,
+            UnsafeCase::ReplacedWorkloadNetwork,
         ] {
             let client = FakeDockerClient::unsafe_case(case);
             let state = Arc::clone(&client.state);
@@ -945,6 +1025,7 @@ mod tests {
                 "model container dotcore_site-one_worker-deployment_1 (owner worker-deployment)",
                 "application container dotcore_site-one_group_app-worker_unit_web",
                 "application network dotcore_site-one_group_app-worker",
+                "model network dotcore_site-one_workloads_worker-target",
             ]
         );
         let state = state.lock().expect("state");
@@ -956,6 +1037,7 @@ mod tests {
                 "stop:worker-unit-id",
                 "remove-container:worker-unit-id",
                 "remove-network:worker-network-id",
+                "remove-network:worker-workloads-id",
             ]
         );
         assert_eq!(
@@ -972,7 +1054,7 @@ mod tests {
                 .iter()
                 .map(|network| network.id.as_str())
                 .collect::<Vec<_>>(),
-            ["manager-network-id"]
+            ["manager-network-id", "manager-workloads-id"]
         );
     }
 
@@ -1068,7 +1150,7 @@ mod tests {
 
         assert!(site_wide.to_string().contains("managed"), "{site_wide}");
         let state = state.lock().expect("state");
-        assert_eq!(state.mutations.len(), 5);
+        assert_eq!(state.mutations.len(), 6);
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -1085,6 +1167,10 @@ mod tests {
         Replaced,
         Ambiguous,
         ForeignAttachment,
+        ForeignWorkloadAttachment,
+        AnotherTargetsWorkloadAttachment,
+        MalformedWorkloadNetwork,
+        ReplacedWorkloadNetwork,
     }
 
     impl UnsafeCase {
@@ -1139,6 +1225,12 @@ mod tests {
                     vec![container]
                 }
                 Self::ForeignAttachment => vec![group_container()],
+                Self::ForeignWorkloadAttachment
+                | Self::AnotherTargetsWorkloadAttachment
+                | Self::MalformedWorkloadNetwork
+                | Self::ReplacedWorkloadNetwork => {
+                    vec![individual_container("model-id", "deployment-one", 1)]
+                }
             }
         }
 
@@ -1170,6 +1262,30 @@ mod tests {
                             .labels
                             .insert(LABEL_MANAGED.to_owned(), "TRUE".to_owned());
                     }
+                    _ => unreachable!(),
+                }
+                vec![network]
+            } else if matches!(
+                self,
+                Self::ForeignWorkloadAttachment
+                    | Self::AnotherTargetsWorkloadAttachment
+                    | Self::MalformedWorkloadNetwork
+                    | Self::ReplacedWorkloadNetwork
+            ) {
+                let mut network = workload_network_of("workloads-id", "test-target", "model-id");
+                match self {
+                    Self::ForeignWorkloadAttachment => {
+                        network
+                            .attached_container_ids
+                            .insert("foreign-container".to_owned());
+                    }
+                    Self::AnotherTargetsWorkloadAttachment => {
+                        network = workload_network_of("workloads-id", "other-target", "model-id");
+                    }
+                    Self::MalformedWorkloadNetwork => {
+                        network.name = "another-name".to_owned();
+                    }
+                    Self::ReplacedWorkloadNetwork => network.container_traffic = true,
                     _ => unreachable!(),
                 }
                 vec![network]
@@ -1216,8 +1332,8 @@ mod tests {
             )
         }
 
-        /// A daemon shared by the manager and the worker of one site, each with a model container,
-        /// an application group container, and its group network.
+        /// A daemon shared by the manager and the worker of one site, each with a model container
+        /// on its workload network and an application group container on its group network.
         fn shared_daemon() -> Self {
             let mut manager_model =
                 individual_container("manager-model-id", "manager-deployment", 1);
@@ -1250,6 +1366,12 @@ mod tests {
                         "worker-target",
                         "worker-unit-id",
                     ),
+                    workload_network_of(
+                        "manager-workloads-id",
+                        "manager-target",
+                        "manager-model-id",
+                    ),
+                    workload_network_of("worker-workloads-id", "worker-target", "worker-model-id"),
                 ],
             )
         }
@@ -1402,7 +1524,7 @@ mod tests {
             ready(self.find_network(network_id))
         }
 
-        fn list_group_networks(
+        fn list_networks_named(
             &self,
             network_name: &str,
         ) -> impl Future<Output = Result<Vec<DockerNetwork>, ClientError>> + Send {
@@ -1582,6 +1704,7 @@ mod tests {
             internal: false,
             attachable: false,
             driver: "bridge".to_owned(),
+            container_traffic: true,
             attached_container_ids: BTreeSet::from(["unit-id".to_owned()]),
         }
     }
@@ -1617,7 +1740,22 @@ mod tests {
             internal: false,
             attachable: false,
             driver: "bridge".to_owned(),
+            container_traffic: true,
             attached_container_ids: BTreeSet::from([unit_id.to_owned()]),
+        }
+    }
+
+    fn workload_network_of(id: &str, target: &str, workload_id: &str) -> DockerNetwork {
+        let request = workload_network_request("site-one", target);
+        DockerNetwork {
+            id: id.to_owned(),
+            name: request.name,
+            labels: request.labels,
+            internal: false,
+            attachable: false,
+            driver: "bridge".to_owned(),
+            container_traffic: false,
+            attached_container_ids: BTreeSet::from([workload_id.to_owned()]),
         }
     }
 
@@ -1645,6 +1783,7 @@ mod tests {
             internal: true,
             attachable: true,
             driver: String::new(),
+            container_traffic: true,
             attached_container_ids: BTreeSet::from(["unknown".to_owned()]),
         }
     }

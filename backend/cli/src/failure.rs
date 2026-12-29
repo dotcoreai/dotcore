@@ -604,6 +604,25 @@ fn management_failure(error: &ManagementError) -> Typed {
             };
             (verdict, manager_message(message), next)
         }
+        ManagementError::LocalCredentialReadTask { .. }
+        | ManagementError::LocalCredentialReadTimedOut { .. } => (
+            "Couldn't finish reading the site's local credential".to_owned(),
+            Vec::new(),
+            vec![NextStep::new("Try the command again")],
+        ),
+        ManagementError::LocalCredentialUnreadable { .. } => (
+            "Can't read the site's local credential".to_owned(),
+            vec![Message::Info(
+                "  Only the site's owner can use dotc, on the machine where the site runs"
+                    .to_owned(),
+            )],
+            Vec::new(),
+        ),
+        ManagementError::LocalCredentialInvalid { .. } => (
+            "The site's local credential is not usable".to_owned(),
+            Vec::new(),
+            vec![NextStep::new("Restart the site")],
+        ),
         ManagementError::NotAccepted { action, desired } => (
             format!("The manager did not accept the request to {action}"),
             vec![Message::Info(format!("  Its desired state is {desired}"))],
@@ -978,7 +997,8 @@ mod tests {
 
     #[test]
     fn join_token_mistakes_name_the_command_that_prints_a_token() {
-        let not_a_token = anyhow::Error::new(JoinTokenError::NotAToken).context("--token");
+        let not_a_token = anyhow::Error::new(JoinTokenError::NotAToken)
+            .context("the join token file holds an invalid token");
         let damaged = anyhow::Error::new(JoinTokenError::BadPayload("bad".to_owned()));
 
         assert_eq!(

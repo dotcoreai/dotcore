@@ -252,6 +252,24 @@ impl AcceleratorAttribution {
             .is_some_and(|launches| launches.has_stop_request(deployment_id))
     }
 
+    /// Preserves an exit that replacement would otherwise hide from the launch recorder.
+    pub(super) fn record_unusable_exit(
+        &self,
+        deployment_id: &str,
+        observation: &WorkloadObservation,
+    ) {
+        if let (
+            Some(launches),
+            WorkloadObservation::Unusable {
+                workload,
+                exit: Some(exit),
+            },
+        ) = (&self.launches, observation)
+        {
+            launches.unusable_exit(deployment_id, workload, *exit);
+        }
+    }
+
     /// Ends the deployment's launch: its engine exited or Dotcore stopped it.
     pub(super) fn engine_ended(
         &self,
@@ -333,7 +351,7 @@ impl AcceleratorAttribution {
             WorkloadObservation::Starting(_)
                 | WorkloadObservation::Running(_)
                 | WorkloadObservation::Stopping(_)
-                | WorkloadObservation::Unavailable(_)
+                | WorkloadObservation::Unusable { exit: None, .. }
         )
         .then(|| workload.host_process.clone())
         .flatten();
@@ -851,7 +869,9 @@ fn observation_identity(observation: &WorkloadObservation) -> Option<&ObservedWo
         | WorkloadObservation::Stopped {
             workload: value, ..
         }
-        | WorkloadObservation::Unavailable(value)
+        | WorkloadObservation::Unusable {
+            workload: value, ..
+        }
         | WorkloadObservation::Absent(value) => Some(value),
         WorkloadObservation::Unknown { .. } => None,
     }
@@ -1714,7 +1734,10 @@ pub(in crate::model) mod tests {
         fixture.attribution.observe(
             "deployment-a",
             None,
-            &WorkloadObservation::Unavailable(workload("node-a", "workload-a", 41, 700)),
+            &WorkloadObservation::Unusable {
+                workload: workload("node-a", "workload-a", 41, 700),
+                exit: None,
+            },
         );
         let collection = fixture.read_and_publish().await;
 

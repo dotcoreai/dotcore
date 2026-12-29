@@ -4,9 +4,8 @@
 
 * [`Dockerfile`](Dockerfile) wraps the upstream image pinned by digest. The node loads the stored
   image when it has one, otherwise builds the `Dockerfile` on the first deployment.
-* [`start.sh`](start.sh) writes Hermes' configuration from the catalog's values and keeps the rest
-  of its data. Read it for what it checks and sets. Its placeholder key `dotcore-no-key` is not a
-  secret: Hermes lists models only for a provider that has a key.
+* [`start.sh`](start.sh) writes Hermes' configuration and keeps the rest of its data. Hermes reads
+  the deployment's inference key from the environment; the configuration holds only the reference.
 * The dashboard refuses a non-loopback bind without a login, and the Chat page's WebSockets work
   only behind it. The catalog sets Hermes' `basic` login from two parameters: a username (default
   `admin`) and a secret password, generated unless supplied, bound to the environment. Hermes

@@ -1068,6 +1068,7 @@ mod tests {
                 enabled: route.enabled,
                 fallback_groups: route.fallback_groups,
                 sleeping_member_policy: route.sleeping_member_policy,
+                ..Default::default()
             };
             change(&mut replacement);
             self.routing

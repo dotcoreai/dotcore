@@ -1,7 +1,14 @@
 handle /dotcore.* {
+	# Just above the largest message the backend accepts.
+	request_body {
+		max_size 5MiB
+	}
 	reverse_proxy {$DOTCORE_MANAGEMENT_UPSTREAM} {
 		transport http {
 			versions 1.1
+			# Well below the 30 seconds after which the backend closes an unused HTTP/1.1
+			# connection. A call sent on one closing would fail.
+			keepalive 15s
 		}
 	}
 }

@@ -21,7 +21,10 @@ use dotcore_proto::dotcore::{
         ApplicationStorageAttachment, CurrentApplicationDeployment,
         ResolvedApplicationDeploymentSnapshot, ResolvedApplicationServiceSelection,
     },
-    catalog::v1::{ApplicationSecretForm, StoragePlacement, application_configuration_binding},
+    catalog::v1::{
+        ApplicationSecretForm, StoragePlacement, application_configuration_binding,
+        application_secret_binding,
+    },
     site::store::v1::SiteCurrentState,
 };
 use dotcore_site::{
@@ -39,6 +42,7 @@ use super::{
     published_port::valid_published_port,
     secret_form::is_bcrypt_hash,
 };
+use crate::access::application_key_deployment_id;
 
 /// An isolated read view of apps-controller declarations.
 #[derive(Clone, Debug, PartialEq)]
@@ -848,10 +852,8 @@ fn validate_configuration_attachments(
     Ok(())
 }
 
-/// Checks that every enabled secret binding has exactly one attachment carrying its parameter's
-/// retained value in the binding's form, and that a disabled one has none. A bcrypt attachment is
-/// the authoritative hash computed at create: it must be well formed, and is never verified against
-/// the value here.
+/// Checks that enabled secret bindings, and no others, carry the resolved secret in the right
+/// form. Every inference key binding must carry the same key naming this deployment.
 fn validate_secret_attachments(
     deployment: &ApplicationDeploymentDeclaration,
 ) -> Result<(), ApplicationRepositoryError> {
@@ -871,17 +873,14 @@ fn validate_secret_attachments(
             if !secret_binding_enabled(binding, &enabled) {
                 continue;
             }
-            let value = canonical_value_text(&snapshot.parameter_values, &binding.parameter_id)
-                .ok_or(ApplicationRepositoryError::InvalidState)?;
-            let form = ApplicationSecretForm::try_from(binding.form)
-                .map_err(|_| ApplicationRepositoryError::InvalidState)?;
             expected.insert(
                 (service.service_name.as_str(), binding.binding_name.as_str()),
-                (binding.environment_variable.as_str(), form, value),
+                binding,
             );
         }
     }
     let mut attached = BTreeSet::new();
+    let mut inference_key = None;
     for ApplicationSecretAttachment {
         service_name,
         binding_name,
@@ -890,12 +889,29 @@ fn validate_secret_attachments(
     } in &deployment.secret_attachments
     {
         let key = (service_name.as_str(), binding_name.as_str());
-        let carries_its_form = expected.get(&key).is_some_and(|(variable, form, value)| {
-            variable == environment_variable
-                && match form {
-                    ApplicationSecretForm::Plain => attachment == value,
-                    ApplicationSecretForm::Bcrypt => is_bcrypt_hash(attachment),
-                    ApplicationSecretForm::Unspecified => false,
+        let carries_its_form = expected.get(&key).is_some_and(|binding| {
+            use application_secret_binding::Source;
+
+            &binding.environment_variable == environment_variable
+                && match (&binding.source, binding.form()) {
+                    (Some(Source::ParameterId(id)), ApplicationSecretForm::Plain) => {
+                        canonical_value_text(&snapshot.parameter_values, id).as_ref()
+                            == Some(attachment)
+                    }
+                    (Some(Source::ParameterId(_)), ApplicationSecretForm::Bcrypt) => {
+                        // The hash is authoritative; verifying it here would recompute bcrypt.
+                        is_bcrypt_hash(attachment)
+                    }
+                    (Some(Source::InferenceApiKey(_)), ApplicationSecretForm::Plain) => {
+                        if let Some(key) = inference_key {
+                            key == attachment
+                        } else {
+                            inference_key = Some(attachment);
+                            application_key_deployment_id(attachment)
+                                == Some(deployment.application_deployment_id.as_str())
+                        }
+                    }
+                    _ => false,
                 }
         });
         if !carries_its_form || !valid_configuration_value(attachment) || !attached.insert(key) {
@@ -1118,8 +1134,8 @@ mod tests {
             BooleanParameterSchema, ParameterDefinition, ParameterGroup, ParameterValue,
             ParameterVisibility, SecretParameterSchema, StorageBinding, StorageKind,
             StoragePlacement, StringEnumParameterSchema, TextParameterSchema,
-            application_configuration_binding, parameter_definition::ParameterType,
-            parameter_value,
+            application_configuration_binding, application_secret_binding,
+            parameter_definition::ParameterType, parameter_value,
         },
         deployment::v1::{ArtifactPreparationPolicy, NodeResolvedLaunchIdentity},
     };
@@ -1464,7 +1480,9 @@ mod tests {
             graph.services[0].secret_bindings = vec![ApplicationSecretBinding {
                 binding_name: "password".to_owned(),
                 environment_variable: "PASSWORD".to_owned(),
-                parameter_id: "password".to_owned(),
+                source: Some(application_secret_binding::Source::ParameterId(
+                    "password".to_owned(),
+                )),
                 form: ApplicationSecretForm::Plain as i32,
             }];
             snapshot.parameter_values = vec![
@@ -1835,6 +1853,11 @@ mod tests {
                 preferred_accelerators: Vec::new(),
                 license: None,
                 graph: Some(ApplicationGraph {
+                    login: Some(
+                        dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                            dotcore_proto::google::protobuf::Empty {},
+                        ),
+                    ),
                     services: vec![ApplicationService {
                         service_name: "service".to_owned(),
                         artifact: Some(digest_artifact(

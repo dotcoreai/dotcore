@@ -4,39 +4,49 @@ import { Detail, DetailList } from "@/components/ui/detail-list";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { SecretValue } from "@/components/ui/secret-value";
+import { Switch } from "@/components/ui/switch";
 import type { FieldMessage } from "@/lib/field-message";
 import type { FieldErrors } from "@/lib/form-validation";
 
-import type { UpstreamFormValues } from "./upstream-form";
+import { needsApiKey, type SavedEndpoint, type UpstreamFormValues } from "./upstream-form";
+
+/** The saved endpoint while it is edited, with the key it holds readable on demand. */
+export interface EditedEndpoint extends SavedEndpoint {
+  readApiKey: () => Promise<string>;
+  /** How many times it was saved; a save hides the key revealed before it. */
+  saves: number;
+}
 
 /**
  * The endpoint fields of an upstream model deployment: base URL, upstream model ID and API key.
  * A base URL over plain HTTP carries a warning tag.
  */
 export function UpstreamEndpointFields({
+  disabled,
   values,
   onChange,
-  editing = false,
-  storedApiKey,
+  saved,
   fieldErrors = new Map(),
   onFieldBlur,
+  apiKeyRef,
   baseUrlRef,
   upstreamModelIdRef,
 }: {
+  disabled?: boolean;
   values: UpstreamFormValues;
   onChange: (values: UpstreamFormValues) => void;
-  editing?: boolean;
-  /** The stored API key shown masked above the replace field; blank when none is configured. */
-  storedApiKey?: string;
+  /** The saved endpoint being edited; absent while deploying a new one. */
+  saved?: EditedEndpoint;
   fieldErrors?: FieldErrors;
   onFieldBlur?: (field: "baseUrl" | "upstreamModelId") => void;
+  apiKeyRef?: RefObject<HTMLInputElement | null>;
   baseUrlRef?: RefObject<HTMLInputElement | null>;
   upstreamModelIdRef?: RefObject<HTMLInputElement | null>;
 }) {
   const set = <K extends keyof UpstreamFormValues>(key: K, value: UpstreamFormValues[K]) =>
     onChange({ ...values, [key]: value });
   return (
-    <div className="grid gap-4">
+    <fieldset className="grid min-w-0 gap-4" disabled={disabled}>
       <Field
         controlId="upstream-base-url"
         error={fieldErrors.get("baseUrl")}
@@ -75,13 +85,13 @@ export function UpstreamEndpointFields({
           />
         )}
       </Field>
-      {editing && storedApiKey !== undefined ? (
+      {saved ? (
         <DetailList>
           <Detail
             label="Current API key"
             value={
-              storedApiKey ? (
-                <SecretValue label="API key" value={storedApiKey} />
+              saved.hasApiKey ? (
+                <SecretValue key={saved.saves} label="API key" readValue={saved.readApiKey} />
               ) : (
                 <span className="text-muted-foreground">Not configured</span>
               )
@@ -89,20 +99,40 @@ export function UpstreamEndpointFields({
           />
         </DetailList>
       ) : null}
-      <Field controlId="upstream-api-key" label="API key">
+      <Field controlId="upstream-api-key" error={fieldErrors.get("apiKey")} label="API key">
         {(control) => (
           <Input
             {...control}
+            ref={apiKeyRef}
             type="password"
             autoComplete="new-password"
+            disabled={values.removeApiKey}
             value={values.apiKey}
             onChange={(e) => set("apiKey", e.target.value)}
-            placeholder={editing ? "Optional; blank retains stored key" : "Optional"}
+            placeholder={apiKeyPlaceholder(values, saved)}
           />
         )}
       </Field>
-    </div>
+      {saved?.hasApiKey ? (
+        <Field controlId="upstream-remove-api-key" label="Remove the saved key" layout="inline">
+          {(control) => (
+            <Switch
+              {...control}
+              checked={values.removeApiKey}
+              onCheckedChange={(removeApiKey) => onChange({ ...values, apiKey: "", removeApiKey })}
+            />
+          )}
+        </Field>
+      ) : null}
+    </fieldset>
   );
+}
+
+function apiKeyPlaceholder(values: UpstreamFormValues, saved: SavedEndpoint | undefined): string {
+  if (!saved?.hasApiKey || values.removeApiKey) return "Optional";
+  return needsApiKey(values, saved)
+    ? "Key for this address"
+    : "Optional; blank keeps the saved key";
 }
 
 const unencryptedWarning: FieldMessage = {

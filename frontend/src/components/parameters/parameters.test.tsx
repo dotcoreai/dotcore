@@ -1,5 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ParameterGroupView, ParameterView } from "@/domain/parameter-view";
 
@@ -289,6 +289,7 @@ describe("ParametersDetails", () => {
     { id: "user", label: "Username", type: { kind: "text", maximumLength: 8, minimumLength: 0 } },
     { id: "note", label: "Note", type: { kind: "text", maximumLength: 8, minimumLength: 0 } },
     { id: "pass", label: "Password", type: { kind: "secret", minimumLength: 12 } },
+    { id: "unset", label: "Token", type: { kind: "secret", minimumLength: 12 } },
   ];
 
   it("shows values without tags, empty text as Empty and a masked secret", () => {
@@ -296,11 +297,11 @@ describe("ParametersDetails", () => {
       <dl>
         <ParametersDetails
           parameters={parameters}
+          secrets={{ readValue: vi.fn(), setIds: new Set(["pass"]) }}
           values={
             new Map([
               ["user", "admin"],
               ["note", ""],
-              ["pass", "s3cretvalue-abc"],
             ])
           }
         />

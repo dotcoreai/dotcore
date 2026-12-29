@@ -26,6 +26,7 @@ use crate::application::{
     lifecycle::ApplicationTargetInputs,
     published_port::{PUBLISHED_PORT_RANGE, allocate_published_port, deployment_start_offset},
     repository::has_inference_route_projection,
+    secret_parameters::secret_parameters,
 };
 
 /// Validates, persists, and projects a new application deployment.
@@ -239,6 +240,27 @@ pub(super) fn resume_deployment(
         );
     }
     result
+}
+
+/// Returns the value of one secret parameter the deployment holds.
+pub(super) fn reveal_secret(
+    owner: &Arc<ApplicationOwner>,
+    deployment_id: &str,
+    parameter_id: &str,
+) -> Result<String, ApplicationLifecycleError> {
+    validate_id(deployment_id)?;
+    let desired = find_desired(owner, deployment_id)?;
+    let value = desired
+        .snapshot
+        .iter()
+        .flat_map(secret_parameters)
+        .find_map(|(id, value)| (id == parameter_id).then_some(value))
+        .ok_or(ApplicationLifecycleError::SecretNotSet)?;
+    info!(
+        event_kind = "application_secret_revealed",
+        deployment_id, parameter_id, "Application deployment secret revealed"
+    );
+    Ok(value)
 }
 
 /// Gathers what the application targets read needs: the catalog application, the site's targets
@@ -517,7 +539,7 @@ fn validate_application_route_binding(
     Ok(())
 }
 
-fn resolve_application(
+pub(super) fn resolve_application(
     owner: &ApplicationOwner,
     application_id: &str,
 ) -> Result<dotcore_proto::dotcore::catalog::v1::Application, ApplicationLifecycleError> {
@@ -543,8 +565,9 @@ async fn secret_attachments(
         .clone()
         .ok_or(ApplicationLifecycleError::FailedPrecondition)?;
     let values = snapshot.parameter_values.clone();
+    let deployment_id = declaration.application_deployment_id.clone();
     tokio::task::spawn_blocking(move || {
-        crate::application::realizer::launch::secret_attachments(&graph, &values)
+        crate::application::realizer::launch::secret_attachments(&graph, &values, &deployment_id)
     })
     .await
     .map_err(|error| configuration_with_source("Application secret resolution stopped", error))?
@@ -571,6 +594,7 @@ fn declaration(
             .as_ref()
             .ok_or(ApplicationLifecycleError::FailedPrecondition)?,
         &request.parameter_values,
+        owner.login_default,
         owner.secret_generator.as_ref(),
     )?;
     // The link is checked for identity and generation only; route availability never gates creation.

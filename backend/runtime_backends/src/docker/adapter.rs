@@ -38,6 +38,7 @@ use super::{
     request::{DockerPort, PreparedWorkload},
     site_data::remove_folder_tree,
     storage::{materialize_storage_observed, retained_storage_folders, storage_key_path},
+    workload_network::runs_on_network,
 };
 
 pub const BACKEND_ID: &str = "runtime/docker";
@@ -117,6 +118,10 @@ pub(super) struct DockerAdapter<C> {
     /// The main process each running container had when its memory was last read, by container,
     /// so later reads skip the Engine while that process lives.
     main_processes: Mutex<BTreeMap<String, HostProcessIdentity>>,
+
+    /// Held while the workload network is looked up and created, so concurrent first launches
+    /// share one.
+    pub(super) network_creation: tokio::sync::Mutex<()>,
     pub(super) groups: std::sync::OnceLock<Mutex<BTreeMap<String, super::group::KnownGroup>>>,
     /// Resolves the site host names group containers get as host entries.
     pub(super) host_resolver: Arc<dyn HostResolver>,
@@ -224,6 +229,11 @@ impl DockerRuntimeBackend {
             .await?
             .inspect_development_process(workload_id)
             .await
+    }
+
+    /// Removes the network this development scope's workloads ran on, once none is left on it.
+    pub async fn remove_development_network(&self) -> Result<(), RuntimeBackendError> {
+        self.adapter().await?.remove_workload_network().await
     }
 
     /// Returns the connected daemon, connecting a lazy backend on first use.
@@ -688,6 +698,7 @@ impl<C> DockerAdapter<C> {
             managed_node_id,
             known: Mutex::new(BTreeMap::new()),
             main_processes: Mutex::new(BTreeMap::new()),
+            network_creation: tokio::sync::Mutex::new(()),
             groups: std::sync::OnceLock::new(),
             host_resolver: Arc::new(SystemHostResolver),
         }
@@ -774,10 +785,14 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
                 *registry = discovered;
                 registry.keys().cloned().collect::<Vec<_>>()
             };
+            if workload_ids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let network_id = self.usable_workload_network_id().await?;
             let mut observations = Vec::with_capacity(workload_ids.len());
             for workload_id in workload_ids {
                 observations.push(
-                    self.inspect_known_workload(&WorkloadId(workload_id))
+                    self.inspect_known_workload_on(&WorkloadId(workload_id), network_id.as_deref())
                         .await?,
                 );
             }
@@ -804,10 +819,16 @@ impl<C: DockerClient> RuntimeBackend for DockerAdapter<C> {
             match observation {
                 WorkloadObservation::Stopped {
                     workload: observed, ..
-                } => {
-                    self.start_retained_container(&observed.workload_id, &mut observer)
-                        .await
-                }
+                } => match self
+                    .start_retained_container(&observed.workload_id, &mut observer)
+                    .await
+                {
+                    Ok(started) => Ok(started),
+                    Err(error) => {
+                        self.discard_unstarted_workload(&observed.workload_id).await;
+                        Err(error)
+                    }
+                },
                 observation => Ok(observation),
             }
         })
@@ -981,6 +1002,7 @@ impl<C: DockerClient> DockerAdapter<C> {
             workload.spec.storage.iter().map(Into::into),
             observer,
         )?;
+        self.ensure_workload_network().await?;
         let container_id = self
             .client
             .create_container(&prepared.request)
@@ -1027,6 +1049,17 @@ impl<C: DockerClient> DockerAdapter<C> {
                     error,
                 )
             })?;
+        let network_id = self.usable_workload_network_id().await?;
+        if !runs_on_network(
+            &inspection,
+            &self.workload_network_request().name,
+            network_id.as_deref(),
+        ) {
+            return Err(RuntimeBackendError::invalid_launch(format!(
+                "Docker workload {} is not on its site's workload network and must be replaced",
+                workload_id.0
+            )));
+        }
         materialize_storage_observed(
             &self.config,
             retained_storage_folders(&self.config, &inspection.bind_sources)?,
@@ -1049,7 +1082,26 @@ impl<C: DockerClient> DockerAdapter<C> {
                     error,
                 )
             })?;
-        self.inspect_known_workload(workload_id).await
+        self.inspect_known_workload_on(workload_id, network_id.as_deref())
+            .await
+    }
+
+    /// Removes a created workload that failed to start, so a failed launch leaves no container. One
+    /// that can't be removed, such as one whose start took effect after all, stays known and is
+    /// recovered like any other.
+    async fn discard_unstarted_workload(&self, workload_id: &WorkloadId) {
+        let removal = async {
+            RuntimeBackend::remove_workload(self, workload_id).await?;
+            self.inspect_known_workload(workload_id).await
+        };
+        if let Err(error) = removal.await {
+            warn!(
+                event_kind = "docker_unstarted_workload_kept",
+                workload_id = %workload_id.0,
+                error = %dotcore_domain::diagnostic::diagnostic_chain(&error),
+                "Docker workload that failed to start could not be removed"
+            );
+        }
     }
 
     #[cfg(test)]
@@ -1288,6 +1340,17 @@ impl<C: DockerClient> DockerAdapter<C> {
         &self,
         workload_id: &WorkloadId,
     ) -> Result<WorkloadObservation, RuntimeBackendError> {
+        let network_id = self.usable_workload_network_id().await?;
+        self.inspect_known_workload_on(workload_id, network_id.as_deref())
+            .await
+    }
+
+    /// Observes a known workload, which is usable only on the workload network `network_id`.
+    async fn inspect_known_workload_on(
+        &self,
+        workload_id: &WorkloadId,
+        network_id: Option<&str>,
+    ) -> Result<WorkloadObservation, RuntimeBackendError> {
         let known = self.known_workload(workload_id)?;
         match self
             .client
@@ -1317,12 +1380,42 @@ impl<C: DockerClient> DockerAdapter<C> {
                 ));
             }
         };
+        let usable = runs_on_network(
+            &inspection,
+            &self.workload_network_request().name,
+            network_id,
+        );
         if !inspection.running {
-            return Ok(WorkloadObservation::Stopped {
-                workload: known.identity,
-                exit_status: inspection.exit_status,
-                out_of_memory_killed: inspection.out_of_memory_killed,
-                exited_at: inspection.exited_at,
+            return Ok(if usable {
+                WorkloadObservation::Stopped {
+                    workload: known.identity,
+                    exit_status: inspection.exit_status,
+                    out_of_memory_killed: inspection.out_of_memory_killed,
+                    exited_at: inspection.exited_at,
+                }
+            } else {
+                WorkloadObservation::Unusable {
+                    workload: known.identity,
+                    exit: Some(dotcore_runtime::WorkloadExit {
+                        exit_status: inspection.exit_status,
+                        out_of_memory_killed: inspection.out_of_memory_killed,
+                        exited_at: inspection.exited_at,
+                    }),
+                }
+            });
+        }
+        let host_process = known.managed_node_id.clone().and_then(|managed_node_id| {
+            inspection
+                .process_id
+                .and_then(|process_id| container_host_process(managed_node_id, process_id))
+        });
+        if !usable {
+            return Ok(WorkloadObservation::Unusable {
+                workload: ObservedWorkload {
+                    host_process,
+                    ..known.identity
+                },
+                exit: None,
             });
         }
         let loopback_endpoints = loopback_endpoints(&known, &inspection)?;
@@ -1341,11 +1434,7 @@ impl<C: DockerClient> DockerAdapter<C> {
                 )
             })
             .collect();
-        identity.host_process = known.managed_node_id.and_then(|managed_node_id| {
-            inspection
-                .process_id
-                .and_then(|process_id| container_host_process(managed_node_id, process_id))
-        });
+        identity.host_process = host_process;
         Ok(WorkloadObservation::Running(identity))
     }
 
@@ -1510,6 +1599,7 @@ pub(super) struct KnownWorkload {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::BTreeSet,
         error::Error,
         future::ready,
         sync::{
@@ -1530,13 +1620,13 @@ mod tests {
     use super::super::{
         client::{
             ContainerInspection, DockerContainerStats, DockerLogOutput, DockerLogRequest,
-            DockerLogStream,
+            DockerLogStream, DockerNetwork,
         },
         ownership::{
             LABEL_CORRELATION, LABEL_EXECUTION_TARGET, LABEL_GENERATION, LABEL_LAUNCH_FINGERPRINT,
             LABEL_MANAGED, LABEL_PORTS, LABEL_SCHEMA, LABEL_SITE, LABEL_WORKLOAD, OWNERSHIP_SCHEMA,
         },
-        request::DockerCreateRequest,
+        request::{DockerCreateRequest, DockerNetworkRequest},
     };
     use super::*;
 
@@ -2113,6 +2203,180 @@ mod tests {
                 .any(|source| source.is::<ClientError>())
         );
         assert_eq!(*mutations.lock().expect("mutations"), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_launches_share_one_network() {
+        let client = TestDockerClient::with_networks(Arc::new(Mutex::new(0)), Vec::new());
+        let (networks, creations) = (client.networks.clone(), client.network_creations.clone());
+        let adapter = DockerAdapter::new(client, config());
+
+        let (first, second) = tokio::join!(
+            adapter.ensure_workload_network(),
+            adapter.ensure_workload_network()
+        );
+
+        first.expect("first launch's network");
+        second.expect("second launch's network");
+        assert_eq!(creations.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *networks.lock().expect("networks"),
+            [workload_network()],
+            "the created network keeps its containers from reaching each other"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_network_another_creator_made_first_is_used_only_when_it_is_the_expected_one() {
+        let mutations = Arc::new(Mutex::new(0));
+        let adapter = DockerAdapter::new(
+            TestDockerClient {
+                another_creator_wins: true,
+                live: created_container(),
+                ..TestDockerClient::with_networks(mutations.clone(), Vec::new())
+            },
+            config(),
+        );
+
+        adapter
+            .create_workload(&workload())
+            .await
+            .expect("launch on the other creator's network");
+        assert_eq!(*mutations.lock().expect("mutations"), 2, "created, started");
+
+        for foreign in [
+            DockerNetwork {
+                container_traffic: true,
+                ..workload_network()
+            },
+            DockerNetwork {
+                labels: BTreeMap::new(),
+                ..workload_network()
+            },
+        ] {
+            let mutations = Arc::new(Mutex::new(0));
+            let adapter = DockerAdapter::new(
+                TestDockerClient::with_networks(mutations.clone(), vec![foreign]),
+                config(),
+            );
+
+            let error = adapter
+                .create_workload(&workload())
+                .await
+                .expect_err("a network that isn't the expected one is never used");
+
+            assert_eq!(
+                error.to_string(),
+                "Invalid runtime launch: Docker network dotcore_site-one_workloads_test-target exists with other settings or ownership; remove it so workloads can start"
+            );
+            assert_eq!(*mutations.lock().expect("mutations"), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_workload_that_fails_to_start_is_removed_and_can_be_created_again() {
+        let mutations = Arc::new(Mutex::new(0));
+        let adapter = DockerAdapter::new(
+            TestDockerClient {
+                start_error: Arc::new(Mutex::new(Some(ClientError::new("no such device")))),
+                live: created_container(),
+                ..TestDockerClient::new(mutations.clone())
+            },
+            config(),
+        );
+
+        let error = adapter
+            .create_workload(&workload())
+            .await
+            .expect_err("injected start failure");
+
+        assert_eq!(
+            error.to_string(),
+            "Docker runtime failure: Docker container start failed for workload created"
+        );
+        assert_eq!(
+            *mutations.lock().expect("mutations"),
+            3,
+            "created, failed to start, removed"
+        );
+        assert!(adapter.known.lock().expect("known").is_empty());
+
+        assert!(matches!(
+            adapter.create_workload(&workload()).await,
+            Ok(WorkloadObservation::Running(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_workload_not_on_the_current_workload_network_alone_is_unusable_and_never_started() {
+        let on_network = TestDockerClient::new(Arc::new(Mutex::new(0))).attached;
+        let bridge = ("bridge".to_owned(), Some("bridge-id".to_owned()));
+        for (case, attached, networks) in [
+            (
+                "on the default network",
+                BTreeMap::from([bridge.clone()]),
+                vec![workload_network()],
+            ),
+            (
+                "also on the default network",
+                on_network.clone().into_iter().chain([bridge]).collect(),
+                vec![workload_network()],
+            ),
+            (
+                "on a removed network of the same name",
+                BTreeMap::from([(workload_network().name, Some("removed-id".to_owned()))]),
+                vec![workload_network()],
+            ),
+            ("without its network", on_network.clone(), Vec::new()),
+            (
+                "on a network whose containers reach each other",
+                on_network,
+                vec![DockerNetwork {
+                    container_traffic: true,
+                    ..workload_network()
+                }],
+            ),
+        ] {
+            for running in [true, false] {
+                let mutations = Arc::new(Mutex::new(0));
+                let adapter = DockerAdapter::new(
+                    TestDockerClient {
+                        attached: attached.clone(),
+                        discovered: vec![owned_container()],
+                        stopped_exit_status: (!running).then_some(137),
+                        out_of_memory_killed: !running,
+                        exited_at: (!running).then_some(std::time::UNIX_EPOCH),
+                        ..TestDockerClient::with_networks(mutations.clone(), networks.clone())
+                    },
+                    config(),
+                );
+
+                let observations = adapter.discover_workloads().await.expect("discovery");
+
+                let [WorkloadObservation::Unusable { workload, exit }] = observations.as_slice()
+                else {
+                    panic!("{case}: {observations:?}");
+                };
+                assert_eq!(
+                    *exit,
+                    (!running).then_some(dotcore_runtime::WorkloadExit {
+                        exit_status: Some(137),
+                        out_of_memory_killed: true,
+                        exited_at: Some(std::time::UNIX_EPOCH),
+                    }),
+                    "{case}"
+                );
+                assert_eq!(
+                    workload.workload_id.0, "dotcore_site-one_deployment-one_1",
+                    "{case}"
+                );
+                adapter
+                    .start_workload(&workload.workload_id)
+                    .await
+                    .expect_err(case);
+                assert_eq!(*mutations.lock().expect("mutations"), 0, "{case}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -3114,12 +3378,22 @@ mod tests {
         live: DockerContainer,
         discovered: Vec<DockerContainer>,
         create_error: Arc<Mutex<Option<ClientError>>>,
+        start_error: Arc<Mutex<Option<ClientError>>>,
         logs: Arc<Mutex<Vec<Result<DockerLogOutput, ClientError>>>>,
         host_port: Arc<Mutex<u16>>,
         stopped_exit_status: Option<i64>,
         out_of_memory_killed: bool,
         exited_at: Option<SystemTime>,
         bind_sources: Vec<std::path::PathBuf>,
+        networks: Arc<Mutex<Vec<DockerNetwork>>>,
+
+        /// Networks an inspected container reports, by name with their ID.
+        attached: BTreeMap<String, Option<String>>,
+
+        network_creations: Arc<AtomicUsize>,
+
+        /// Whether a network creation fails because another creator just made that network.
+        another_creator_wins: bool,
         stats: Option<DockerContainerStats>,
         inspections: Arc<std::sync::atomic::AtomicUsize>,
         removed: Arc<AtomicBool>,
@@ -3143,12 +3417,17 @@ mod tests {
                 live: owned_container(),
                 discovered: Vec::new(),
                 create_error: Arc::new(Mutex::new(None)),
+                start_error: Arc::new(Mutex::new(None)),
                 logs: Arc::new(Mutex::new(Vec::new())),
                 host_port: Arc::new(Mutex::new(50000)),
                 stopped_exit_status: None,
                 out_of_memory_killed: false,
                 exited_at: None,
                 bind_sources: Vec::new(),
+                networks: Arc::new(Mutex::new(vec![workload_network()])),
+                attached: BTreeMap::from([(workload_network().name, Some(workload_network().id))]),
+                network_creations: Arc::new(AtomicUsize::new(0)),
+                another_creator_wins: false,
                 stats: None,
                 inspections: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 removed: Arc::new(AtomicBool::new(false)),
@@ -3186,6 +3465,14 @@ mod tests {
         fn create_failure(mutations: Arc<Mutex<usize>>, error: ClientError) -> Self {
             Self {
                 create_error: Arc::new(Mutex::new(Some(error))),
+                ..Self::new(mutations)
+            }
+        }
+
+        /// A daemon that has only `networks`.
+        fn with_networks(mutations: Arc<Mutex<usize>>, networks: Vec<DockerNetwork>) -> Self {
+            Self {
+                networks: Arc::new(Mutex::new(networks)),
                 ..Self::new(mutations)
             }
         }
@@ -3232,6 +3519,7 @@ mod tests {
             if let Some(error) = self.create_error.lock().expect("create error").take() {
                 return ready(Err(error));
             }
+            self.removed.store(false, Ordering::SeqCst);
             ready(Ok("created".to_owned()))
         }
         fn container_logs(&self, _request: DockerLogRequest) -> DockerLogStream {
@@ -3262,7 +3550,41 @@ mod tests {
             _workload_id: &str,
         ) -> impl Future<Output = Result<(), ClientError>> + Send {
             *self.mutations.lock().expect("mutations") += 1;
-            ready(Ok(()))
+            ready(match self.start_error.lock().expect("start error").take() {
+                Some(error) => Err(error),
+                None => Ok(()),
+            })
+        }
+        fn list_networks_named(
+            &self,
+            network_name: &str,
+        ) -> impl Future<Output = Result<Vec<DockerNetwork>, ClientError>> + Send {
+            let networks = self.networks.lock().expect("networks");
+            ready(Ok(networks
+                .iter()
+                .filter(|network| network.name == network_name)
+                .cloned()
+                .collect()))
+        }
+        async fn create_network(
+            &self,
+            request: &DockerNetworkRequest,
+        ) -> Result<String, ClientError> {
+            self.network_creations.fetch_add(1, Ordering::SeqCst);
+            // Lets a concurrent launch run between the lookup and the creation.
+            tokio::task::yield_now().await;
+            let network = DockerNetwork {
+                name: request.name.clone(),
+                labels: request.labels.clone(),
+                container_traffic: request.container_traffic,
+                ..workload_network()
+            };
+            let id = network.id.clone();
+            self.networks.lock().expect("networks").push(network);
+            if self.another_creator_wins {
+                return Err(ClientError::new("network name already exists"));
+            }
+            Ok(id)
         }
         fn inspect_container(
             &self,
@@ -3275,6 +3597,7 @@ mod tests {
                 exited_at: self.exited_at,
                 process_id: self.stopped_exit_status.is_none().then(std::process::id),
                 host_ports: BTreeMap::from([(8080, *self.host_port.lock().expect("host port"))]),
+                networks: self.attached.clone(),
                 bind_sources: self.bind_sources.clone(),
             }))
         }
@@ -3326,6 +3649,31 @@ mod tests {
             ]),
         }
     }
+
+    /// The container the test daemon creates for [`workload`].
+    fn created_container() -> DockerContainer {
+        DockerContainer {
+            id: "created".to_owned(),
+            ..owned_container()
+        }
+    }
+
+    /// The network the test configuration's workloads run on.
+    fn workload_network() -> DockerNetwork {
+        let request =
+            super::super::workload_network::workload_network_request("site-one", "test-target");
+        DockerNetwork {
+            id: "workload-network-id".to_owned(),
+            name: request.name,
+            labels: request.labels,
+            internal: false,
+            attachable: false,
+            driver: "bridge".to_owned(),
+            container_traffic: request.container_traffic,
+            attached_container_ids: BTreeSet::new(),
+        }
+    }
+
     /// Error chain of a call on a lazy backend whose daemon could not be reached.
     const UNREACHABLE_CHAIN: &str = "Docker runtime failure: Docker daemon connection failed: Docker daemon connection failed: Docker client connection failed: docker socket is not listening";
 

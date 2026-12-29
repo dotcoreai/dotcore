@@ -28,6 +28,7 @@ import {
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -74,7 +75,9 @@ const USAGE = `usage:
   remote sync <host>
   remote run <host> [--detach] [--break-lock] [--] <just args...>
   remote status <host>
-  remote exec <host> <shell command...>
+  remote exec [--stdin-file <path>] <host> <shell command...>
+                                   --stdin-file feeds a local file to the command's input, for values
+                                   that must not show in a command line
   remote logs <host> [run id] [--tail <lines>]
   remote tail <host> [run id]      follow a run's output until it ends
   remote wait <host> [run id] [--timeout seconds]  wait for exit; timeout leaves the run active
@@ -299,10 +302,11 @@ export function createSshTransport(env = process.env) {
 }
 
 /**
- * Spawns a process, forwards its output to the handlers and keeps its stdin open until it exits, which
- * is how the remote half learns the local side is gone. Aborting through the signal ends the process.
+ * Spawns a process, forwards its output to the handlers, writes `input` to it if given, and keeps its
+ * stdin open until it exits, which is how the remote half learns the local side is gone. Aborting
+ * through the signal ends the process.
  */
-export function spawnStreaming(command, args, { onStdout, onStderr, signal }, env = process.env) {
+export function spawnStreaming(command, args, { onStdout, onStderr, signal, input }, env = process.env) {
   return new Promise((resolve) => {
     const child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"], signal });
     const out = new StringDecoder("utf8");
@@ -310,6 +314,9 @@ export function spawnStreaming(command, args, { onStdout, onStderr, signal }, en
     child.stdout.on("data", (chunk) => onStdout(out.write(chunk)));
     child.stderr.on("data", (chunk) => onStderr(err.write(chunk)));
     child.stdin.on("error", () => {});
+    if (input) {
+      child.stdin.write(input);
+    }
     child.on("error", (error) => {
       onStderr(`${error.message}\n`);
       resolve({ code: TOOL_FAILURE_EXIT });
@@ -417,11 +424,24 @@ async function statusCommand(args, io) {
 }
 
 async function execCommand(args, io) {
+  let input;
+  if (args[0] === "--stdin-file") {
+    const [, file, ...rest] = args;
+    if (!file) {
+      throw new ToolError(USAGE);
+    }
+    try {
+      input = readFileSync(path.resolve(io.cwd, file));
+    } catch (error) {
+      throw new ToolError(`cannot read ${file}: ${error.message}`);
+    }
+    args = rest;
+  }
   const [spec, ...words] = args;
   if (!spec || words.length === 0) {
     throw new ToolError(USAGE);
   }
-  return (await deliver(spec, { op: "exec", command: words.join(" ") }, io)).code;
+  return (await deliver(spec, { op: "exec", command: words.join(" "), stdinBytes: input?.length }, io, { input })).code;
 }
 
 async function logsCommand(args, io) {
@@ -505,7 +525,7 @@ async function hostsCommand(args, io) {
 async function pullCommand(args, io) {
   const [spec] = positional(args, {}, 1, 1);
   let output = "";
-  const result = await deliver(spec, { op: "pull" }, io, (text) => (output += text));
+  const result = await deliver(spec, { op: "pull" }, io, { onOutput: (text) => (output += text) });
   if (result.code !== 0) {
     return result.code;
   }
@@ -578,9 +598,10 @@ function wholeNumber(text, name, minimum) {
 
 /**
  * Pushes the local workspace snapshot to the host and runs one remote operation against its matching
- * workspace. Output goes to `onOutput` (the terminal by default); the returned code is the operation's.
+ * workspace. Output goes to `onOutput` (the terminal by default) and `input` reaches the operation as its
+ * standard input; the returned code is the operation's.
  */
-async function deliver(spec, op, io, onOutput = io.stdout) {
+async function deliver(spec, op, io, { onOutput = io.stdout, input } = {}) {
   const config = await loadConfig(io.env);
   const host = resolveHost(config, spec);
   const local = localState(io.cwd);
@@ -615,6 +636,7 @@ async function deliver(spec, op, io, onOutput = io.stdout) {
         io.stderr(text);
       },
       signal: controller.signal,
+      input,
     });
   } finally {
     process.off("SIGINT", stop);
@@ -729,6 +751,24 @@ async function runRemote([encoded], io) {
     ctx.aborted = true;
     ctx.onAbort?.();
   };
+  // The first bytes of stdin are the operation's input, when it has one.
+  if (payload.stdinBytes !== undefined) {
+    ctx.input = new PassThrough();
+    let missing = payload.stdinBytes;
+    const feed = (chunk) => {
+      ctx.input.write(chunk.subarray(0, missing));
+      missing -= Math.min(missing, chunk.length);
+      if (missing === 0) {
+        process.stdin.off("data", feed);
+        ctx.input.end();
+      }
+    };
+    if (missing === 0) {
+      ctx.input.end();
+    } else {
+      process.stdin.on("data", feed);
+    }
+  }
   process.stdin.on("end", abort);
   process.stdin.on("error", abort);
   process.stdin.resume();
@@ -891,7 +931,14 @@ async function opStatus(ctx) {
 
 async function opExec(ctx) {
   requireWorkspace(ctx);
-  return spawnGroup(ctx, ["sh", "-c", ctx.payload.command], ["ignore", "inherit", "inherit"]);
+  const stdin = ctx.input ? "pipe" : "ignore";
+  return spawnGroup(ctx, ["sh", "-c", ctx.payload.command], [stdin, "inherit", "inherit"], (child) => {
+    if (ctx.input) {
+      // A command may end without reading all of it.
+      child.stdin.on("error", () => {});
+      ctx.input.pipe(child.stdin);
+    }
+  });
 }
 
 async function opLogs(ctx) {

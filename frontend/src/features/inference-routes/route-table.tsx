@@ -9,6 +9,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { projectRouteHealth } from "@/domain/route-projection";
 import { MeasuredCell } from "@/features/metrics/card-panel";
 import type { InferenceRowValues } from "@/features/metrics/inference/use-inference-metrics";
+import { RouteAccessLabel } from "@/features/models/route-access";
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { StatusProjection } from "@/lib/status-projection";
 
@@ -28,6 +29,7 @@ export interface RouteRow {
   memberNames: string[];
   name: string;
   routeId: string;
+  allowAnonymous: boolean;
   status: StatusProjection;
   /** The route's traffic over the page range; absent until the first read. */
   traffic?: InferenceRowValues;
@@ -150,6 +152,7 @@ export function routeRows(
         ),
         name: route.name,
         routeId: route.inferenceRouteId,
+        allowAnonymous: route.allowAnonymous,
         status: projectRouteHealth(view).status,
         traffic: trafficOf(route.inferenceRouteId),
       },
@@ -162,6 +165,7 @@ function routeCell(row: RouteRow) {
     <div className="text-sm font-semibold">
       <ResourceMarker colorKey={row.routeId} />
       {row.name}
+      <RouteAccessLabel allowAnonymous={row.allowAnonymous} />
     </div>
   );
 }

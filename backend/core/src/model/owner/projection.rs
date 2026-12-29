@@ -30,6 +30,7 @@ use dotcore_site::{
     view::desired::view_rejection_message,
 };
 
+use super::secrets::withhold;
 use crate::hardware::attribution::{
     PROCESS_MEMORY_PENDING, node_status_unavailable, not_applicable,
 };
@@ -493,13 +494,14 @@ fn node_status_evidence<'a>(
         .collect()
 }
 
-/// Projects controller-owned desired intent and current state for model service reads.
+/// Projects controller-owned desired intent and current state for model service reads, with its
+/// secrets withheld.
 pub(super) fn desired_deployment(
     desired: &ModelDeploymentDeclaration,
     state: ModelDeploymentState,
 ) -> Result<ModelDeployment, ModelLifecycleError> {
     let desired_state = desired_state(desired)?;
-    Ok(ModelDeployment {
+    let mut deployment = ModelDeployment {
         model_deployment_id: desired.model_deployment_id.clone(),
         model_deployment_name: desired.model_deployment_name.clone(),
         intent: Some(ModelDeploymentIntent {
@@ -523,7 +525,12 @@ pub(super) fn desired_deployment(
         started_context_advisory: None,
         engine_start: None,
         engine_ready_at: None,
-    })
+        set_secrets: Vec::new(),
+        friend_model: false,
+        lifecycle_generation: desired.lifecycle_generation,
+    };
+    withhold(&mut deployment);
+    Ok(deployment)
 }
 
 fn sanitize_state(

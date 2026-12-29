@@ -54,6 +54,8 @@ describe("separate catalog and model read contracts", () => {
       "FollowDeploymentLogs",
       "UpdateApplicationDeploymentMetadata",
       "ListApplicationTargets",
+      "GetApplicationDeploymentDefaults",
+      "RevealApplicationDeploymentSecret",
     ]);
     expect(
       fieldNumbers(
@@ -75,6 +77,14 @@ describe("separate catalog and model read contracts", () => {
         message(file_dotcore_application_v1_service, "UpdateApplicationDeploymentMetadataResponse"),
       ),
     ).toEqual([["deployment", 1]]);
+    expect(
+      fieldNumbers(
+        message(file_dotcore_application_v1_service, "GetApplicationDeploymentDefaultsResponse"),
+      ),
+    ).toEqual([
+      ["login_default", 1],
+      ["warning", 2],
+    ]);
     expect(file_dotcore_application_v1_service.messages.map(({ name }) => name)).not.toContain(
       "RenameApplicationDeploymentRequest",
     );
@@ -101,6 +111,7 @@ describe("separate catalog and model read contracts", () => {
       "ReadDeploymentLogs",
       "FollowDeploymentLogs",
       "UpdateModelDeploymentMetadata",
+      "RevealModelDeploymentSecret",
     ]);
     expect(
       method(file_dotcore_application_v1_service, "ReadDeploymentLogs").proto.serverStreaming,
@@ -169,6 +180,8 @@ describe("separate catalog and model read contracts", () => {
       "UpdateModelDeploymentResponse",
       "RemoveModelDeploymentRequest",
       "RemoveModelDeploymentResponse",
+      "RevealModelDeploymentSecretRequest",
+      "RevealModelDeploymentSecretResponse",
       "PauseModelRequest",
       "PauseModelResponse",
       "ResumeModelRequest",
@@ -289,6 +302,7 @@ describe("separate catalog and model read contracts", () => {
       "ModelDeployment",
       "ModelDeploymentDeclaration",
       "ModelDeploymentIntent",
+      "ModelDeploymentSecret",
       "ModelDeploymentSnapshot",
       "OpenAiCompatibleEndpointConfiguration",
       "PortableModelArtifactBinding",
@@ -367,6 +381,9 @@ describe("separate catalog and model read contracts", () => {
       "started_context_advisory",
       "engine_start",
       "engine_ready_at",
+      "set_secrets",
+      "friend_model",
+      "lifecycle_generation",
     ]);
     expect(
       fieldNames(message(file_dotcore_model_v1_deployment, "ModelDeploymentSnapshot")),
@@ -382,7 +399,12 @@ describe("separate catalog and model read contracts", () => {
     ).toEqual(["deployment", "already_added"]);
     expect(
       fieldNames(message(file_dotcore_model_v1_service, "UpdateModelDeploymentRequest")),
-    ).toEqual(["model_deployment_id", "upstream_desired_configuration"]);
+    ).toEqual([
+      "model_deployment_id",
+      "upstream_desired_configuration",
+      "remove_api_key",
+      "confirmed_open_routes",
+    ]);
     expectLogContract(file_dotcore_model_v1_service, "model_deployment_id");
     expectLogContract(file_dotcore_application_v1_service, "application_deployment_id");
     expect(
@@ -441,6 +463,7 @@ describe("desired site and current-state contracts", () => {
       "scheduling_rule_identity_allocator",
       "model_shares",
       "route_identity_allocator",
+      "api_keys",
     ]);
     expect(fieldNames(executionTarget)).toEqual([
       "execution_target_id",

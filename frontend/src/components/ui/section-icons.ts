@@ -4,6 +4,7 @@
  * navigation groups also retain their own icons.
  */
 export {
+  KeyRound as ApiKeysSectionIcon,
   LayoutGrid as AppsSectionIcon,
   Library as CatalogSectionIcon,
   MessageSquare as ChatSectionIcon,

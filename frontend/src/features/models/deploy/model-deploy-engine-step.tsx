@@ -73,25 +73,31 @@ export function ModelDeployEngineStep({
           <Status className="text-xs">Resolving command…</Status>
         )}
       </section>
-      <Field
-        className="min-w-0 text-sm"
-        controlId="custom-arguments"
-        help="Arguments added at the end of the launch command, one per line or as a pasted command line."
-        label="Custom arguments"
-      >
-        {(control) => (
-          <Textarea
-            {...control}
-            className="max-h-40 min-h-20 font-mono text-xs md:text-xs"
-            disabled={disabled}
-            onChange={(event) => onTextChange(event.target.value)}
-            placeholder={"--temp 0.7\n--top-k 40"}
-            ref={inputRef}
-            spellCheck={false}
-            value={text}
-          />
-        )}
-      </Field>
+      <div className="grid min-w-0 gap-2">
+        <Field
+          className="min-w-0 text-sm"
+          controlId="custom-arguments"
+          describedBy="custom-arguments-warning"
+          help="Arguments added at the end of the launch command, one per line or as a pasted command line."
+          label="Custom arguments"
+        >
+          {(control) => (
+            <Textarea
+              {...control}
+              className="max-h-40 min-h-20 font-mono text-xs md:text-xs"
+              disabled={disabled}
+              onChange={(event) => onTextChange(event.target.value)}
+              placeholder={"--temp 0.7\n--top-k 40"}
+              ref={inputRef}
+              spellCheck={false}
+              value={text}
+            />
+          )}
+        </Field>
+        <Notice id="custom-arguments-warning" tone="warning">
+          {"Dotcore doesn't check these arguments. Use them at your own risk."}
+        </Notice>
+      </div>
     </DeploymentForm>
   );
 }
@@ -124,9 +130,9 @@ function LaunchCommand({
     <pre
       aria-labelledby="launch-command-heading"
       className={cn(
-        // The dialog is at most 44rem tall, and the rest of the step takes about 29rem of it, so
-        // the block gets 15rem and shrinks in shorter windows to keep the dialog body still.
-        "max-h-[min(15rem,max(10rem,calc(100dvh-33rem)))] min-w-0 overflow-auto rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50 border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed text-muted-foreground",
+        // The dialog is at most 44rem tall, and the rest of the step takes about 32.5rem of it, so
+        // the block gets 11.5rem and shrinks in shorter windows to keep the dialog body still.
+        "max-h-[min(11.5rem,max(8rem,calc(100dvh-36.5rem)))] min-w-0 overflow-auto rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50 border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed text-muted-foreground",
         stale && "opacity-60",
       )}
       role="region"

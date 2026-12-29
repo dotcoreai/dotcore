@@ -252,8 +252,9 @@ async fn ingress_rejects_a_pinned_leaf_with_the_wrong_site_claim_before_handler_
 }
 
 #[tokio::test]
-async fn a_solo_manager_serves_its_private_listener_and_refuses_certificate_less_requests() {
+async fn a_solo_manager_without_site_authentication_still_refuses_certificate_less_private_calls() {
     let manager_root = support::temporary_fast_fixture();
+    support::management::opt_out_site(&manager_root);
     let manager = Backend::prepare(
         manager_role_configuration(support::configuration(&manager_root)),
         std::future::pending(),
@@ -537,9 +538,8 @@ async fn production_private_listener_mounts_generic_node_control_plane_without_t
     assert_eq!(view.execution_targets, installed_targets);
 
     assert_eq!(observation_response.accepted_revision, 1);
-    let mut site = SiteServiceClient::connect(format!("http://{management_address}"))
-        .await
-        .expect("manager site API connection");
+    let mut site =
+        SiteServiceClient::new(support::management::management_channel(management_address).await);
     let machines = site
         .list_machines(ListMachinesRequest {})
         .await

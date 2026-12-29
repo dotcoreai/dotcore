@@ -47,7 +47,7 @@ function sidebarLink(name: string) {
 }
 
 async function openGetStartedFromProfileMenu(user: ReturnType<typeof setupUser>) {
-  await user.click(screen.getByRole("button", { name: "Open profile menu" }));
+  await user.click(screen.getByRole("button", { name: "Open console menu" }));
   await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Get started" }));
 }
 

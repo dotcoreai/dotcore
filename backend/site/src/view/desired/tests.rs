@@ -937,6 +937,7 @@ fn application_site_yaml() -> String {
             sleeping_member_policy:
                 dotcore_proto::dotcore::inference::v1::SleepingMemberPolicy::Unspecified as i32,
             generation: 1,
+            ..Default::default()
         });
     let mut application = application_assignment("application-one", 1)
         .declaration

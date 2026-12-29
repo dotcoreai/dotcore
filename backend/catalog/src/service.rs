@@ -347,6 +347,11 @@ mod tests {
             preferred_accelerators: Vec::new(),
             license: None,
             graph: Some(ApplicationGraph {
+                login: Some(
+                    dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                        dotcore_proto::google::protobuf::Empty {},
+                    ),
+                ),
                 services: vec![ApplicationService {
                     service_name: "web".to_owned(),
                     artifact: Some(digest_artifact(

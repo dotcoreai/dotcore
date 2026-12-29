@@ -394,6 +394,16 @@ export function ApplicationsPage() {
             }
             onOpenChange={onInspectorOpenChange}
             onRemove={() => void remove(selectedDeployment)}
+            secrets={{
+              readValue: async (parameterId) => {
+                const { value } = await client.application.revealApplicationDeploymentSecret({
+                  applicationDeploymentId: selectedDeployment.applicationDeploymentId,
+                  parameterId,
+                });
+                return value;
+              },
+              setIds: new Set(selectedDeployment.setSecretParameterIds),
+            }}
             onResume={() => void resume(selectedDeployment)}
             open={Boolean(urlSelection)}
             openerRef={openerRef}

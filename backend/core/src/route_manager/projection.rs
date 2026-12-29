@@ -32,6 +32,7 @@ pub(crate) struct CompiledRouteSnapshot {
 
     // Carried across accepted snapshots only while a route ID remains present.
     continuity: BTreeMap<String, Arc<()>>,
+    anonymous: BTreeMap<String, Arc<()>>,
 
     /// What each route member declares it serves, keyed by deployment id, whether or not it is
     /// ready.
@@ -80,6 +81,7 @@ impl CompiledRouteSnapshot {
                 declared.insert(
                     deployment.model_deployment_id.clone(),
                     DeclaredMember {
+                        lifecycle_generation: deployment.lifecycle_generation,
                         request_kinds: declared_request_kinds(deployment),
                         supports_text: declared_text_support(deployment),
                         supports_image: declared_image_support(deployment),
@@ -110,6 +112,11 @@ impl CompiledRouteSnapshot {
             })
             .collect();
         Self {
+            anonymous: routes
+                .iter()
+                .filter(|r| r.enabled && r.allow_anonymous)
+                .map(|r| (r.inference_route_id.clone(), Arc::new(())))
+                .collect(),
             continuity: routes
                 .iter()
                 .map(|route| (route.inference_route_id.clone(), Arc::new(())))
@@ -122,13 +129,29 @@ impl CompiledRouteSnapshot {
         }
     }
 
+    pub(crate) fn matches_upstream(&self, id: &str, generation: u64) -> bool {
+        self.members
+            .get(id)
+            .is_some_and(|m| !m.local && m.lifecycle_generation == generation)
+    }
+
     // Snapshot equality compares the declaration, not the address of a continuity token.
     pub(super) fn inherit_continuity(&mut self, previous: &Self) {
+        for (id, token) in &mut self.anonymous {
+            if let Some(previous) = previous.anonymous.get(id) {
+                *token = Arc::clone(previous);
+            }
+        }
         for (id, token) in &mut self.continuity {
             if let Some(previous) = previous.continuity.get(id) {
                 *token = Arc::clone(previous);
             }
         }
+    }
+
+    /// Identifies one uninterrupted period of anonymous access to a route.
+    pub(crate) fn anonymous_access(&self, id: &str) -> Option<&Arc<()>> {
+        self.anonymous.get(id)
     }
 
     /// Whether the route has been present in every accepted snapshot since `previous`.
@@ -208,6 +231,7 @@ impl CompiledRouteSnapshot {
 /// What one route member's declaration says it serves.
 #[derive(Clone, Debug, PartialEq)]
 struct DeclaredMember {
+    lifecycle_generation: u64,
     request_kinds: BTreeSet<InferenceRequestKind>,
     supports_text: bool,
     supports_image: bool,

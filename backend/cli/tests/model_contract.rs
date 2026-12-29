@@ -16,11 +16,12 @@ use dotcore_proto::{
             DeploymentLogSourceEvent, DeploymentLogSourceState, DeploymentMemoryMode,
             FollowDeploymentLogsResponse, FullGpuMemoryMode, ModelDeployment,
             ModelDeploymentDesiredState, ModelDeploymentFailure, ModelDeploymentProgress,
-            ModelDeploymentSnapshot, ModelDeploymentStatus, OpenAiCompatibleEndpointConfiguration,
+            ModelDeploymentSecret, ModelDeploymentSnapshot, ModelDeploymentStatus,
             ReadDeploymentLogsResponse, ResolvedSizing, SharedModelState, SharingSiteConnection,
             SharingSiteObservation, StartedContext, StartedContextAdvisory,
-            UpstreamModelDesiredConfiguration, deployment_memory_mode,
-            follow_deployment_logs_response::Event, model_deployment_snapshot::Source,
+            UpstreamModelDesiredConfiguration, UpstreamModelSecret, deployment_memory_mode,
+            follow_deployment_logs_response::Event, model_deployment_secret,
+            model_deployment_snapshot::Source,
         },
     },
     google::protobuf::Timestamp,
@@ -35,7 +36,9 @@ use ModelDeploymentStatus::{Downloading, Failed, Ready};
 
 use support::{
     command::{detach_from_controlling_terminal, dotc_at, dotc_completing, isolated_dotc},
-    fake_manager::{Call, FakeManager, FakeState, Rpc, Scripted, local_model_deployment},
+    fake_manager::{
+        Call, FakeManager, FakeState, Rpc, Scripted, local_model_deployment, upstream_secret,
+    },
     pty::{Session, Step, run_in_pty},
 };
 
@@ -1068,13 +1071,16 @@ fn show_prints_visible_parameters_in_schema_order_with_secrets_masked() {
     assert_eq!(text(&output.stderr), "");
     assert_eq!(output.status.code(), Some(0));
     let stdout = text(&output.stdout);
-    assert!(!stdout.contains("s3cretKey"), "{stdout}");
     assert_eq!(support::parameter_rows(&stdout), PARAMETER_ROWS_MASKED);
 }
 
 #[test]
 fn show_reveals_secret_parameters_with_the_flag() {
     let manager = FakeManager::start(FakeState::with_models(vec![deployment_with_parameters()]));
+    manager
+        .state()
+        .secrets
+        .insert("api-key".to_owned(), "s3cretKey".to_owned());
 
     let output = run(&manager, &["show", "Gemma", "--reveal-secrets"]);
 
@@ -1089,22 +1095,29 @@ fn show_prints_the_upstream_api_key_masked_unless_revealed() {
     upstream.snapshot = Some(ModelDeploymentSnapshot {
         source: Some(Source::Upstream(Default::default())),
     });
-    upstream.upstream_desired_configuration = Some(UpstreamModelDesiredConfiguration {
-        api_key: "sk-remote".to_owned(),
-        ..Default::default()
-    });
+    upstream.upstream_desired_configuration = Some(Default::default());
+    upstream.set_secrets = vec![upstream_secret(UpstreamModelSecret::ApiKey)];
     let manager = FakeManager::start(FakeState::with_models(vec![upstream]));
+    manager.state().secrets.insert(
+        UpstreamModelSecret::ApiKey.as_str_name().to_owned(),
+        "sk-remote".to_owned(),
+    );
 
     let masked = text(&run(&manager, &["show", "Remote"]).stdout);
+    assert!(
+        !manager
+            .calls()
+            .iter()
+            .any(|call| call.rpc == Rpc::RevealModelDeploymentSecret)
+    );
     let revealed = text(&run(&manager, &["show", "Remote", "--reveal-secrets"]).stdout);
 
-    assert!(!masked.contains("sk-remote"), "{masked}");
     assert_eq!(support::parameter_rows(&masked), ["API key ********"]);
     assert_eq!(support::parameter_rows(&revealed), ["API key sk-remote"]);
 }
 
 #[test]
-fn show_presents_a_friends_model_as_its_sharing_site_shows_it_with_its_credentials_masked() {
+fn show_presents_a_friends_model_as_its_sharing_site_shows_it_and_never_reveals_its_credentials() {
     let mut friend = local_model_deployment("model-9", "Friend", Ready, Present);
     friend.intent = None;
     friend.snapshot = Some(ModelDeploymentSnapshot {
@@ -1112,17 +1125,18 @@ fn show_presents_a_friends_model_as_its_sharing_site_shows_it_with_its_credentia
     });
     friend.upstream_desired_configuration = Some(UpstreamModelDesiredConfiguration {
         upstream_model_id: "gemma".to_owned(),
-        api_key: "share-token-secret".to_owned(),
-        endpoint: Some(OpenAiCompatibleEndpointConfiguration {
-            tailcat_address: "tailcat-address-secret".to_owned(),
-            ..Default::default()
-        }),
+        endpoint: Some(Default::default()),
         boundary: Some(UpstreamModelBoundary {
             trust_domain: "home".to_owned(),
             ..Default::default()
         }),
         ..Default::default()
     });
+    friend.friend_model = true;
+    friend.set_secrets = vec![
+        upstream_secret(UpstreamModelSecret::ApiKey),
+        upstream_secret(UpstreamModelSecret::TailcatAddress),
+    ];
     friend.state.as_mut().expect("seeded state").sharing_site = Some(SharingSiteObservation {
         connection: SharingSiteConnection::Connected as i32,
         shared_model_state: SharedModelState::Sleeping as i32,
@@ -1142,8 +1156,8 @@ fn show_presents_a_friends_model_as_its_sharing_site_shows_it_with_its_credentia
     let manager = FakeManager::start(FakeState::with_models(vec![friend, revoked]));
 
     let shown = text(&run(&manager, &["show", "Friend"]).stdout);
+    let asked = run(&manager, &["show", "Friend", "--reveal-secrets"]);
     let shown_revoked = text(&run(&manager, &["show", "Revoked"]).stdout);
-    let yaml = text(&run(&manager, &["--yaml", "show", "Friend"]).stdout);
 
     assert_eq!(
         shown,
@@ -1153,16 +1167,15 @@ fn show_presents_a_friends_model_as_its_sharing_site_shows_it_with_its_credentia
         shown_revoked,
         "Model deployment Revoked\n  name                 Revoked\n  id                   model-10\n  state                Unavailable\n  desired              Present\n  model                Upstream model\n  message              The share was revoked\n  shared by            home\n  on the sharing site  share revoked\n\nParameters\n  API key  ********\n"
     );
-    let document = &support::yaml_documents(&yaml)[0];
-    assert_eq!(
-        document["upstreamDesiredConfiguration"]["endpoint"]["tailcatAddress"],
-        "********"
+    assert_eq!(asked.status.code(), Some(0), "{}", text(&asked.stderr));
+    assert_eq!(text(&asked.stdout), shown);
+    assert!(
+        !manager
+            .calls()
+            .iter()
+            .any(|call| call.rpc == Rpc::RevealModelDeploymentSecret),
+        "a friend's secrets are never asked for"
     );
-    assert_eq!(
-        document["upstreamDesiredConfiguration"]["apiKey"],
-        "********"
-    );
-    assert!(!yaml.contains("secret"), "{yaml}");
 }
 
 #[test]
@@ -1217,7 +1230,7 @@ fn a_terminal_shows_parameters_under_their_own_heading() {
 }
 
 #[test]
-fn yaml_list_prints_the_manager_deployments_with_their_names_and_secrets_masked() {
+fn yaml_list_prints_the_manager_deployments_with_their_names_and_set_secrets() {
     let mut downloading = local_model_deployment("model-2", "Qwen", Downloading, Present);
     downloading.state.as_mut().expect("seeded state").progress = Some(ModelDeploymentProgress {
         percent: Some(42),
@@ -1231,9 +1244,9 @@ fn yaml_list_prints_the_manager_deployments_with_their_names_and_secrets_masked(
     });
     upstream.upstream_desired_configuration = Some(UpstreamModelDesiredConfiguration {
         upstream_model_id: "gpt-remote".to_owned(),
-        api_key: "sk-remote".to_owned(),
         ..Default::default()
     });
+    upstream.set_secrets = vec![upstream_secret(UpstreamModelSecret::ApiKey)];
     let manager = FakeManager::start(FakeState::with_models(vec![downloading, upstream]));
 
     let output = run(&manager, &["--yaml", "list"]);
@@ -1275,10 +1288,8 @@ fn yaml_list_prints_the_manager_deployments_with_their_names_and_secrets_masked(
                     "snapshot": { "upstream": {} },
                     "state": { "status": "MODEL_DEPLOYMENT_STATUS_READY" },
                     "desiredState": "MODEL_DEPLOYMENT_DESIRED_STATE_PRESENT",
-                    "upstreamDesiredConfiguration": {
-                        "upstreamModelId": "gpt-remote",
-                        "apiKey": "********",
-                    },
+                    "upstreamDesiredConfiguration": { "upstreamModelId": "gpt-remote" },
+                    "setSecrets": [{ "upstream": "UPSTREAM_MODEL_SECRET_API_KEY" }],
                 },
             ],
         })]
@@ -1296,37 +1307,39 @@ fn yaml_list_of_an_empty_site_is_an_empty_document() {
 }
 
 #[test]
-fn yaml_show_prints_the_deployment_with_secret_values_masked_unless_revealed() {
+fn yaml_show_prints_the_deployment_and_fills_in_its_secrets_when_asked() {
     let deployment = deployment_with_parameters();
     let manager = FakeManager::start(FakeState::with_models(vec![deployment.clone()]));
+    manager
+        .state()
+        .secrets
+        .insert("api-key".to_owned(), "s3cretKey".to_owned());
 
-    let masked = run(&manager, &["show", "Gemma", "--yaml"]);
+    let shown = run(&manager, &["show", "Gemma", "--yaml"]);
+    assert!(
+        !manager
+            .calls()
+            .iter()
+            .any(|call| call.rpc == Rpc::RevealModelDeploymentSecret)
+    );
     let revealed = run(&manager, &["show", "Gemma", "--yaml", "--reveal-secrets"]);
 
-    assert_eq!(text(&masked.stderr), "");
-    assert_eq!(masked.status.code(), Some(0));
-    let mut revealed_document = serde_json::to_value(&deployment).expect("deployment mapping");
-    revealed_document["siteNodeDisplayName"] = json!("gb10-host");
-    revealed_document["executionTargetDisplayName"] = json!("Simulated models");
-    let mut masked_document = revealed_document.clone();
-    let api_key = masked_document["snapshot"]["local"]["engineParameterValues"]["values"]
-        .as_array_mut()
-        .expect("values")
-        .iter_mut()
-        .find(|value| value["parameterId"] == "api-key")
-        .expect("api key value");
-    assert_eq!(api_key["string"], "s3cretKey");
-    api_key["string"] = json!("********");
+    assert_eq!(text(&shown.stderr), "");
+    assert_eq!(shown.status.code(), Some(0));
+    let mut document = serde_json::to_value(&deployment).expect("deployment mapping");
+    document["siteNodeDisplayName"] = json!("gb10-host");
+    document["executionTargetDisplayName"] = json!("Simulated models");
     assert_eq!(
-        support::yaml_documents(&text(&masked.stdout)),
-        [masked_document]
+        support::yaml_documents(&text(&shown.stdout)),
+        [document.clone()]
     );
 
     assert_eq!(revealed.status.code(), Some(0));
-    assert_eq!(
-        support::yaml_documents(&text(&revealed.stdout)),
-        [revealed_document]
-    );
+    document["snapshot"]["local"]["engineParameterValues"]["values"]
+        .as_array_mut()
+        .expect("values")
+        .push(json!({ "parameterId": "api-key", "string": "s3cretKey" }));
+    assert_eq!(support::yaml_documents(&text(&revealed.stdout)), [document]);
 }
 
 #[test]
@@ -1525,7 +1538,7 @@ fn yaml_lifecycle_verbs_print_the_accepted_deployment_with_its_names() {
 }
 
 #[test]
-fn yaml_lifecycle_masks_upstream_secrets() {
+fn yaml_lifecycle_names_the_set_secrets_without_their_values() {
     let mut upstream = local_model_deployment("model-9", "Remote", Ready, Present);
     upstream.intent = None;
     upstream.snapshot = Some(ModelDeploymentSnapshot {
@@ -1533,9 +1546,9 @@ fn yaml_lifecycle_masks_upstream_secrets() {
     });
     upstream.upstream_desired_configuration = Some(UpstreamModelDesiredConfiguration {
         upstream_model_id: "gpt-remote".to_owned(),
-        api_key: "sk-remote".to_owned(),
         ..Default::default()
     });
+    upstream.set_secrets = vec![upstream_secret(UpstreamModelSecret::ApiKey)];
     let manager = FakeManager::start(FakeState::with_models(vec![upstream]));
 
     let output = run(&manager, &["pause", "Remote", "--yaml"]);
@@ -1549,10 +1562,8 @@ fn yaml_lifecycle_masks_upstream_secrets() {
             "snapshot": { "upstream": {} },
             "state": { "status": "MODEL_DEPLOYMENT_STATUS_READY" },
             "desiredState": "MODEL_DEPLOYMENT_DESIRED_STATE_PAUSED",
-            "upstreamDesiredConfiguration": {
-                "upstreamModelId": "gpt-remote",
-                "apiKey": "********",
-            },
+            "upstreamDesiredConfiguration": { "upstreamModelId": "gpt-remote" },
+            "setSecrets": [{ "upstream": "UPSTREAM_MODEL_SECRET_API_KEY" }],
         })]
     );
 }
@@ -1679,7 +1690,6 @@ fn deployment_with_parameters() -> ModelDeployment {
             value("engine-hidden", Value::UnsignedInteger(7)),
             value("profile-hidden", Value::UnsignedInteger(8)),
             value("tuned-flag", Value::Boolean(false)),
-            value("api-key", Value::String("s3cretKey".to_owned())),
         ],
     });
     local.profile_engine_parameter_defaults = Some(ParameterValues {
@@ -1703,6 +1713,11 @@ fn deployment_with_parameters() -> ModelDeployment {
         derived_engine_parameter_ids: vec!["expert-cap".to_owned()],
         ..Default::default()
     });
+    deployment.set_secrets = vec![ModelDeploymentSecret {
+        secret: Some(model_deployment_secret::Secret::EngineParameterId(
+            "api-key".to_owned(),
+        )),
+    }];
     deployment
 }
 

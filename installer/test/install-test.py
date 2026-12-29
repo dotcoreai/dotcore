@@ -122,6 +122,8 @@ case "$1" in
     ;;
   node)
     if [ "$2" = "join" ]; then
+      printf '%s\\n' "$*" > "$DOTCORE_TEST_MARKERS/join-args"
+      [ -t 0 ] && : > "$DOTCORE_TEST_MARKERS/join-on-terminal"
       : > "$DOTCORE_TEST_MARKERS/join-called"
       exit 0
     fi
@@ -391,32 +393,40 @@ def free_port():
         return probe.getsockname()[1]
 
 
-# Makes the pseudo-terminal on stdin the controlling terminal of the new session, then runs the
+# Makes the pseudo-terminal on stdout the controlling terminal of the new session, then runs the
 # installer. The installer reads its prompts from /dev/tty; Linux attaches a controlling terminal
 # to a new session only on request, macOS does it implicitly.
 _LAUNCHER = """
 import fcntl, os, sys, termios
-fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+fcntl.ioctl(1, termios.TIOCSCTTY, 0)
 os.execv(sys.argv[1], sys.argv[1:])
 """
 
 
 class Runner:
-    """Runs install.sh in a pseudo-terminal and answers the prompts the cases expect."""
+    """Runs install.sh in a pseudo-terminal and answers the prompts the cases expect.
 
-    def __init__(self, case, args):
+    `piped` feeds the script on stdin, as `curl | sh` does, leaving the pseudo-terminal as the
+    controlling terminal only.
+    """
+
+    def __init__(self, case, args, piped=False):
         self.case = case
         self.output = bytearray()
         self._master, slave = pty.openpty()
         self._tty_open = True
+        script = open(INSTALLER, "rb") if piped else None
+        command = ["/bin/sh", "-s", "--"] if piped else ["/bin/sh", INSTALLER]
         self._proc = subprocess.Popen(
-            [sys.executable, "-c", _LAUNCHER, "/bin/sh", INSTALLER] + args,
-            stdin=slave,
+            [sys.executable, "-c", _LAUNCHER] + command + args,
+            stdin=script or slave,
             stdout=slave,
             stderr=slave,
             env=case.env,
             start_new_session=True,
         )
+        if script:
+            script.close()
         os.close(slave)
 
     @property
@@ -642,18 +652,60 @@ def case_mac_reachable_no_cli(curl_config=None):
         case.cleanup()
 
 
-def case_mac_join_handoff():
+def case_mac_join_handoff(piped):
     case = Case("mac", "absent")
     try:
-        r = Runner(case, ["--join", "dcjoin-test-token"])
+        r = Runner(case, ["--join"], piped=piped)
         r.expect(r"Continue without Docker\?", "the macOS Docker warning prompt")
         r.write(b"y\n")
         r.wait_for_marker("join-called")
         code = r.wait()
         if code != 0:
             raise TestFailure(f"expected exit 0 on the join handoff, got {code}\n{r.text}")
-        if not case.marker("profile-add"):
-            raise TestFailure("the installer did not reach the nix profile install")
+        check_markers(case, present=["profile-add", "join-on-terminal"])
+        # dotc asks for the token itself, so none is in its arguments.
+        check_equal("dotc arguments", case.read_marker("join-args"), "node join\n")
+    finally:
+        case.cleanup()
+
+
+def case_join_without_terminal():
+    case = Case("mac", "reachable")
+    try:
+        with open(INSTALLER, "rb") as script:
+            result = subprocess.run(
+                ["/bin/sh", "-s", "--", "--join"],
+                stdin=script,
+                capture_output=True,
+                env=case.env,
+                start_new_session=True,
+                timeout=EXIT_TIMEOUT,
+            )
+        check_equal("exit code", result.returncode, 1)
+        if b"needs a terminal" not in result.stderr:
+            raise TestFailure(f"expected the terminal requirement, got {result.stderr!r}")
+        check_markers(case, absent=NO_INSTALL_MARKERS + ["join-called"])
+    finally:
+        case.cleanup()
+
+
+def case_join_refused():
+    case = Case("mac", "reachable")
+    try:
+        token = "dcjoin-test-token"
+        result = subprocess.run(
+            ["/bin/sh", INSTALLER, "--join", token],
+            capture_output=True,
+            env=case.env,
+            start_new_session=True,
+            timeout=EXIT_TIMEOUT,
+        )
+        check_equal("exit code", result.returncode, 1)
+        if token.encode() in result.stdout or token.encode() in result.stderr:
+            raise TestFailure("the installer printed the rejected join token")
+        if b"Unknown option" not in result.stderr:
+            raise TestFailure("expected the refusal of a token on the command line")
+        check_markers(case, absent=NO_INSTALL_MARKERS + ["join-called"])
     finally:
         case.cleanup()
 
@@ -877,7 +929,10 @@ def main():
             "macOS: a user curl config can't make a reachable socket look unreachable",
             lambda: case_mac_reachable_no_cli('output = "/nonexistent-dir/ping"\n'),
         ),
-        ("macOS: a fresh join handoff runs without Docker", case_mac_join_handoff),
+        ("macOS: a fresh join handoff runs without Docker", lambda: case_mac_join_handoff(False)),
+        ("Join: a piped run hands the terminal to dotc with no token", lambda: case_mac_join_handoff(True)),
+        ("Join: a piped run without a terminal fails before any change", case_join_without_terminal),
+        ("Join: a token after --join is refused without echoing it", case_join_refused),
         ("Linux: the Docker prerequisite fails unchanged with no CLI", case_linux_unchanged),
         ("Share: a new machine installs, then hands a private share file to dotcore", case_share_new_machine),
         (
@@ -913,7 +968,7 @@ def main():
         ("Share: a joined node refuses before any change", case_share_joined_node),
         (
             "Share: --join with --add-share is refused",
-            lambda: case_share_refused(["--join", "dcjoin-test-token", "--add-share", SHARE], "don't go together"),
+            lambda: case_share_refused(["--join", "--add-share", SHARE], "don't go together"),
         ),
         (
             "Share: a value that isn't a share string is refused",

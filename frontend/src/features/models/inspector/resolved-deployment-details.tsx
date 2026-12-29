@@ -1,3 +1,4 @@
+import type { ParameterSecrets } from "@/components/parameters/parameters";
 import { CodeCopyControl } from "@/components/ui/copy-control";
 import { Detail, DetailList } from "@/components/ui/detail-list";
 import { InspectorSectionHeader } from "@/components/ui/inspector-section-header";
@@ -18,8 +19,11 @@ import { formatBytes } from "@/lib/format";
  * parameters and custom arguments, then the launch command with a copy control.
  */
 export function ResolvedDeploymentDetails({
+  secrets,
   snapshot,
 }: {
+  /** The secret engine parameters the deployment holds. */
+  secrets?: ParameterSecrets;
   snapshot: ResolvedLocalModelDeploymentSnapshot;
 }) {
   const argv = desiredArgv(snapshot);
@@ -56,6 +60,7 @@ export function ResolvedDeploymentDetails({
           />
           <EngineParametersDetails
             schema={snapshot.engineParameterSchema}
+            secrets={secrets}
             values={snapshot.engineParameterValues}
           />
           {resolvedSettings ? (

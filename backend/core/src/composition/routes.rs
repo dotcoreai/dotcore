@@ -59,7 +59,10 @@ pub(super) fn assemble(
         catalog_service,
         route_service,
         scheduling_rule_service,
+        api_key_service,
         model_share_service,
+        session_service,
+        sign_in: _,
         scheduler_task,
         inference_router,
         sharing,
@@ -123,7 +126,9 @@ pub(super) fn assemble(
         ),
     )
     .add_service(scheduling_rule_service.into_server())
+    .add_service(api_key_service.into_server())
     .add_service(model_share_service.into_server())
+    .add_service(session_service.into_server())
     .add_service(
         dotcore_proto::dotcore::site::v1::site_service_server::SiteServiceServer::from_arc(site_service),
     )

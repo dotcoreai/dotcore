@@ -2000,12 +2000,15 @@ describe("ModelDeployDialog", () => {
       const name = screen.getByRole("textbox", { name: "Deployment name" });
       await user.clear(name);
       await user.type(name, "Support Bot");
+      const access = screen.getByRole("switch", { name: "Require API key" });
+      expect(access).toBeChecked();
+      await user.click(access);
       await user.click(screen.getByRole("button", { name: "Deploy" }));
 
       await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
       expect(onSubmit.mock.calls[0][0].name).toBe("Support Bot");
       expect(onSubmit.mock.calls[0][0].exposure).toEqual({
-        kind: { case: "direct", value: { routeName: "support-bot" } },
+        kind: { case: "direct", value: { routeName: "support-bot", allowAnonymous: true } },
       });
     });
 
@@ -2252,8 +2255,12 @@ describe("ModelDeployDialog", () => {
       await openAdvancedStep(user, "Command");
       const box = screen.getByRole("textbox", { name: "Custom arguments" });
       expect(box).toHaveAccessibleDescription(
-        "Arguments added at the end of the launch command, one per line or as a pasted command line.",
+        "Arguments added at the end of the launch command, one per line or as a pasted command line. " +
+          "Dotcore doesn't check these arguments. Use them at your own risk.",
       );
+      expect(
+        screen.getByText("Dotcore doesn't check these arguments. Use them at your own risk."),
+      ).toBeVisible();
       expect(box).toHaveAttribute("placeholder", "--temp 0.7\n--top-k 40");
       await user.type(box, "--flag=value{Enter}'  spaced  '{Enter}''");
       // One flag per line with its values, each line but the last ending in a backslash.

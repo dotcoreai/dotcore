@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { type Client, createClient } from "@connectrpc/connect";
+import { type Client, createClient, type Transport } from "@connectrpc/connect";
 
 import { createConsoleTransport } from "@/api/console-transport";
 import {
@@ -7,7 +7,7 @@ import {
   type DeploymentLogOperations,
   toProtoTimestamp,
 } from "@/api/deployment-log-client";
-import { resolveManagementOrigin } from "@/api/management-origin";
+import { consoleManagementOrigin } from "@/api/management-origin";
 import type { DeploymentMetadata, DeploymentMetadataUpdate } from "@/domain/deployment-metadata";
 import { normalizeDeploymentName } from "@/domain/deployment-name";
 import type { EngineCatalog } from "@/domain/engine-catalog";
@@ -53,6 +53,7 @@ type GeneratedModelDeploymentServiceClient = Pick<
   | "removeModelDeployment"
   | "pauseModel"
   | "resumeModel"
+  | "revealModelDeploymentSecret"
 > & {
   /** Creates a local deployment from explicit model, profile, pool, and exposure selections. */
   createLocalModelDeployment?: (
@@ -99,13 +100,10 @@ export async function readEngineCatalog(
   return { releases: releases.engineReleases, lines: lines.engineLines };
 }
 
-const modelServerUrl = resolveManagementOrigin(import.meta.env.VITE_DOTCORE_MANAGEMENT_ORIGIN, {
-  allowTestFallback: import.meta.env.MODE === "test",
-  allowViteFallback: import.meta.env.DEV || import.meta.env.MODE === "test",
-});
-
-export function createModelClient(baseUrl = modelServerUrl): ModelClient {
-  const transport = createConsoleTransport(baseUrl);
+export function createModelClient(
+  endpoint: string | Transport = consoleManagementOrigin(),
+): ModelClient {
+  const transport = createConsoleTransport(endpoint);
   const model = createClient(ModelDeploymentService, transport);
 
   return {
@@ -151,6 +149,7 @@ export function createModelClient(baseUrl = modelServerUrl): ModelClient {
         );
       },
       removeModelDeployment: model.removeModelDeployment,
+      revealModelDeploymentSecret: model.revealModelDeploymentSecret,
       pauseModel: async (request) =>
         validatePauseModelResponse(
           request.modelDeploymentId ?? "",

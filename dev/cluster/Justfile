@@ -76,11 +76,14 @@ join target *args:
   if test "$target" = local; then
     just dev::cluster::_worker-join --token-file "$token_file" ${join_args[@]+"${join_args[@]}"} || join_failed
   else
-    # exec keeps the token out of run records; its command is re-parsed by sh, so every word is quoted.
+    # The token reaches the host as the command's input, never in a command line, and waits in a private file
+    # there. exec keeps it out of run records; its command is re-parsed by sh, so every argument is quoted.
     quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
-    command="just dev::cluster::_worker-join --token $(quote "$(cat "$token_file")")"
+    command='token_file="$(mktemp)" && trap '\''rm -f "$token_file"'\'' EXIT'
+    command+=' && trap "exit 143" TERM && trap "exit 129" HUP && cat > "$token_file"'
+    command+=' && just dev::cluster::_worker-join --token-file "$token_file"'
     for argument in ${join_args[@]+"${join_args[@]}"}; do command+=" $(quote "$argument")"; done
-    just dev::remote::exec "$target" "$command" || join_failed
+    just dev::remote::exec --stdin-file "$token_file" "$target" "$command" || join_failed
   fi
 
   step 'wait for node add'
@@ -221,7 +224,7 @@ two-node-init inference applications display_name="Worker two" worker_host="127.
 _worker-prepare:
   cd ../.. && nix build .#dotc --no-link
 
-# Join this machine's worker folder with `dotc node join`, passing every argument through (the token included). It adds `--yes`, and the worker folder and worker private port unless given. Without `--host`, a loopback machine host is dropped so the manager records the address it sees the worker join from.
+# Join this machine's worker folder with `dotc node join`, passing every argument through (the token file included). It adds `--yes`, and the worker folder and worker private port unless given. Without `--host`, a loopback machine host is dropped so the manager records the address it sees the worker join from.
 [private]
 [script]
 _worker-join *args:

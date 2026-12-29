@@ -3192,6 +3192,7 @@ impl Harness {
                 max_open: options.max_connections,
                 idle_timeout: options.timing.idle_timeout,
             },
+            Timing::test().private.handshakes,
         )
         .expect("private connections")
         .incoming(listener);

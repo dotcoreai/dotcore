@@ -51,7 +51,7 @@ message ApplicationDeploymentDeclaration {
   uint32 published_port = 11;
 }
 
-// Controller-owned public state for one application deployment.
+// Controller-owned public state for one application deployment, without its secret parameter values.
 message ApplicationDeployment {
   // Stable identifier for this application deployment.
   string application_deployment_id = 1;
@@ -83,6 +83,9 @@ message ApplicationDeployment {
   // Current accelerator-memory observation of each service unit, projected at read time from
   // the hosting node's current status and never retained.
   repeated ApplicationServiceAcceleratorMemory service_accelerator_memory = 10;
+
+  // Secret parameters this deployment holds a value for, in graph declaration order.
+  repeated string set_secret_parameter_ids = 11;
 }
 
 // Accelerator memory attributed to one named service unit of an application deployment.
@@ -112,7 +115,7 @@ message ResolvedApplicationDeploymentSnapshot {
   dotcore.catalog.v1.ApplicationGraph graph = 4;
 
   // Complete parameter values resolved at creation, defaults filled and missing secrets generated,
-  // in graph declaration order.
+  // in graph declaration order; a management answer leaves the secret ones out.
   repeated dotcore.catalog.v1.ParameterValue parameter_values = 10;
 
   // The exact placement selected for this application deployment.

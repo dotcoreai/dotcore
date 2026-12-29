@@ -44,7 +44,7 @@ test("a worker join without --host drops a loopback machine host and keeps a rea
   const f = await fixture(t);
   const joinMachineHost = async (machineHost, ...args) => {
     const env = { ...f.env, DOTCORE_MACHINE_HOST: machineHost };
-    const joined = spawnSync("just", ["dev::cluster::_worker-join", "--token", "secret-token", "--name", "Worker one", ...args], { cwd: f.root, encoding: "utf8", env });
+    const joined = spawnSync("just", ["dev::cluster::_worker-join", "--token-file", "/made-up/token", "--name", "Worker one", ...args], { cwd: f.root, encoding: "utf8", env });
     assert.equal(joined.status, 0, joined.stderr);
     return (await readFile(f.env.TEST_JOIN_MACHINE_HOST, "utf8")).trim();
   };
@@ -78,7 +78,7 @@ test("join leaves the running manager running", async (t) => {
   assert.equal(await f.record(), "local node-1\n");
 });
 
-test("join on a remote host resolves it, prepares through run and joins through exec with the token quoted", async (t) => {
+test("remote join keeps the token private and removes it on exit or disconnect", async (t) => {
   const f = await fixture(t);
   await mkdir(f.site, { recursive: true });
   await f.setLiveSocket(f.env.PC_SOCKET_PATH);
@@ -88,11 +88,27 @@ test("join on a remote host resolves it, prepares through run and joins through 
   const calls = await f.calls();
   assert.deepEqual(calls.slice(0, 2), ["remote resolve gb10", "remote run gb10:spark dev::cluster::_worker-prepare"]);
   assert.match(calls[2], /^dotc --yaml node add .*--token-file /);
-  assert.equal(calls[3], "remote exec gb10:spark just dev::cluster::_worker-join --token 'secret-token' '--name' 'Spark one' '--note' 'it'\\''s'");
+  const tokenFile = `${f.workerDir}.join-token`;
+  assert.ok(calls[3].startsWith(`remote exec --stdin-file ${tokenFile} gb10:spark `), calls[3]);
   assert.equal(calls.length, 4);
-  // The remote shell re-parses the command, so every argument survives as one word.
-  assert.deepEqual(await f.remoteWords(), ["just", "dev::cluster::_worker-join", "--token", "secret-token", "--name", "Spark one", "--note", "it's"]);
-  assert.doesNotMatch(joined.stdout + joined.stderr, /secret-token/);
+  assert.doesNotMatch(calls.join("\n") + joined.stdout + joined.stderr, /secret-token/);
+
+  // Running the command the remote shell got, with that input, hands the token over in a private file
+  // that is removed afterwards, and every argument survives as one word.
+  for (const shell of ["sh", "bash", "dash"]) {
+    const available = spawnSync(shell, ["-c", "exit 0"]).error?.code !== "ENOENT";
+    for (const [outcome, status] of [["success", 0], ["failure", 42], ["TERM", 143], ["HUP", 129]]) {
+      await t.test(`${shell}: ${outcome}`, { skip: !available && `${shell} unavailable` }, async () => {
+        const remote = await f.runRemoteCommand(shell, outcome);
+        assert.deepEqual(remote.words.slice(0, 2), ["dev::cluster::_worker-join", "--token-file"]);
+        assert.deepEqual(remote.words.slice(3), ["--name", "Spark one", "--note", "it's"]);
+        assert.equal(remote.token, "secret-token\n");
+        assert.equal(remote.mode, "600");
+        assert.equal(await f.exists(remote.words[2]), false);
+        assert.equal(remote.status, status, remote.stderr);
+      });
+    }
+  }
   assert.equal(await f.record(), "gb10:spark node-1\n");
 });
 
@@ -480,7 +496,7 @@ test("two-node-init joins a local worker, and the local worker stops and leaves 
   const apple = f.run("dev::cluster::two-node-init", "apple", "simulated", "Mac", "127.0.0.2");
   assert.equal(apple.status, 0, apple.stderr);
   const appleCalls = (await f.calls()).filter((call) => call.startsWith("dotc"));
-  assert.match(appleCalls[0], /^dotc site init .*--inference apple --applications simulated --non-interactive --native-workload-lifetime ephemeral$/);
+  assert.match(appleCalls[0], /^dotc site init .*--inference apple --applications simulated --non-interactive --native-workload-lifetime ephemeral --no-auth$/);
   assert.match(appleCalls[2], /--inference apple --applications simulated --native-workload-lifetime ephemeral --private-port 61053 --yes$/);
 });
 
@@ -492,7 +508,7 @@ test("two-node-init gives the worker its own simulated hardware", async (t) => {
 
   assert.equal(initialized.status, 0, initialized.stderr);
   const calls = (await f.calls()).filter((call) => call.startsWith("dotc"));
-  assert.match(calls[0], /^dotc site init .*--inference simulated:gb10 --applications docker --non-interactive$/);
+  assert.match(calls[0], /^dotc site init .*--inference simulated:gb10 --applications docker --non-interactive --no-auth$/);
   assert.match(calls[2], /--name Mac --host 127\.0\.0\.2 --inference simulated:mac-64g --applications docker --private-port 61053 --yes$/);
 });
 
@@ -588,7 +604,9 @@ case "$1" in
   status) if [ "$2" = "\${TEST_STATUS_FAIL:-}" ]; then echo "cannot reach $2" >&2; exit 125; fi
     printf 'workspace: /remote/workspace (present)\\nchanges: %s\\nlock: %s\\nruns: none\\n' "\${TEST_REMOTE_CHANGES:-none}" "\${TEST_REMOTE_LOCK:-free}" ;;
   exec)
-    shift 2
+    shift
+    if [ "$1" = --stdin-file ]; then cp "$2" "$TEST_REMOTE_INPUT"; shift 2; fi
+    shift
     printf '%s' "$*" > "$TEST_REMOTE_COMMAND"
     case "$*" in *_worker-join*|*_worker-leave*)
       test "\${TEST_REMOTE_EXEC_STATUS:-0}" = 0 || exit "$TEST_REMOTE_EXEC_STATUS"
@@ -631,6 +649,7 @@ printf 'process-compose site=%s args=%s\\n' "$DOTCORE_SITE_DIR" "$*" >> "$TEST_C
     TEST_JOIN_MACHINE_HOST: path.join(root, "join-machine-host"),
     TEST_NODES: path.join(root, "nodes"),
     TEST_REMOTE_COMMAND: path.join(root, "remote-command"),
+    TEST_REMOTE_INPUT: path.join(root, "remote-input"),
   };
   delete env.DOTCORE_YES;
   delete env.DOTCORE_REMOTE_CONFIG;
@@ -653,10 +672,41 @@ printf 'process-compose site=%s args=%s\\n' "$DOTCORE_SITE_DIR" "$*" >> "$TEST_C
       await mkdir(path.dirname(site), { recursive: true });
       await writeFile(`${site}.cluster`, text);
     },
-    remoteWords: async () => {
+    // Runs the command the remote tool was given, as the remote shell would, with the input it was fed
+    // and a `just` that records what it got.
+    runRemoteCommand: async (shell, outcome) => {
       const command = await readFile(env.TEST_REMOTE_COMMAND, "utf8");
-      const parsed = spawnSync("sh", ["-c", `eval "set -- $1"; for a in "$@"; do printf '%s\\0' "$a"; done`, "sh", command], { encoding: "utf8" });
-      return parsed.stdout.split("\0").slice(0, -1);
+      const remoteBin = path.join(root, "remote-bin");
+      await mkdir(remoteBin, { recursive: true });
+      await writeFile(path.join(remoteBin, "just"), `#!/bin/sh
+printf '%s\\0' "$@" > "$TEST_REMOTE_WORDS"
+cp "$3" "$TEST_REMOTE_TOKEN"
+ls -ln "$3" | cut -c2-10 > "$TEST_REMOTE_MODE"
+case "$TEST_OUTCOME" in
+  failure) exit 42 ;;
+  TERM|HUP) kill -s "$TEST_OUTCOME" "$TEST_SHELL_PID" "$$" ;;
+esac
+`);
+      await chmod(path.join(remoteBin, "just"), 0o755);
+      const recorded = { words: "remote-words", token: "remote-token", mode: "remote-mode" };
+      const result = spawnSync(shell, ["-c", "export TEST_SHELL_PID=$$; " + command], {
+        timeout: 10_000,
+        encoding: "utf8",
+        input: await readFile(env.TEST_REMOTE_INPUT),
+        env: {
+          ...env,
+          PATH: `${remoteBin}:${env.PATH}`,
+          TEST_REMOTE_WORDS: path.join(root, recorded.words),
+          TEST_REMOTE_TOKEN: path.join(root, recorded.token),
+          TEST_REMOTE_MODE: path.join(root, recorded.mode),
+          TEST_OUTCOME: outcome,
+          TMPDIR: root,
+        },
+      });
+      if (result.error) throw result.error;
+      const read = (name) => readFile(path.join(root, name), "utf8");
+      const mode = (await read(recorded.mode)).trim() === "rw-------" ? "600" : await read(recorded.mode);
+      return { status: result.status, stderr: result.stderr, words: (await read(recorded.words)).split("\0").slice(0, -1), token: await read(recorded.token), mode };
     },
     reset: () => rm(callsFile, { force: true }),
   };

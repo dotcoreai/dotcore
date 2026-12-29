@@ -11,6 +11,7 @@ agents get wrong.
 frontend/src/
 ├── app/              app composition and providers; routes in routes.ts, router in router.tsx
 ├── features/         product capabilities and their behavior tests
+│   ├── api-keys/     the API keys page and its create and revoke dialogs
 │   ├── applications/deploy/  the application deploy dialog and its steps
 │   ├── chat/decisions/  the console chat's decision draft, controls and answers
 │   ├── deployments/  the shared deploy wizard and what deployment dialogs and editors share

@@ -2432,9 +2432,20 @@ async fn paused_matrix_maps_every_conclusive_workload_observation_without_start_
             Vec::new(),
         ),
         (
-            WorkloadObservation::Unavailable(identity.clone()),
+            WorkloadObservation::Unusable {
+                workload: identity.clone(),
+                exit: None,
+            },
             ModelDeploymentStatus::Pausing,
             vec!["stop"],
+        ),
+        (
+            WorkloadObservation::Unusable {
+                workload: identity.clone(),
+                exit: Some(Default::default()),
+            },
+            ModelDeploymentStatus::Paused,
+            Vec::new(),
         ),
         (
             WorkloadObservation::Absent(identity.clone()),
@@ -2519,11 +2530,14 @@ async fn old_format_paused_record_is_stamped_with_the_reconciled_generation() {
 }
 
 #[tokio::test]
-async fn paused_unavailable_remains_pausing_until_a_later_conclusive_observation() {
+async fn paused_unusable_workload_remains_pausing_until_a_later_conclusive_observation() {
     let identity = paused_identity();
     let (reconciled, state, calls) = paused_reconciliation(
         vec![
-            vec![WorkloadObservation::Unavailable(identity.clone())],
+            vec![WorkloadObservation::Unusable {
+                workload: identity.clone(),
+                exit: None,
+            }],
             vec![WorkloadObservation::stopped(identity)],
         ],
         true,
@@ -3852,28 +3866,39 @@ impl dotcore_domain::hardware_observation::HardwareSnapshotSource for BlockedLau
 }
 
 #[tokio::test]
-async fn a_stale_workload_is_withdrawn_stopped_and_removed_before_its_replacement_is_created() {
-    let harness = EffectHarness::serving().await;
-    let mut stale = harness.workload.clone();
-    stale.workload_id = WorkloadId("stale-workload".to_owned());
-    stale.correlation.reconcile_generation += 1;
-    harness.observe(WorkloadObservation::Running(stale));
-    harness.create(Some(WorkloadObservation::Starting(
-        harness.workload.clone(),
-    )));
+async fn a_replaced_workload_is_withdrawn_stopped_and_removed_before_its_replacement_is_created() {
+    for unusable in [false, true] {
+        let harness = EffectHarness::serving().await;
+        let current = harness.workload.clone();
+        harness.observe(if unusable {
+            WorkloadObservation::Unusable {
+                workload: current,
+                exit: None,
+            }
+        } else {
+            let mut stale = current;
+            stale.workload_id = WorkloadId("stale-workload".to_owned());
+            stale.correlation.reconcile_generation += 1;
+            WorkloadObservation::Running(stale)
+        });
+        harness.create(Some(WorkloadObservation::Starting(
+            harness.workload.clone(),
+        )));
 
-    assert_eq!(
-        harness.reconcile().await,
-        ["withdraw", "stop", "remove", "create", "write Loading"]
-    );
-    assert_eq!(harness.announcements(), 1);
+        assert_eq!(
+            harness.reconcile().await,
+            ["withdraw", "stop", "remove", "create", "write Loading"],
+            "unusable: {unusable}"
+        );
+        assert_eq!(harness.announcements(), 1);
 
-    assert_eq!(harness.reconcile().await, Vec::<String>::new());
-    assert_eq!(
-        harness.announcements(),
-        0,
-        "a created workload seen starting is not announced again"
-    );
+        assert_eq!(harness.reconcile().await, Vec::<String>::new());
+        assert_eq!(
+            harness.announcements(),
+            0,
+            "a created workload seen starting is not announced again"
+        );
+    }
 }
 
 #[tokio::test]

@@ -2,7 +2,8 @@
 //! grammar of catalog and site records, OCI and Nix references, SiteNode identities, hosts and site
 //! directory paths, host process identity, deployment values, inference route and scheduling rule policies, execution
 //! platforms, accelerator facts and node hardware observations, the backend clock and timing
-//! policy, durable file flushes, and background loop failure logging.
+//! policy, connection acceptance on listeners anyone can reach, the process's open-file limit,
+//! durable file flushes, and background loop failure logging.
 //!
 //! This is the lowest backend layer: it knows no owner, controller, site, catalog, or runtime
 //! module, so any of them can depend on it without creating a cycle. Only protocol bindings, raw
@@ -22,9 +23,11 @@ pub mod hardware_observation;
 pub mod host_process;
 mod id;
 pub mod inference_route;
+pub mod listener;
 pub mod nix;
 mod node_host;
 pub mod oci;
+pub mod open_files;
 mod paths;
 mod platform;
 pub mod real_time;

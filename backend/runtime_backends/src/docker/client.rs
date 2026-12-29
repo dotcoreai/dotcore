@@ -34,8 +34,8 @@ use futures_util::{Stream, StreamExt as _, stream};
 use super::{
     ownership::{LABEL_MANAGED, LABEL_SITE},
     request::{
-        DockerCreateRequest, DockerDeviceRequest, DockerGroupContainerRequest,
-        DockerGroupNetworkRequest, DockerMount,
+        DockerCreateRequest, DockerDeviceRequest, DockerGroupContainerRequest, DockerMount,
+        DockerNetworkRequest,
     },
 };
 
@@ -44,6 +44,9 @@ use super::{
 pub(super) const WORKLOAD_LOG_DRIVER: &str = "local";
 const CONTAINER_EXISTENCE_INSPECTION: &str = "Docker container existence inspection";
 const DOCKER_DESKTOP_ANNOTATION_PREFIX: &str = "desktop.docker.io/";
+/// Bridge option deciding whether a network's containers can reach each other; they can unless it
+/// is off.
+const CONTAINER_TRAFFIC_OPTION: &str = "com.docker.network.bridge.enable_icc";
 const LOCAL_IMAGE_AVAILABILITY_INSPECTION: &str = "Docker local image availability inspection";
 
 /// Private Docker Engine client boundary used by the adapter and its unit tests.
@@ -123,7 +126,7 @@ pub(super) trait DockerClient: Send + Sync {
     ) -> impl Future<Output = Result<DockerNetwork, ClientError>> + Send {
         async { Err(ClientError::new("Docker group networks are unavailable")) }
     }
-    fn list_group_networks(
+    fn list_networks_named(
         &self,
         _network_name: &str,
     ) -> impl Future<Output = Result<Vec<DockerNetwork>, ClientError>> + Send {
@@ -149,9 +152,9 @@ pub(super) trait DockerClient: Send + Sync {
     ) -> impl Future<Output = Result<Vec<DockerNetwork>, ClientError>> + Send {
         async { Err(ClientError::new("Docker group networks are unavailable")) }
     }
-    fn create_group_network(
+    fn create_network(
         &self,
-        _request: &DockerGroupNetworkRequest,
+        _request: &DockerNetworkRequest,
     ) -> impl Future<Output = Result<String, ClientError>> + Send {
         async { Err(ClientError::new("Docker group networks are unavailable")) }
     }
@@ -401,12 +404,14 @@ impl DockerClient for LocalDockerClient {
             .filter(|mount| mount.typ.as_deref() == Some("bind"))
             .filter_map(|mount| mount.source.as_deref().map(std::path::PathBuf::from))
             .collect();
-        let host_ports = strict_loopback_host_ports(
-            response
-                .network_settings
-                .and_then(|settings| settings.ports)
-                .unwrap_or_default(),
-        )?;
+        let settings = response.network_settings.unwrap_or_default();
+        let networks = settings
+            .networks
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, endpoint)| (name, endpoint.network_id.filter(|id| !id.is_empty())))
+            .collect();
+        let host_ports = strict_loopback_host_ports(settings.ports.unwrap_or_default())?;
         Ok(ContainerInspection {
             running,
             process_id,
@@ -414,6 +419,7 @@ impl DockerClient for LocalDockerClient {
             out_of_memory_killed,
             exited_at,
             host_ports,
+            networks,
             bind_sources,
         })
     }
@@ -491,7 +497,7 @@ impl DockerClient for LocalDockerClient {
 
     async fn inspect_owned_network(&self, network_id: &str) -> Result<DockerNetwork, ClientError> {
         let network = bounded_operation(
-            "Docker group network inspect",
+            "Docker network inspect",
             self.docker
                 .inspect_network(network_id, Some(owned_network_inspection_options())),
         )
@@ -503,11 +509,16 @@ impl DockerClient for LocalDockerClient {
             internal: network.internal.unwrap_or(false),
             attachable: network.attachable.unwrap_or(false),
             driver: network.driver.unwrap_or_default(),
+            container_traffic: network
+                .options
+                .unwrap_or_default()
+                .get(CONTAINER_TRAFFIC_OPTION)
+                .is_none_or(|value| value != "false"),
             attached_container_ids: network.containers.unwrap_or_default().into_keys().collect(),
         })
     }
 
-    async fn list_group_networks(
+    async fn list_networks_named(
         &self,
         network_name: &str,
     ) -> Result<Vec<DockerNetwork>, ClientError> {
@@ -515,7 +526,7 @@ impl DockerClient for LocalDockerClient {
             .filters(&HashMap::from([("name", vec![network_name])]))
             .build();
         let networks = bounded_operation(
-            "Docker group network list",
+            "Docker network list",
             self.docker.list_networks(Some(options)),
         )
         .await?;
@@ -527,7 +538,7 @@ impl DockerClient for LocalDockerClient {
             let network_id = network
                 .id
                 .filter(|id| !id.is_empty())
-                .ok_or_else(|| ClientError::new("Docker group network list returned no ID"))?;
+                .ok_or_else(|| ClientError::new("Docker network list returned no ID"))?;
             exact.push(self.inspect_owned_network(&network_id).await?);
         }
         Ok(exact)
@@ -560,25 +571,25 @@ impl DockerClient for LocalDockerClient {
         Ok(inspected)
     }
 
-    async fn create_group_network(
-        &self,
-        request: &DockerGroupNetworkRequest,
-    ) -> Result<String, ClientError> {
+    async fn create_network(&self, request: &DockerNetworkRequest) -> Result<String, ClientError> {
         let created = bounded_operation(
-            "Docker group network create",
+            "Docker network create",
             self.docker.create_network(NetworkCreateRequest {
                 name: request.name.clone(),
                 driver: Some("bridge".to_owned()),
                 internal: Some(false),
                 attachable: Some(false),
                 labels: Some(request.labels.clone().into_iter().collect()),
+                options: (!request.container_traffic).then(|| {
+                    HashMap::from([(CONTAINER_TRAFFIC_OPTION.to_owned(), "false".to_owned())])
+                }),
                 ..NetworkCreateRequest::default()
             }),
         )
         .await?;
         if created.id.is_empty() {
             return Err(ClientError::new(
-                "Docker group network create returned no network ID",
+                "Docker network create returned no network ID",
             ));
         }
         Ok(created.id)
@@ -586,7 +597,7 @@ impl DockerClient for LocalDockerClient {
 
     async fn remove_network(&self, network_id: &str) -> Result<(), ClientError> {
         bounded_operation(
-            "Docker group network remove",
+            "Docker network remove",
             self.docker.remove_network(network_id),
         )
         .await
@@ -948,6 +959,9 @@ pub(super) struct ContainerInspection {
 
     pub(super) process_id: Option<u32>,
     pub(super) host_ports: BTreeMap<u16, u16>,
+    /// Networks the container is attached to by name, with each network's ID once the container
+    /// has started on it.
+    pub(super) networks: BTreeMap<String, Option<String>>,
     /// Host sources of the container's bind mounts.
     pub(super) bind_sources: Vec<std::path::PathBuf>,
 }
@@ -1024,6 +1038,10 @@ pub(super) struct DockerNetwork {
     pub(super) internal: bool,
     pub(super) attachable: bool,
     pub(super) driver: String,
+
+    /// Whether the network's containers can reach each other.
+    pub(super) container_traffic: bool,
+
     pub(super) attached_container_ids: BTreeSet<String>,
 }
 
@@ -1240,21 +1258,18 @@ async fn list_network_summaries_by_label(
     let options = ListNetworksOptionsBuilder::default()
         .filters(&HashMap::from([("label", vec![label])]))
         .build();
-    bounded_operation(
-        "Docker group network list",
-        docker.list_networks(Some(options)),
-    )
-    .await
-    .map(|networks| {
-        networks
-            .into_iter()
-            .map(|network| DockerNetworkSummary {
-                id: network.id.unwrap_or_default(),
-                name: network.name.unwrap_or_default(),
-                labels: network.labels.unwrap_or_default().into_iter().collect(),
-            })
-            .collect()
-    })
+    bounded_operation("Docker network list", docker.list_networks(Some(options)))
+        .await
+        .map(|networks| {
+            networks
+                .into_iter()
+                .map(|network| DockerNetworkSummary {
+                    id: network.id.unwrap_or_default(),
+                    name: network.name.unwrap_or_default(),
+                    labels: network.labels.unwrap_or_default().into_iter().collect(),
+                })
+                .collect()
+        })
 }
 
 /// Bounds one Docker Engine request, so a daemon that stops answering fails the operation instead
@@ -1331,7 +1346,7 @@ fn individual_container_create_body(request: &DockerCreateRequest) -> ContainerC
             mounts: Some(mounts),
             device_requests: Some(device_requests),
             privileged: Some(false),
-            network_mode: Some("bridge".to_owned()),
+            network_mode: Some(request.network_name.clone()),
             ipc_mode: Some(request.ipc_mode.as_docker_value().to_owned()),
             publish_all_ports: Some(false),
             binds: Some(Vec::new()),
@@ -1546,12 +1561,16 @@ mod tests {
                 mounts: Vec::new(),
                 device_requests: Vec::new(),
                 environment: Vec::new(),
+                network_name: "workload-network".to_owned(),
                 ipc_mode: mode,
             });
 
             let host_config = body.host_config.expect("individual container HostConfig");
             assert_eq!(host_config.ipc_mode.as_deref(), Some(expected));
-            assert_eq!(host_config.network_mode.as_deref(), Some("bridge"));
+            assert_eq!(
+                host_config.network_mode.as_deref(),
+                Some("workload-network")
+            );
             assert_eq!(host_config.privileged, Some(false));
             assert_eq!(
                 host_config.log_config,

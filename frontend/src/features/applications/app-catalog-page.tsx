@@ -12,6 +12,7 @@ import { PageHeader, PageHeaderHeading } from "@/components/ui/page-header";
 import { CatalogSectionIcon } from "@/components/ui/section-icons";
 import { Status } from "@/components/ui/status";
 import { applicationDeploymentPresentationName } from "@/domain/application-deployment-name";
+import type { GetApplicationDeploymentDefaultsResponse } from "@/gen/dotcore/application/v1/service_pb";
 import type { Application } from "@/gen/dotcore/catalog/v1/application_pb";
 import type { InferenceRouteView } from "@/gen/dotcore/inference/v1/routes_pb";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
@@ -68,9 +69,10 @@ export function AppCatalogPage() {
   );
   const urlEntry = activePanel(canonical.search);
   const urlApplicationId = applicationIdFromEntry(urlEntry);
-  const [deployDialogOpen, setDeployDialogOpen] = useState(false);
+  const [deployDefaults, setDeployDefaults] = useState<GetApplicationDeploymentDefaultsResponse>();
+  const deployDialogOpen = deployDefaults !== undefined;
   const [mutationError, setMutationError] = useState<MutationError>();
-  const deploys = usePendingActions<"deploy">();
+  const deploys = usePendingActions<"read-defaults" | "deploy">();
   const openerRef = useRef<HTMLElement | null>(null);
   const deployDialogOpenerRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -107,7 +109,7 @@ export function AppCatalogPage() {
   const routesCurrent = watchedRoutes?.value !== undefined && !watchedRoutes.failed;
   const routeError = watchedRoutes?.failed ? routesUnavailableMessage : undefined;
   const closeSelection = useCallback(() => {
-    setDeployDialogOpen(false);
+    setDeployDefaults(undefined);
     pendingApplicationIdRef.current = undefined;
     applicationIdRef.current = undefined;
     setMutationError(undefined);
@@ -146,7 +148,7 @@ export function AppCatalogPage() {
     }
 
     if (applicationIdRef.current !== urlApplicationId) {
-      setDeployDialogOpen(false);
+      setDeployDefaults(undefined);
       applicationIdRef.current = urlApplicationId;
       setMutationError(undefined);
       setApplicationId(urlApplicationId);
@@ -163,6 +165,10 @@ export function AppCatalogPage() {
       )
     : undefined;
   const selectedPending = applicationId ? deploys.isPending(applicationId) : false;
+  const readingDefaults = Boolean(
+    applicationId && deploys.isPending(applicationId, "read-defaults"),
+  );
+  const showDefaultsLoading = useDelayedLoading(readingDefaults);
   usePublishPanelTitles([
     ...(snapshot?.catalogApplications ?? []).map((application) =>
       panelTitle("app-catalog", "catalog", application.applicationId, application.displayName),
@@ -224,6 +230,27 @@ export function AppCatalogPage() {
     );
   };
 
+  const openDeployDialog = async (applicationId: string) => {
+    if (!deploys.start(applicationId, "read-defaults")) return;
+
+    setMutationError(undefined);
+    try {
+      const defaults = await client.application.getApplicationDeploymentDefaults({ applicationId });
+      if (mountedRef.current && applicationIdRef.current === applicationId) {
+        setDeployDefaults(defaults);
+      }
+    } catch {
+      if (mountedRef.current && applicationIdRef.current === applicationId) {
+        setMutationError({
+          applicationId,
+          message: "Couldn't load deployment defaults. Deploy again to retry.",
+        });
+      }
+    } finally {
+      deploys.finish(applicationId, "read-defaults");
+    }
+  };
+
   const create = async (
     application: Application,
     placement: { siteNodeId: string; executionTargetId: string },
@@ -272,7 +299,7 @@ export function AppCatalogPage() {
         return;
       }
 
-      setDeployDialogOpen(false);
+      setDeployDefaults(undefined);
       openAcceptedDeployment(deployment.applicationDeploymentId);
     } catch (error) {
       if (applicationIdRef.current === initiatingApplicationId) {
@@ -288,7 +315,7 @@ export function AppCatalogPage() {
 
   const select = (nextApplicationId: string, opener: HTMLElement) => {
     openerRef.current = opener;
-    setDeployDialogOpen(false);
+    setDeployDefaults(undefined);
     pendingApplicationIdRef.current = nextApplicationId;
     applicationIdRef.current = nextApplicationId;
     setMutationError(undefined);
@@ -385,7 +412,7 @@ export function AppCatalogPage() {
             }
             key={selectedApplication.applicationId}
             onBack={() => panelNavigation.back()}
-            onDeploy={() => setDeployDialogOpen(true)}
+            onDeploy={() => void openDeployDialog(selectedApplication.applicationId)}
             onOpenChange={onInspectorOpenChange}
             onOpenDeployment={(applicationDeploymentId) =>
               openDeployment({
@@ -397,12 +424,16 @@ export function AppCatalogPage() {
             open={Boolean(urlApplicationId)}
             openerRef={openerRef}
             pending={selectedPending}
+            deployPendingLabel={
+              readingDefaults ? (showDefaultsLoading ? "Checking…" : "Deploy") : undefined
+            }
             suspendDismissal={deployDialogOpen}
           />
         ) : null}
-        {selectedApplication && deployDialogOpen && urlApplicationId ? (
+        {selectedApplication && deployDefaults && urlApplicationId ? (
           <ApplicationDeployDialog
             application={selectedApplication}
+            deploymentDefaults={deployDefaults}
             canCreate={
               statuses.executionTargets.hasData &&
               !statuses.executionTargets.stale &&
@@ -416,7 +447,9 @@ export function AppCatalogPage() {
             executionTargetsCurrent={
               statuses.executionTargets.hasData && !statuses.executionTargets.stale
             }
-            onOpenChange={setDeployDialogOpen}
+            onOpenChange={(open) => {
+              if (!open) setDeployDefaults(undefined);
+            }}
             openerRef={deployDialogOpenerRef}
             onSubmit={(placement, options) => void create(selectedApplication, placement, options)}
             open

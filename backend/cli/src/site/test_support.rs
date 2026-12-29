@@ -27,8 +27,8 @@ use dotcore_site::initial::{
 };
 
 use super::{
-    ApplicationsChoice, InferenceChoice, InitialSiteConfigurationArgs, SiteInitArgs, SiteLocation,
-    SiteResetArgs,
+    AdministratorArgs, ApplicationsChoice, InferenceChoice, InitialSiteConfigurationArgs,
+    SiteInitArgs, SiteLocation, SiteResetArgs,
     collection::{CollectionAdapters, request_from_arguments},
 };
 use crate::{
@@ -105,6 +105,9 @@ pub(crate) fn init_arguments(applications: ApplicationsChoice) -> SiteInitArgs {
             host: Some(SiteNodeHost::parse("192.0.2.10").expect("host")),
             nvidia_device: Vec::new(),
             native_workload_lifetime: None,
+            administrator: AdministratorArgs::default(),
+            auth: false,
+            no_auth: true,
             non_interactive: true,
             interactive: false,
         },
@@ -133,6 +136,9 @@ pub(crate) fn reset_arguments(
             host: Some(SiteNodeHost::parse("192.0.2.10").expect("host")),
             nvidia_device: Vec::new(),
             native_workload_lifetime: None,
+            administrator: AdministratorArgs::default(),
+            auth: false,
+            no_auth: true,
             non_interactive: true,
             interactive: false,
         },

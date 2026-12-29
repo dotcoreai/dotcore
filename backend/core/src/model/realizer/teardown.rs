@@ -299,6 +299,9 @@ pub(super) async fn teardown_workload(
             operation,
         });
     }
+    if let Some(attribution) = attribution {
+        attribution.record_unusable_exit(&desired.model_deployment_id, &observation.observation);
+    }
     let inspected = stop_and_inspect_workload(
         runtimes,
         attribution,
@@ -317,15 +320,23 @@ pub(super) async fn teardown_workload(
         &inspected,
     )
     .map_err(|source| TeardownError::InvalidInspection { source })?;
-    let mut exited_at = None;
+    let exited_at = match &inspected {
+        WorkloadObservation::Stopped { exited_at, .. } => *exited_at,
+        WorkloadObservation::Unusable {
+            exit: Some(exit), ..
+        } => exit.exited_at,
+        _ => None,
+    };
     let absent = match inspected {
         WorkloadObservation::Absent(_) => true,
         WorkloadObservation::Stopped {
             workload: inspected,
-            exited_at: exited,
             ..
+        }
+        | WorkloadObservation::Unusable {
+            workload: inspected,
+            exit: Some(_),
         } => {
-            exited_at = exited;
             remove_and_confirm_absence(
                 runtimes,
                 site,
@@ -342,7 +353,7 @@ pub(super) async fn teardown_workload(
         WorkloadObservation::Starting(_)
         | WorkloadObservation::Running(_)
         | WorkloadObservation::Stopping(_)
-        | WorkloadObservation::Unavailable(_) => false,
+        | WorkloadObservation::Unusable { exit: None, .. } => false,
         WorkloadObservation::Unknown { .. } => return Err(TeardownError::InconclusiveInspection),
     };
     runtimes
@@ -365,7 +376,8 @@ async fn stop_and_inspect_workload(
     workload: &dotcore_runtime::ObservedWorkload,
 ) -> Result<WorkloadObservation, TeardownError> {
     match &observation.observation {
-        WorkloadObservation::Stopped { .. } => {
+        WorkloadObservation::Stopped { .. }
+        | WorkloadObservation::Unusable { exit: Some(_), .. } => {
             runtimes
                 .inspect_workload(&observation.execution_target_id, &workload.workload_id)
                 .await
@@ -373,7 +385,7 @@ async fn stop_and_inspect_workload(
         WorkloadObservation::Starting(_)
         | WorkloadObservation::Running(_)
         | WorkloadObservation::Stopping(_)
-        | WorkloadObservation::Unavailable(_) => {
+        | WorkloadObservation::Unusable { exit: None, .. } => {
             let stop = runtimes.stop_workload_admitted(
                 operation,
                 &observation.execution_target_id,
@@ -723,45 +735,58 @@ mod tests {
     #[tokio::test]
     async fn teardown_stops_inspects_removes_and_confirms_absence_without_recreation() {
         let exited_at = Some(std::time::UNIX_EPOCH + Duration::from_secs(1_704_067_200));
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let workload = teardown_workload_identity();
-        let mut builder = RuntimeTargetMapBuilder::new();
-        builder
-            .insert(
-                "target-one",
-                TeardownRuntime {
-                    calls: calls.clone(),
-                    inspection: WorkloadObservation::Stopped {
-                        workload: workload.clone(),
-                        exit_status: Some(0),
-                        out_of_memory_killed: false,
-                        exited_at,
+        for unusable in [true, false] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let workload = teardown_workload_identity();
+            let mut builder = RuntimeTargetMapBuilder::new();
+            builder
+                .insert(
+                    "target-one",
+                    TeardownRuntime {
+                        calls: calls.clone(),
+                        inspection: if unusable {
+                            WorkloadObservation::Unusable {
+                                workload: workload.clone(),
+                                exit: Some(dotcore_runtime::WorkloadExit {
+                                    exit_status: Some(0),
+                                    out_of_memory_killed: false,
+                                    exited_at,
+                                }),
+                            }
+                        } else {
+                            WorkloadObservation::Stopped {
+                                workload: workload.clone(),
+                                exit_status: Some(0),
+                                out_of_memory_killed: false,
+                                exited_at,
+                            }
+                        },
+                        absence_confirmation: WorkloadObservation::Absent(workload.clone()),
+                        failure: None,
+                        advance_after_stop: None,
                     },
-                    absence_confirmation: WorkloadObservation::Absent(workload.clone()),
-                    failure: None,
-                    advance_after_stop: None,
-                },
-            )
-            .expect("Runtime adapter");
+                )
+                .expect("Runtime adapter");
 
-        let result = teardown_workload(
-            &builder.build().expect("Runtime map"),
-            None,
-            &test_site(),
-            &teardown_desired(),
-            Some(TargetObservation {
-                execution_target_id: "target-one".to_owned(),
-                observation: WorkloadObservation::Running(workload),
-            }),
-        )
-        .await
-        .expect("teardown");
-        assert!(result.absent);
-        assert_eq!(result.exited_at, exited_at);
-        assert_eq!(
-            calls.lock().expect("calls").as_slice(),
-            ["stop", "inspect", "remove", "inspect"]
-        );
+            let result = teardown_workload(
+                &builder.build().expect("Runtime map"),
+                None,
+                &test_site(),
+                &teardown_desired(),
+                Some(TargetObservation {
+                    execution_target_id: "target-one".to_owned(),
+                    observation: WorkloadObservation::Running(workload),
+                }),
+            )
+            .await
+            .expect("teardown");
+            assert!(result.absent);
+            assert_eq!(result.exited_at, exited_at);
+            assert_eq!(
+                calls.lock().expect("calls").as_slice(),
+                ["stop", "inspect", "remove", "inspect"]
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

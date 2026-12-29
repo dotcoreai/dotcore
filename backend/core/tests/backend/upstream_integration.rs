@@ -36,11 +36,12 @@ use dotcore_proto::dotcore::{
         CreateModelDeploymentRequest, CreateModelDeploymentResponse,
         CreateSharedModelDeploymentRequest, CreateUpstreamModelDeploymentRequest,
         DirectRouteExposure, ModelDeployment, ModelDeploymentExposure, ModelDeploymentMetadata,
-        ModelDeploymentStatus, OpenAiCompatibleEndpointConfiguration, PauseModelRequest,
-        RemoveModelDeploymentRequest, ResumeModelRequest, SharedModelState, SharingSiteConnection,
-        SharingSiteObservation, UpdateModelDeploymentMetadataRequest, UpdateModelDeploymentRequest,
-        UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
-        create_model_deployment_request, model_deployment_exposure,
+        ModelDeploymentSecret, ModelDeploymentStatus, OpenAiCompatibleEndpointConfiguration,
+        PauseModelRequest, RemoveModelDeploymentRequest, ResumeModelRequest, SharedModelState,
+        SharingSiteConnection, SharingSiteObservation, UpdateModelDeploymentMetadataRequest,
+        UpdateModelDeploymentRequest, UpstreamModelDesiredConfiguration,
+        UpstreamModelInputCapabilities, UpstreamModelSecret, create_model_deployment_request,
+        model_deployment_exposure, model_deployment_secret::Secret,
     },
     scheduling::v1::{
         CreateSchedulingRuleRequest, IdleRule, ListSchedulingRulesRequest,
@@ -67,6 +68,8 @@ use crate::support;
 const CREDENTIAL: &str = "fixture-secret-do-not-log";
 const SHARE_ADDRESS: &str = "tailcat-address-do-not-log";
 const SHARE_TOKEN: &str = "share-1.token-do-not-log";
+/// Text a scripted upstream puts in its refusals.
+const REFUSAL_BODY: &str = "upstream-refusal-do-not-log";
 const SHARED_MODEL: &str = "gemma";
 /// The name a sharing site shows its shared model under, apart from its own route name.
 const SHARED_LOCAL_MODEL: &str = "friends-fixture-model";
@@ -177,7 +180,7 @@ fn guard_credential(credential: &str) {
 }
 
 fn assert_observability_redacted(value: &str) {
-    for credential in [CREDENTIAL, SHARE_ADDRESS, SHARE_TOKEN] {
+    for credential in [CREDENTIAL, SHARE_ADDRESS, SHARE_TOKEN, REFUSAL_BODY] {
         assert!(
             !value.contains(credential),
             "credential leaked into a trace or log record"
@@ -213,6 +216,8 @@ struct UpstreamState {
     shared_model: Arc<Mutex<Option<SharedListing>>>,
     /// Whether Chat answers stop partway, as when a tunnel drops mid-answer.
     cut_answers: Arc<AtomicBool>,
+    /// Whether requests without the credential are refused, with an error body no log may hold.
+    requires_credential: Arc<AtomicBool>,
 }
 
 /// A model a scripted sharing site lists, with the facts its listing shows.
@@ -315,6 +320,13 @@ impl ScriptedUpstream {
 
     fn cut_answers(&self, cut: bool) {
         self.state.cut_answers.store(cut, Ordering::SeqCst);
+    }
+
+    /// Refuses each request that doesn't carry the credential.
+    fn require_credential(&self, required: bool) {
+        self.state
+            .requires_credential
+            .store(required, Ordering::SeqCst);
     }
 
     /// Counts discovery requests, including preflight and health checks.
@@ -449,6 +461,8 @@ async fn simulated_and_upstream_routes_coexist_through_independent_lifecycles() 
                 &upstream,
                 "upstream-private-model-v2",
             )),
+            remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("edit upstream model")
@@ -828,6 +842,7 @@ async fn management_replaces_custom_route_with_mixed_ready_members_once() {
         .create_route(CreateRouteRequest {
             name: "replace-mixed-route".to_owned(),
             enabled: true,
+            allow_anonymous: true,
             fallback_groups: custom_groups(&simulated.model_deployment_id),
             ..Default::default()
         })
@@ -842,15 +857,27 @@ async fn management_replaces_custom_route_with_mixed_ready_members_once() {
         &simulated.model_deployment_id,
         &upstream_deployment.model_deployment_id,
     );
+    let mut replacement = ReplaceRouteRequest {
+        inference_route_id: created.inference_route_id.clone(),
+        expected_generation: created.generation,
+        name: created.name.clone(),
+        enabled: created.enabled,
+        fallback_groups: fallback_groups.clone(),
+        allow_anonymous: true,
+        ..Default::default()
+    };
+    let id = &upstream_deployment.model_deployment_id;
+    let revision = upstream_deployment.lifecycle_generation;
+    assert_ne!(revision, 0);
+    for confirmations in [Default::default(), [(id.clone(), revision + 1)].into()] {
+        replacement.confirmed_upstreams = confirmations;
+        let refusal = routes.replace_route(replacement.clone()).await.unwrap_err();
+        assert_eq!(refusal.code(), tonic::Code::FailedPrecondition);
+        assert!(refusal.message().contains("Confirm anonymous"));
+    }
+    replacement.confirmed_upstreams = [(id.clone(), revision)].into();
     let replaced = routes
-        .replace_route(ReplaceRouteRequest {
-            inference_route_id: created.inference_route_id.clone(),
-            expected_generation: created.generation,
-            name: created.name.clone(),
-            enabled: created.enabled,
-            fallback_groups: fallback_groups.clone(),
-            ..Default::default()
-        })
+        .replace_route(replacement)
         .await
         .expect("replace route with mixed members")
         .into_inner()
@@ -861,6 +888,37 @@ async fn management_replaces_custom_route_with_mixed_ready_members_once() {
     assert_eq!(replaced.inference_route_id, created.inference_route_id);
     assert_eq!(replaced.fallback_groups, fallback_groups);
     assert_eq!(replaced.generation, created.generation + 1);
+
+    let mut edit = UpdateModelDeploymentRequest {
+        model_deployment_id: id.clone(),
+        upstream_desired_configuration: Some(endpoint_configuration_for_model(
+            &upstream,
+            "new-model",
+        )),
+        ..Default::default()
+    };
+    let route_id = &created.inference_route_id;
+    for confirmations in [
+        Default::default(),
+        [(route_id.clone(), created.generation)].into(),
+    ] {
+        edit.confirmed_open_routes = confirmations;
+        let refusal = models
+            .update_model_deployment(edit.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.code(), tonic::Code::FailedPrecondition);
+        assert!(refusal.message().contains("Confirm anonymous"));
+    }
+    edit.confirmed_open_routes = [(route_id.clone(), replaced.generation)].into();
+    let edited = models
+        .update_model_deployment(edit)
+        .await
+        .unwrap()
+        .into_inner()
+        .deployment
+        .unwrap();
+    assert!(edited.lifecycle_generation > revision);
 
     backend.stop().await;
     upstream.stop().await;
@@ -931,6 +989,8 @@ async fn upstream_health_churn_preserves_simulated_route_and_lifecycle() {
                 &upstream,
                 "upstream-private-model-v2",
             )),
+            remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("accept edit before its recurring health failure")
@@ -955,6 +1015,8 @@ async fn upstream_health_churn_preserves_simulated_route_and_lifecycle() {
                 &upstream,
                 "upstream-private-model-v3",
             )),
+            remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("accept recovery edit")
@@ -1079,15 +1141,19 @@ async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
         .deployment
         .expect("loaded upstream model");
     assert_management_deployment(&loaded);
+    let withheld_configuration = UpstreamModelDesiredConfiguration {
+        api_key: String::new(),
+        ..initial_configuration
+    };
     assert_eq!(
         loaded.upstream_desired_configuration.as_ref(),
-        Some(&initial_configuration)
+        Some(&withheld_configuration)
     );
     assert_owner_only(&fixture.join("site.yaml"));
     let ready = wait_for_lifecycle(&mut model, &loaded, ModelDeploymentStatus::Ready).await;
     assert_eq!(
         ready.upstream_desired_configuration.as_ref(),
-        Some(&initial_configuration)
+        Some(&withheld_configuration)
     );
 
     let list = request(&backend, "GET", "/v1/models", b"").await;
@@ -1170,11 +1236,17 @@ async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
     assert_public_response(&image, &upstream);
     assert_eq!(image.status, 200);
 
-    let replacement = endpoint_configuration_for_model(&upstream, "upstream-private-model-v2");
+    // The deployment goes back as it was read, without its key, and keeps the saved one.
+    let replacement = UpstreamModelDesiredConfiguration {
+        upstream_model_id: "upstream-private-model-v2".to_owned(),
+        ..withheld_configuration
+    };
     let edited = model
         .update_model_deployment(UpdateModelDeploymentRequest {
             model_deployment_id: loaded.model_deployment_id.clone(),
             upstream_desired_configuration: Some(replacement.clone()),
+            remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("edit upstream model")
@@ -1186,6 +1258,7 @@ async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
         edited.upstream_desired_configuration.as_ref(),
         Some(&replacement)
     );
+    assert!(saved_site(&fixture).contains(CREDENTIAL));
     assert_owner_only(&fixture.join("site.yaml"));
     wait_for_lifecycle(&mut model, &edited, ModelDeploymentStatus::Ready).await;
 
@@ -1207,6 +1280,8 @@ async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
                 &upstream,
                 "upstream-private-model-v3",
             )),
+            remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect_err("outage must reject an unverified replacement");
@@ -1262,6 +1337,8 @@ async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
     );
 
     let requests = upstream.requests();
+    let public = support::inference::client(backend.inference_address()).await;
+    assert_caller_key_absent(&requests, public.key());
     assert_eq!(
         requests
             .iter()
@@ -1332,7 +1409,7 @@ async fn generic_endpoint_rejects_failed_loads_and_dispatches_without_a_key() {
     assert_eq!(
         failed_load.message(),
         format!(
-            "Upstream endpoint preflight failed: The endpoint rejected the verification request; request URL: {}/models; HTTP status: 503; response: {{\"error\":\"scripted outage\"}}",
+            "Upstream endpoint preflight failed: The endpoint rejected the verification request; request URL: {}/models; HTTP status: 503",
             upstream.base_url(),
         )
     );
@@ -1622,6 +1699,8 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
                 &upstream,
                 "upstream-private-model-v2",
             )),
+            remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("generic endpoint edit")
@@ -1638,14 +1717,21 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
                 &upstream,
                 "upstream-private-model-v3",
             )),
+            remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect_err("outage must reject an unverified replacement");
     assert_eq!(failed_update.code(), tonic::Code::FailedPrecondition);
     upstream.set_outage(false);
 
+    let before_restart = support::inference::client(backend.inference_address()).await;
     let persisted = fs::read_to_string(fixture.join("site.yaml")).expect("persisted site");
     assert!(persisted.contains("fixture-secret-do-not-log"));
+    assert!(
+        !persisted.contains(before_restart.key()),
+        "site storage contains the fixture key"
+    );
     assert_owner_only(&fixture.join("site.yaml"));
     let probe_count_before_restart = upstream
         .requests()
@@ -1681,6 +1767,11 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
         },
     )
     .await;
+    let after_restart = support::inference::client(restarted.inference_address()).await;
+    assert!(
+        before_restart.key() == after_restart.key(),
+        "a fixture reuses its inference key across a restart",
+    );
     let mut restarted_model = restarted.model_client();
     // The retained record reads Ready until the fresh preflight fails, so Unavailable proves
     // the probe ran and was classified before the served model list is checked.
@@ -1813,6 +1904,8 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
         )
     };
     let requests = upstream.requests();
+    let public = support::inference::client(backend.inference_address()).await;
+    assert_caller_key_absent(&requests, public.key());
     assert_eq!(
         requests.iter().map(share_headers).collect::<Vec<_>>(),
         requests
@@ -2120,7 +2213,7 @@ async fn a_friends_route_checks_early_and_sends_the_request_once_before_the_peri
 async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_revoked() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let owner = RelaySite::start_sharing(&relay).await;
+    let owner = RelaySite::start_sharing(&relay, true).await;
     let receiving = RelaySite::start_receiving(&relay).await;
     let next_health_check = Timing::test().model.upstream_healthy_interval * 2;
 
@@ -2545,7 +2638,7 @@ async fn a_friend_request_wakes_the_owners_model_and_a_dropped_request_releases_
     let runtime = SimulatedRuntimeTestSupport::with_stop_failures(0).with_model_transition_gates();
     runtime.release_preparation_gate();
     runtime.release_readiness_gate();
-    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+    let owner = RelaySite::start_sharing_with(&relay, false, |overrides| {
         overrides.simulated_runtime = Some(runtime.clone());
     })
     .await;
@@ -2645,7 +2738,7 @@ async fn net_friend_stream_survives_five_minutes() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
     let simulation = SimulatedInferenceTestSupport::blocked_after_stream_events(2);
-    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+    let owner = RelaySite::start_sharing_with(&relay, false, |overrides| {
         overrides.simulated_inference = Some(simulation.clone());
     })
     .await;
@@ -2730,7 +2823,7 @@ async fn disconnecting_a_friends_stream_cancels_the_owners_inference() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
     let simulation = SimulatedInferenceTestSupport::blocked_after_stream_events(2);
-    let owner = RelaySite::start_sharing_with(&relay, |overrides| {
+    let owner = RelaySite::start_sharing_with(&relay, false, |overrides| {
         overrides.simulated_inference = Some(simulation.clone());
     })
     .await;
@@ -2793,10 +2886,61 @@ async fn disconnecting_a_friends_stream_cancels_the_owners_inference() {
 /// the route it already has, a different share under a taken shared name gets a suffixed route, and
 /// an explicit route name that is taken is refused.
 #[tokio::test]
+async fn an_open_site_requires_consent_only_for_the_first_add_of_a_friends_model() {
+    install_credential_guard();
+    let relay = LocalRelay::start().await;
+    let owner = RelaySite::start_sharing(&relay, false).await;
+    let fixture = upstream_fixture();
+    support::management::opt_out_site(&fixture);
+    let receiving = RelaySite::start(&relay, fixture, ManualClock::new(), false, |_| {}).await;
+    let mut local = owner.backend.model_client();
+    create_ready_local_model(
+        &mut local,
+        local_creation_request("fixture-model".to_owned()),
+    )
+    .await;
+    let share = share_route(&owner, "fixture-model", SHARED_LOCAL_MODEL, "friend").await;
+    let mut models = receiving.backend.model_client();
+    let refusal = create_friends_model(&mut models, &share.share_string, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.code(), tonic::Code::FailedPrecondition);
+    assert!(refusal.message().contains("Confirm anonymous"));
+    assert!(deployment_ids(&mut models).await.is_empty());
+    assert!(route_names(&receiving).await.is_empty());
+
+    let mut exposure = direct_exposure("shared");
+    let Some(model_deployment_exposure::Kind::Direct(direct)) = &mut exposure.kind else {
+        unreachable!()
+    };
+    direct.confirm_anonymous_upstream = true;
+    let added = create_friends_model(&mut models, &share.share_string, Some(exposure))
+        .await
+        .unwrap()
+        .into_inner()
+        .deployment
+        .unwrap();
+    let repeated = create_friends_model(&mut models, &share.share_string, None)
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        repeated.already_added,
+        Some(already_added(&added, Some("shared")))
+    );
+    assert_eq!(
+        deployment_ids(&mut models).await,
+        [added.model_deployment_id]
+    );
+    receiving.backend.stop().await;
+    owner.backend.stop().await;
+}
+
+#[tokio::test]
 async fn a_share_added_twice_is_one_model_and_a_taken_shared_name_gets_a_free_route() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let owner = RelaySite::start_sharing(&relay).await;
+    let owner = RelaySite::start_sharing(&relay, false).await;
     let receiving = RelaySite::start_receiving(&relay).await;
     let mut owner_models = owner.backend.model_client();
     create_ready_local_model(
@@ -2909,7 +3053,7 @@ async fn a_share_added_twice_is_one_model_and_a_taken_shared_name_gets_a_free_ro
 async fn sites_restarted_with_no_network_serve_locally_and_reconnect_when_it_returns() {
     install_credential_guard();
     let relay = LocalRelay::start().await;
-    let owner = RelaySite::start_sharing(&relay).await;
+    let owner = RelaySite::start_sharing(&relay, false).await;
     let receiving = RelaySite::start_receiving(&relay).await;
     let upstream = ScriptedUpstream::start().await;
     let mut owner_models = owner.backend.model_client();
@@ -3278,6 +3422,8 @@ async fn ready_upstream_metadata_update_preserves_dispatch_without_preflight_and
         .update_model_deployment(UpdateModelDeploymentRequest {
             model_deployment_id: created.model_deployment_id.clone(),
             upstream_desired_configuration: Some(replacement),
+            remove_api_key: false,
+            ..Default::default()
         })
         .await
         .expect("edit upstream endpoint configuration")
@@ -3405,6 +3551,7 @@ fn direct_exposure(route_name: impl Into<String>) -> ModelDeploymentExposure {
         kind: Some(model_deployment_exposure::Kind::Direct(
             DirectRouteExposure {
                 route_name: route_name.into(),
+                ..Default::default()
             },
         )),
     }
@@ -3553,6 +3700,266 @@ async fn hidden_upstream_deployment_creates_no_route() {
     upstream.stop().await;
 }
 
+#[tokio::test]
+async fn a_saved_key_never_reaches_an_address_it_was_not_saved_for() {
+    install_credential_guard();
+    let upstream = ScriptedUpstream::start().await;
+    let elsewhere = ScriptedUpstream::start().await;
+    let fixture = upstream_fixture();
+    let clock = Arc::new(VirtualClock::starting_at(std::time::UNIX_EPOCH));
+    let backend = support::RunningBackend::start_with_overrides(
+        support::configuration(&fixture),
+        BackendOptions::test(),
+        BackendTestOverrides {
+            clock: Some(clock.clone()),
+            ..BackendTestOverrides::test()
+        },
+    )
+    .await;
+    let mut model = backend.model_client();
+    let mut healthy = HEALTHY_PROBES.subscribe();
+    let created = create_upstream(&mut model, endpoint_configuration(&upstream)).await;
+    let ready = wait_for_lifecycle(&mut model, &created, ModelDeploymentStatus::Ready).await;
+    wait_for_model_ids(&backend, &[PUBLIC_MODEL]).await;
+    let requests_before_edits = upstream.requests();
+
+    let port = upstream.address.port();
+    for (changed, base_url, insecure) in [
+        ("port", elsewhere.base_url(), true),
+        ("host", format!("http://localhost:{port}/v1"), true),
+        ("scheme", format!("https://127.0.0.1:{port}/v1"), false),
+    ] {
+        let mut replacement = keyless(endpoint_configuration_at(base_url, PRIVATE_MODEL));
+        replacement
+            .endpoint
+            .as_mut()
+            .expect("replacement endpoint")
+            .allow_insecure_http = insecure;
+        let refused = model
+            .update_model_deployment(UpdateModelDeploymentRequest {
+                model_deployment_id: created.model_deployment_id.clone(),
+                upstream_desired_configuration: Some(replacement),
+                remove_api_key: false,
+                ..Default::default()
+            })
+            .await
+            .expect_err(changed);
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{changed}");
+        assert_eq!(
+            refused.message(),
+            "The saved API key is only for the address it was saved with. Enter the key again, or remove it.",
+            "{changed}"
+        );
+    }
+    assert_eq!(
+        upstream.requests(),
+        requests_before_edits,
+        "a refused edit sends nothing"
+    );
+
+    // The next health check and inference show where the deployment still sends its key.
+    while healthy.try_recv().is_ok() {}
+    clock.advance(Timing::test().model.upstream_healthy_interval * 2);
+    tokio::time::timeout(READY_TIMEOUT, async {
+        while healthy.recv().await.expect("health probe event") != created.model_deployment_id {}
+    })
+    .await
+    .expect("health check after the refused edits");
+    let answered = request(
+        &backend,
+        "POST",
+        "/v1/chat/completions",
+        br#"{"model":"scripted-model","messages":[{"role":"user","content":"hello"}]}"#,
+    )
+    .await;
+    assert_eq!(answered.status, 200);
+    assert_eq!(
+        elsewhere.requests(),
+        [],
+        "the new address receives no request"
+    );
+    assert_eq!(
+        listed(&mut model).await[0].upstream_desired_configuration,
+        ready.upstream_desired_configuration
+    );
+
+    // With a key of its own, the new address is used and gets only that key.
+    let mut replacement = endpoint_configuration(&elsewhere);
+    replacement.api_key = "key-for-the-new-address".to_owned();
+    let moved = model
+        .update_model_deployment(UpdateModelDeploymentRequest {
+            model_deployment_id: created.model_deployment_id.clone(),
+            upstream_desired_configuration: Some(replacement),
+            remove_api_key: false,
+            ..Default::default()
+        })
+        .await
+        .expect("edit with a key for the new address")
+        .into_inner()
+        .deployment
+        .expect("moved deployment");
+    wait_for_lifecycle(&mut model, &moved, ModelDeploymentStatus::Ready).await;
+    assert!(elsewhere.requests().iter().all(|request| {
+        request.headers.get("authorization") == Some(&"Bearer key-for-the-new-address".to_owned())
+    }));
+
+    backend.stop().await;
+    upstream.stop().await;
+    elsewhere.stop().await;
+}
+
+#[tokio::test]
+async fn a_path_edit_keeps_the_saved_key_until_it_is_removed() {
+    install_credential_guard();
+    let upstream = ScriptedUpstream::start().await;
+    upstream.require_credential(true);
+    let fixture = upstream_fixture();
+    let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
+    let mut model = backend.model_client();
+    let created = create_upstream(&mut model, endpoint_configuration(&upstream)).await;
+    wait_for_lifecycle(&mut model, &created, ModelDeploymentStatus::Ready).await;
+
+    // The server refuses requests without the key, so the edit only passes with the saved one.
+    let mut replacement = keyless(endpoint_configuration_at(
+        format!("{}/alternate", upstream.base_url()),
+        PRIVATE_MODEL,
+    ));
+    let edited = model
+        .update_model_deployment(UpdateModelDeploymentRequest {
+            model_deployment_id: created.model_deployment_id.clone(),
+            upstream_desired_configuration: Some(replacement.clone()),
+            remove_api_key: false,
+            ..Default::default()
+        })
+        .await
+        .expect("path edit without a key")
+        .into_inner()
+        .deployment
+        .expect("edited deployment");
+    wait_for_lifecycle(&mut model, &edited, ModelDeploymentStatus::Ready).await;
+    wait_for_model_ids(&backend, &[PUBLIC_MODEL]).await;
+    let chat = br#"{"model":"scripted-model","messages":[{"role":"user","content":"hello"}]}"#;
+    let answered = request(&backend, "POST", "/v1/chat/completions", chat).await;
+    assert_eq!(answered.status, 200);
+    let last = upstream.requests().pop().expect("inference request");
+    assert_eq!(last.path, "/v1/alternate/chat/completions");
+    assert_eq!(
+        last.headers.get("authorization"),
+        Some(&format!("Bearer {CREDENTIAL}"))
+    );
+
+    let removal = UpdateModelDeploymentRequest {
+        model_deployment_id: created.model_deployment_id.clone(),
+        upstream_desired_configuration: Some(replacement.clone()),
+        remove_api_key: true,
+        ..Default::default()
+    };
+    let refused = model
+        .update_model_deployment(removal.clone())
+        .await
+        .expect_err("the server still needs the key");
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        refused.message(),
+        format!(
+            "Upstream endpoint preflight failed: The endpoint rejected the verification request; request URL: {}/alternate/models; HTTP status: 401",
+            upstream.base_url(),
+        )
+    );
+    let contradictory = model
+        .update_model_deployment(UpdateModelDeploymentRequest {
+            upstream_desired_configuration: Some(endpoint_configuration(&upstream)),
+            ..removal.clone()
+        })
+        .await
+        .expect_err("a key both set and removed");
+    assert_eq!(contradictory.code(), tonic::Code::InvalidArgument);
+    assert!(saved_site(&fixture).contains(CREDENTIAL));
+
+    upstream.require_credential(false);
+    let requests_before_removal = upstream.requests().len();
+    let removed = model
+        .update_model_deployment(removal)
+        .await
+        .expect("remove the saved key")
+        .into_inner()
+        .deployment
+        .expect("deployment without a key");
+    wait_for_lifecycle(&mut model, &removed, ModelDeploymentStatus::Ready).await;
+    wait_for_model_ids(&backend, &[PUBLIC_MODEL]).await;
+    let answered = request(&backend, "POST", "/v1/chat/completions", chat).await;
+    assert_eq!(answered.status, 200);
+    let after_removal = upstream.requests().split_off(requests_before_removal);
+    assert!(
+        after_removal.iter().any(|request| request.method == "POST"),
+        "inference reached the server"
+    );
+    assert!(
+        after_removal
+            .iter()
+            .all(|request| !request.headers.contains_key("authorization"))
+    );
+    assert!(!saved_site(&fixture).contains(CREDENTIAL));
+
+    // Without a saved key, a new address needs none.
+    let elsewhere = ScriptedUpstream::start().await;
+    replacement
+        .endpoint
+        .as_mut()
+        .expect("replacement endpoint")
+        .base_url = elsewhere.base_url();
+    let moved = model
+        .update_model_deployment(UpdateModelDeploymentRequest {
+            model_deployment_id: created.model_deployment_id.clone(),
+            upstream_desired_configuration: Some(replacement),
+            remove_api_key: false,
+            ..Default::default()
+        })
+        .await
+        .expect("move a deployment without a key")
+        .into_inner()
+        .deployment
+        .expect("moved deployment");
+    wait_for_lifecycle(&mut model, &moved, ModelDeploymentStatus::Ready).await;
+
+    backend.stop().await;
+    upstream.stop().await;
+    elsewhere.stop().await;
+}
+
+async fn create_upstream(
+    model: &mut ModelClient,
+    configuration: UpstreamModelDesiredConfiguration,
+) -> ModelDeployment {
+    model
+        .create_model_deployment(upstream_creation_request(PUBLIC_MODEL, configuration))
+        .await
+        .expect("create upstream deployment")
+        .into_inner()
+        .deployment
+        .expect("created upstream deployment")
+}
+
+async fn listed(model: &mut ModelClient) -> Vec<ModelDeployment> {
+    model
+        .list_model_deployments(dotcore_proto::dotcore::model::v1::ListModelDeploymentsRequest {})
+        .await
+        .expect("deployment list")
+        .into_inner()
+        .deployments
+}
+
+fn saved_site(fixture: &Path) -> String {
+    fs::read_to_string(fixture.join("site.yaml")).expect("saved site")
+}
+
+fn keyless(configuration: UpstreamModelDesiredConfiguration) -> UpstreamModelDesiredConfiguration {
+    UpstreamModelDesiredConfiguration {
+        api_key: String::new(),
+        ..configuration
+    }
+}
+
 fn hidden_exposure() -> ModelDeploymentExposure {
     ModelDeploymentExposure {
         kind: Some(model_deployment_exposure::Kind::Hidden(Default::default())),
@@ -3685,8 +4092,14 @@ fn assert_management_deployment(deployment: &ModelDeployment) {
     let configuration = deployment
         .upstream_desired_configuration
         .as_ref()
-        .expect("trusted POC upstream configuration");
-    assert_eq!(configuration.api_key, CREDENTIAL);
+        .expect("upstream configuration");
+    assert_eq!(configuration.api_key, "");
+    assert_eq!(
+        deployment.set_secrets,
+        [ModelDeploymentSecret {
+            secret: Some(Secret::Upstream(UpstreamModelSecret::ApiKey as i32)),
+        }]
+    );
     assert_eq!(
         deployment.model_deployment_id,
         "upstream-private-model-e9dcf"
@@ -3732,13 +4145,11 @@ fn assert_owner_only(path: &Path) {
     );
 }
 
-type ModelClient = dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<
-    tonic::transport::Channel,
->;
+type ModelClient = dotcore_proto::dotcore::model::v1::model_deployment_service_client::ModelDeploymentServiceClient<crate::support::management::ManagementChannel>;
 
 type ShareClient =
     dotcore_proto::dotcore::access::v1::model_share_service_client::ModelShareServiceClient<
-        tonic::transport::Channel,
+        crate::support::management::ManagementChannel,
     >;
 
 async fn wait_for_lifecycle(
@@ -3892,6 +4303,19 @@ fn streamed_answer(body: &[u8]) -> (Vec<String>, String) {
         .filter_map(|chunk| chunk["choices"][0]["delta"]["content"].as_str())
         .collect();
     (models, text)
+}
+
+fn assert_caller_key_absent(requests: &[CapturedRequest], key: &str) {
+    assert!(
+        requests.iter().all(|request| {
+            request.headers.values().all(|value| !value.contains(key))
+                && !request
+                    .body
+                    .windows(key.len())
+                    .any(|part| part == key.as_bytes())
+        }),
+        "the provider or share endpoint received the public inference key",
+    );
 }
 
 /// Sends one request to the share port of the sharing site at `address` with `token`, through a
@@ -4104,15 +4528,19 @@ struct RelaySite {
 
 impl RelaySite {
     /// A site that runs simulated models and shares them.
-    async fn start_sharing(relay: &LocalRelay) -> Self {
-        Self::start_sharing_with(relay, |_| {}).await
+    async fn start_sharing(relay: &LocalRelay, authentication_disabled: bool) -> Self {
+        Self::start_sharing_with(relay, authentication_disabled, |_| {}).await
     }
 
     async fn start_sharing_with(
         relay: &LocalRelay,
+        authentication_disabled: bool,
         configure: impl FnOnce(&mut BackendTestOverrides),
     ) -> Self {
         let fixture = support::temporary_fast_fixture();
+        if authentication_disabled {
+            support::management::opt_out_site(&fixture);
+        }
         fs::set_permissions(fixture.join("site.yaml"), fs::Permissions::from_mode(0o600))
             .expect("Site permissions");
         Self::start(relay, fixture, ManualClock::new(), true, configure).await
@@ -4384,19 +4812,11 @@ async fn send_request_at(
     path: &str,
     body: &[u8],
 ) -> TcpStream {
-    let mut stream = TcpStream::connect(address)
+    support::inference::client(address)
         .await
-        .expect("inference connection");
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream
-        .write_all(request.as_bytes())
+        .send(method, path, body)
         .await
-        .expect("inference request");
-    stream.write_all(body).await.expect("inference body");
-    stream
+        .expect("inference request")
 }
 
 async fn read_response(mut stream: TcpStream, timeout: Duration) -> HttpResponse {
@@ -4546,6 +4966,13 @@ async fn serve_request(mut stream: TcpStream, state: UpstreamState) {
                     .lock()
                     .expect("upstream requests")
                     .push(request.clone());
+                if state.requires_credential.load(Ordering::SeqCst)
+                    && request.headers.get("authorization") != Some(&format!("Bearer {CREDENTIAL}"))
+                {
+                    let refusal = format!(r#"{{"error":"{REFUSAL_BODY}"}}"#);
+                    write_http(&mut stream, 401, "application/json", refusal.as_bytes()).await;
+                    return;
+                }
                 if request.method == "POST" && state.block_inference.load(Ordering::SeqCst) {
                     state.inference_started.store(true, Ordering::SeqCst);
                     state.inference_started_signal.notify_waiters();
@@ -4624,7 +5051,7 @@ async fn respond(stream: &mut TcpStream, request: CapturedRequest, outage: bool)
             stream,
             503,
             "application/json",
-            br#"{"error":"scripted outage"}"#,
+            format!(r#"{{"error":"{REFUSAL_BODY}"}}"#).as_bytes(),
         )
         .await;
     } else if request.method == "GET"

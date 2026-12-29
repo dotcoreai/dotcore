@@ -342,6 +342,9 @@ The node that hosts the site manager process.
     the records are part of the site data removed by a reset or deletion.
   - A reset rotates the site's trust, so its workers are provisioned again
     ([access](access.md#connecting-nodes)).
+  - A reset makes a new site: it removes the site's users, sessions and API keys. The replacement
+    follows the same authentication rules as a new site
+    ([access](access.md#setting-up-the-administrator)).
   - A deletion removes the runtime resources whose ownership evidence names the site, then the
     site's folder.
 - Destructive recovery of a stopped site is an exclusive administrative boundary, not reconciliation

@@ -1,5 +1,4 @@
-# Immutable OpenWebUI graph. Configuration bindings declare every OpenWebUI
-# environment value; bootstrap resolves the configured inference endpoint.
+# Immutable Open WebUI graph. The inference URL and deployment key reach the app in its environment.
 applicationId: "open-webui"
 displayName: "Open WebUI"
 description: "Self-hosted chat interface for the models on this site."
@@ -9,6 +8,7 @@ license:
   termsUrl: https://docs.openwebui.com/license/
 useCases: ["USE_CASE_CHAT_ASSISTANT"]
 graph:
+  loginSwitchParameterId: "require-login"
   parameterGroups:
     - groupId: "login"
       switchParameterId: "require-login"
@@ -20,7 +20,7 @@ graph:
       description: "Ask for an email and password to use Open WebUI. Turn it on to set up the admin account."
       summary: "Ask for an email and password to use Open WebUI."
       boolean:
-        defaultValue: false
+        defaultValue: true
     - parameterId: "admin-email"
       displayName: "Admin email"
       visibility: "PARAMETER_VISIBILITY_BASIC"
@@ -80,9 +80,6 @@ graph:
         - bindingName: "ollama-api"
           environmentVariable: "ENABLE_OLLAMA_API"
           literalValue: "false"
-        - bindingName: "openai-api-key"
-          environmentVariable: "OPENAI_API_KEY"
-          literalValue: ""
         - bindingName: "openai-api-base-url"
           environmentVariable: "OPENAI_API_BASE_URL"
           resolvedValueName: "configured-inference-openai-base-url"
@@ -90,6 +87,10 @@ graph:
         - bindingName: "admin-password"
           environmentVariable: "WEBUI_ADMIN_PASSWORD"
           parameterId: "admin-password"
+          form: "APPLICATION_SECRET_FORM_PLAIN"
+        - bindingName: "inference-key"
+          environmentVariable: "OPENAI_API_KEY"
+          inferenceApiKey: {}
           form: "APPLICATION_SECRET_FORM_PLAIN"
       storageBindings:
         - bindingName: "data"

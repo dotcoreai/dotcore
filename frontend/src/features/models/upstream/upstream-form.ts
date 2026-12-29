@@ -7,6 +7,7 @@ import {
   OpenAiCompatibleEndpointConfigurationSchema,
   UpstreamModelDesiredConfigurationSchema,
   UpstreamModelInputCapabilitiesSchema,
+  UpstreamModelSecret,
 } from "@/gen/dotcore/model/v1/deployment_pb";
 import { fieldError, type FieldMessage } from "@/lib/field-message";
 
@@ -15,6 +16,8 @@ export interface UpstreamFormValues extends DeploymentExposureValues {
   upstreamModelId: string;
   baseUrl: string;
   apiKey: string;
+  /** Whether saving removes the saved API key instead of keeping it. */
+  removeApiKey: boolean;
   // These values are intentionally not exposed by the minimal endpoint form.
   supportsText: boolean;
   supportsImage: boolean;
@@ -55,6 +58,29 @@ export function validateModelId(value: string): FieldMessage | undefined {
   return value.trim() ? undefined : fieldError("Required", "Upstream model ID is required.");
 }
 
+/** The endpoint an edit starts from, as the form needs to know it. */
+export interface SavedEndpoint {
+  baseUrl: string;
+  hasApiKey: boolean;
+}
+
+/** Whether an upstream deployment holds an API key, which it names without carrying it. */
+export function hasSavedApiKey(deployment: ModelDeployment): boolean {
+  return deployment.setSecrets.some(
+    ({ secret }) => secret.case === "upstream" && secret.value === UpstreamModelSecret.API_KEY,
+  );
+}
+
+/**
+ * Whether an edit needs its own API key: the saved one is only for the scheme, host and port it was
+ * saved with. An invalid base URL answers false; its own field explains it.
+ */
+export function needsApiKey(values: UpstreamFormValues, saved: SavedEndpoint): boolean {
+  if (!saved.hasApiKey || values.apiKey.trim() || values.removeApiKey) return false;
+  if (!URL.canParse(values.baseUrl) || !URL.canParse(saved.baseUrl)) return false;
+  return new URL(values.baseUrl).origin !== new URL(saved.baseUrl).origin;
+}
+
 export function defaultUpstreamForm(deployment?: ModelDeployment): UpstreamFormValues {
   const config = deployment?.upstreamDesiredConfiguration;
   return {
@@ -62,8 +88,9 @@ export function defaultUpstreamForm(deployment?: ModelDeployment): UpstreamFormV
     name: deployment?.modelDeploymentName ?? UPSTREAM_MODEL_NAME,
     upstreamModelId: config?.upstreamModelId ?? "",
     baseUrl: config?.endpoint?.baseUrl ?? "",
-    // The stored credential is never exposed through a console draft. A blank edit retains it.
+    // Deployments never carry the saved key. A blank edit keeps it.
     apiKey: "",
+    removeApiKey: false,
     supportsText: config?.inputCapabilities?.supportsText ?? true,
     supportsImage: config?.inputCapabilities?.supportsImage ?? false,
     locality: config?.boundary?.locality ?? 1,

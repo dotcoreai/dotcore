@@ -11,6 +11,7 @@ import {
 } from "@/gen/dotcore/application/v1/deployment_pb";
 import {
   CreateApplicationDeploymentResponseSchema,
+  GetApplicationDeploymentDefaultsResponseSchema,
   type ListApplicationDeploymentsResponse,
   ListApplicationDeploymentsResponseSchema,
 } from "@/gen/dotcore/application/v1/service_pb";
@@ -87,6 +88,32 @@ describe("AppCatalogPage", () => {
     const cells = within(row).getAllByRole("cell");
     expect(cells.map((cell) => cell.textContent)).toEqual(["OpenWebUI", "1.0"]);
     expect(cells[0].querySelectorAll('[data-slot="badge"]')).toHaveLength(0);
+  });
+
+  it("waits for deployment defaults, and retries a failed read from the deploy button", async () => {
+    const user = setupUser();
+    const client = clientFor([app("fixture-app", "Fixture app")], []);
+    const warning = "This app has no login of its own.";
+    vi.mocked(client.application.getApplicationDeploymentDefaults)
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce(create(GetApplicationDeploymentDefaultsResponseSchema, { warning }));
+
+    renderAppsSection({ client, initialEntry: "/apps/catalog" });
+    await user.click(await screen.findByRole("row", { name: "Fixture app" }));
+    const deploy = screen.getByRole("button", { name: "Deploy" });
+    await user.click(deploy);
+    expect(deploy).toHaveAccessibleDescription(
+      "Couldn't load deployment defaults. Deploy again to retry.",
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(client.application.createApplicationDeployment).not.toHaveBeenCalled();
+
+    await user.click(deploy);
+    expect(within(await screen.findByRole("dialog")).getByText(warning)).toBeVisible();
+    expect(client.application.getApplicationDeploymentDefaults).toHaveBeenNthCalledWith(2, {
+      applicationId: "fixture-app",
+    });
+    expect(client.application.createApplicationDeployment).not.toHaveBeenCalled();
   });
 
   it("opens deployment controls without changing the selected inspector and supports repeat opens", async () => {
@@ -461,7 +488,10 @@ describe("AppCatalogPage", () => {
     renderAppsSection({ client, initialEntry: "/apps/catalog" });
     await act(async () => {});
     fireEvent.click(screen.getByRole("row", { name: "OpenWebUI" }));
-    fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
+    await act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      return Promise.resolve();
+    });
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled();
 
@@ -498,7 +528,10 @@ describe("AppCatalogPage", () => {
     renderAppsSection({ client, initialEntry: "/apps/catalog" });
     await act(async () => {});
     fireEvent.click(screen.getByRole("row", { name: "OpenWebUI" }));
-    fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
+    await act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      return Promise.resolve();
+    });
     const dialog = screen.getByRole("dialog");
     await act(async () => {});
     expect(within(dialog).getByRole("button", { name: "Deploy" })).toBeEnabled();
@@ -805,7 +838,10 @@ describe("AppCatalogPage", () => {
     });
     await act(async () => {});
     fireEvent.click(screen.getByRole("row", { name: "OpenWebUI" }));
-    fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
+    await act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Deploy" }));
+      return Promise.resolve();
+    });
     const dialog = screen.getByRole("dialog");
     const routeControl = within(dialog).getByRole("combobox", { name: "Inference route" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Show Inference route options" }));

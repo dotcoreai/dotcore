@@ -1,15 +1,18 @@
 //! Accepts the TLS connections of a node's private listener, gives each one an identity and a
-//! close notice, and bounds the connections whose certificate is not pinned.
+//! close notice, and bounds the handshakes in progress and the connections whose certificate is not
+//! pinned.
 //!
 //! The listener presents the node's certificate with the site CA. The site manager's listener asks
 //! for a client certificate without requiring one, so a machine that holds no site certificate yet
-//! can reach the join service; every other node requires one. After the handshake, a connection
-//! whose certificate is pinned is never capped or closed for being idle, and closes once its pin is
-//! withdrawn or replaced. Any other connection
+//! can reach the join service; every other node requires one. At the limit of handshakes, a new one
+//! closes the oldest from the address that has the most, so a flood from one machine can't keep the
+//! others out. After the handshake, a connection whose certificate is pinned is never capped or
+//! closed for being idle, and closes once its pin is withdrawn or replaced. Any other connection
 //! counts toward a fixed limit, closes once it stays too long without a join request in progress,
 //! and gives way to a newer one at the limit unless it ever presented a valid join secret.
 
 use std::{
+    convert::Infallible,
     io,
     net::SocketAddr,
     pin::Pin,
@@ -22,7 +25,10 @@ use std::{
 };
 
 use anyhow::Context as _;
-use dotcore_domain::real_time;
+use dotcore_domain::{
+    listener::{UnprovenCallers, accepted},
+    real_time,
+};
 use futures_util::{Stream, StreamExt as _, future, stream};
 use rustls::{
     RootCertStore, ServerConfig,
@@ -48,7 +54,8 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default number of connections without a pinned certificate open at once.
 pub const DEFAULT_MAX_UNPINNED_CONNECTIONS: usize = 16;
 
-/// The private listener's connection acceptance: TLS identity, live pins and unpinned limits.
+/// The private listener's connection acceptance: TLS identity, live pins and the limits on
+/// handshakes and unpinned connections.
 pub struct PrivateConnections {
     acceptor: TlsAcceptor,
     site_id: String,
@@ -56,17 +63,22 @@ pub struct PrivateConnections {
     limits: UnpinnedConnectionLimits,
     next_id: AtomicU64,
 
+    /// Handshakes in progress.
+    handshakes: UnprovenCallers,
+
     /// Unpinned connections open now, oldest first.
     unpinned: Arc<Mutex<Vec<UnpinnedEntry>>>,
 }
 
 impl PrivateConnections {
     /// Prepares acceptance for the listener described by `configuration`, classifying each
-    /// connection against its live peer pins. Only a site manager's listener accepts a connection
-    /// without a client certificate, since only it hosts joins.
+    /// connection against its live peer pins, with at most `max_handshakes` in progress at once.
+    /// Only a site manager's listener accepts a connection without a client certificate, since
+    /// only it hosts joins.
     pub fn new(
         configuration: &PrivateServerConfiguration,
         limits: UnpinnedConnectionLimits,
+        max_handshakes: usize,
     ) -> anyhow::Result<Arc<Self>> {
         let provider = crate::tls::provider();
         let trust_anchor = CertificateDer::from(configuration.trust_anchor_der.clone());
@@ -105,6 +117,7 @@ impl PrivateConnections {
             pins: configuration.peers.clone(),
             limits,
             next_id: AtomicU64::new(0),
+            handshakes: UnprovenCallers::new(max_handshakes),
             unpinned: Arc::default(),
         }))
     }
@@ -115,26 +128,29 @@ impl PrivateConnections {
     pub fn incoming(
         self: Arc<Self>,
         listener: TcpListener,
-    ) -> impl Stream<Item = io::Result<PrivateConnectionIo>> + Send + 'static {
-        TcpListenerStream::new(listener)
-            .flat_map_unordered(None, move |accepted| {
+    ) -> impl Stream<Item = Result<PrivateConnectionIo, Infallible>> + Send + 'static {
+        accepted(TcpListenerStream::new(listener))
+            .flat_map_unordered(None, move |stream| {
                 let connections = Arc::clone(&self);
-                stream::once(Box::pin(async move {
-                    match accepted {
-                        Ok(stream) => connections.accept(stream).await.map(Ok),
-                        Err(error) => Some(Err(error)),
-                    }
-                }))
+                stream::once(Box::pin(
+                    async move { connections.accept(stream).await.map(Ok) },
+                ))
             })
             .filter_map(future::ready)
     }
 
     async fn accept(&self, stream: TcpStream) -> Option<PrivateConnectionIo> {
         let peer_address = stream.peer_addr().ok()?;
-        // The server ignores its own TCP options for a supplied stream, so each accepted socket
-        // sets no delay here and small responses aren't held for the peer's acknowledgment.
-        stream.set_nodelay(true).ok()?;
-        let stream = match real_time::bound(HANDSHAKE_TIMEOUT, self.acceptor.accept(stream)).await {
+        let place = self.handshakes.claim(Some(peer_address.ip()));
+        let handshake = real_time::bound(HANDSHAKE_TIMEOUT, self.acceptor.accept(stream));
+        let handshake = tokio::select! {
+            // A handshake that can complete goes first, even if its place was just taken.
+            biased;
+            handshake = handshake => handshake,
+            () = place.replaced() => return None,
+        };
+        drop(place);
+        let stream = match handshake {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
                 debug!(peer = %peer_address, error = %error, "private connection handshake failed");
@@ -545,6 +561,9 @@ mod tests {
     /// Deadline for an outcome that arrives at once on loopback.
     const DEADLINE: Duration = Duration::from_secs(10);
 
+    /// Longest a node gives a peer to complete a connection.
+    const WORKER_CONNECT_DEADLINE: Duration = Duration::from_secs(5);
+
     #[tokio::test]
     async fn pinned_connections_are_never_capped_or_idle_closed() {
         let fixture = Fixture::new();
@@ -754,6 +773,64 @@ mod tests {
             .await
             .expect("the response arrives");
         assert_eq!(&response, b"refused");
+    }
+
+    #[tokio::test]
+    async fn stalled_handshakes_are_limited_and_never_keep_a_pinned_worker_out() {
+        const HANDSHAKES: usize = 3;
+        let fixture = Fixture::new();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        let connections = PrivateConnections::new(
+            &fixture.configuration,
+            UnpinnedConnectionLimits {
+                max_open: 1,
+                idle_timeout: DEADLINE * 6,
+            },
+            HANDSHAKES,
+        )
+        .expect("private connections");
+        let handshakes = connections.handshakes.clone();
+        let mut incoming = Box::pin(connections.incoming(listener));
+        let (sender, mut accepted) = tokio::sync::mpsc::unbounded_channel();
+        let accepting = tokio::spawn(async move {
+            while let Some(accepted) = incoming.next().await {
+                let _ = sender.send(accepted);
+            }
+        });
+
+        // Each one past the limit closes the oldest, so only the newest stay open.
+        let mut stalled = Vec::new();
+        for _ in 0..HANDSHAKES * 2 {
+            stalled.push(TcpStream::connect(address).await.expect("stalled client"));
+        }
+        let mut byte = [0_u8; 1];
+        for closed in &mut stalled[..HANDSHAKES] {
+            let read = tokio::time::timeout(DEADLINE, closed.read(&mut byte))
+                .await
+                .expect("a handshake past the limit is closed");
+            assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        }
+        assert_eq!(handshakes.held(), HANDSHAKES);
+        for open in &stalled[HANDSHAKES..] {
+            let read = open.try_read(&mut byte).expect_err("an open handshake");
+            assert_eq!(read.kind(), io::ErrorKind::WouldBlock);
+        }
+
+        let _worker = tokio::time::timeout(WORKER_CONNECT_DEADLINE, fixture.connect(address, true))
+            .await
+            .expect("the worker connects within its deadline");
+        let server = tokio::time::timeout(DEADLINE, accepted.recv())
+            .await
+            .expect("an accepted connection")
+            .expect("acceptance runs")
+            .expect("connection");
+        assert_eq!(
+            server.connect_info().peer_certificate(),
+            Some(fixture.worker.0.as_slice())
+        );
+        assert_eq!(handshakes.held(), HANDSHAKES - 1);
+        accepting.abort();
     }
 
     #[tokio::test]

@@ -277,6 +277,11 @@ mod tests {
         Application {
             application_id: "chat".into(),
             graph: Some(ApplicationGraph {
+                login: Some(
+                    dotcore_proto::dotcore::catalog::v1::application_graph::Login::NoLogin(
+                        dotcore_proto::google::protobuf::Empty {},
+                    ),
+                ),
                 services: vec![ApplicationService {
                     service_name: "web".into(),
                     storage_bindings: vec![

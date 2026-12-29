@@ -32,6 +32,7 @@ fn generated_route_bindings_preserve_desired_and_transient_values() {
         }],
         sleeping_member_policy: SleepingMemberPolicy::WaitForWake as i32,
         generation: 1,
+        allow_anonymous: true,
     };
     let view = InferenceRouteView {
         route: Some(route),
@@ -100,6 +101,8 @@ fn generated_route_bindings_preserve_desired_and_transient_values() {
             model_deployment_ids: vec!["deployment-01".to_owned()],
         }],
         sleeping_member_policy: SleepingMemberPolicy::WaitForWake as i32,
+        allow_anonymous: true,
+        confirmed_upstreams: [("deployment-01".to_owned(), 1)].into(),
     };
     let replace = ReplaceRouteRequest {
         inference_route_id: "route-01".to_owned(),
@@ -111,6 +114,8 @@ fn generated_route_bindings_preserve_desired_and_transient_values() {
             model_deployment_ids: vec!["deployment-01".to_owned()],
         }],
         sleeping_member_policy: SleepingMemberPolicy::UseReady as i32,
+        allow_anonymous: false,
+        confirmed_upstreams: Default::default(),
     };
     let get = GetRouteRequest {
         inference_route_id: "route-01".to_owned(),
@@ -198,6 +203,7 @@ fn route_descriptors_define_management_and_availability_without_private_details(
             ("fallback_groups", 5),
             ("sleeping_member_policy", 7),
             ("generation", 6),
+            ("allow_anonymous", 8),
         ]
     );
     assert_eq!(field_numbers(routes, "ListRoutesResponse"), [("routes", 1)]);
@@ -213,6 +219,8 @@ fn route_descriptors_define_management_and_availability_without_private_details(
             ("enabled", 2),
             ("fallback_groups", 4),
             ("sleeping_member_policy", 5),
+            ("allow_anonymous", 6),
+            ("confirmed_upstreams", 7),
         ]
     );
     assert_eq!(field_numbers(routes, "CreateRouteResponse"), [("route", 1)]);
@@ -225,6 +233,8 @@ fn route_descriptors_define_management_and_availability_without_private_details(
             ("enabled", 4),
             ("fallback_groups", 6),
             ("sleeping_member_policy", 7),
+            ("allow_anonymous", 8),
+            ("confirmed_upstreams", 9),
         ]
     );
     assert_eq!(

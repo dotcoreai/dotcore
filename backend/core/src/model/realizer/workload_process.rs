@@ -49,15 +49,16 @@ impl WorkloadProcesses {
     }
 }
 
-/// Whether an observed workload has a process: one starting, running, stopping or unable to serve
-/// has one; one stopped, confirmed gone, or without a safe identity has none.
+/// Whether an observed workload has a process: one starting, running, stopping or running but
+/// unusable has one; one stopped, confirmed gone, or without a safe identity has none.
 fn has_process(observation: &WorkloadObservation) -> bool {
     match observation {
         WorkloadObservation::Starting(_)
         | WorkloadObservation::Running(_)
         | WorkloadObservation::Stopping(_)
-        | WorkloadObservation::Unavailable(_) => true,
+        | WorkloadObservation::Unusable { exit: None, .. } => true,
         WorkloadObservation::Stopped { .. }
+        | WorkloadObservation::Unusable { exit: Some(_), .. }
         | WorkloadObservation::Absent(_)
         | WorkloadObservation::Unknown { .. } => false,
     }
@@ -97,7 +98,10 @@ mod tests {
                 ModelWorkloadProcess::Present,
             ),
             (
-                WorkloadObservation::Unavailable(workload.clone()),
+                WorkloadObservation::Unusable {
+                    workload: workload.clone(),
+                    exit: None,
+                },
                 ModelWorkloadProcess::Present,
             ),
             (

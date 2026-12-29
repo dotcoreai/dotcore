@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package dotcore.access.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Sign-in for the console. When authentication is enabled, only status and sign-in calls are public.
+service SessionService {
+  // Reports what the console needs to pick its screen. Public; the session token, if the caller
+  // has one, goes in the usual authorization header and is never part of the request.
+  rpc GetSignInStatus(GetSignInStatusRequest) returns (GetSignInStatusResponse);
+
+  // Signs in with a username and password on a protected site. Wrong credentials give the same
+  // refusal; repeated failures from one source address are slowed down for that source only.
+  rpc SignIn(SignInRequest) returns (SignInResponse);
+
+  // Ends the caller's own session, named by the authorization header. Needs a session.
+  rpc SignOut(SignOutRequest) returns (SignOutResponse);
+}
+
+// Asks for the sign-in status of the caller.
+message GetSignInStatusRequest {}
+
+// Reports the site's authentication policy and whether the caller has a live session.
+message GetSignInStatusResponse {
+  // Whether the caller's credential is a live session. Always false when the caller sent none.
+  bool signed_in = 1;
+
+  // Whether setup explicitly disabled authentication for this site.
+  bool authentication_disabled = 2;
+}
+
+// Signs in one administrator.
+message SignInRequest {
+  // The account's username.
+  string username = 1;
+
+  // The account's password; never stored or logged.
+  string password = 2;
+}
+
+// Returns the new session.
+message SignInResponse {
+  // The bearer token for later authorization headers, returned only here.
+  string session_token = 1;
+
+  // The earlier of idle expiry, extended by use, and the fixed maximum session age.
+  google.protobuf.Timestamp expires_at = 2;
+}
+
+// Ends the caller's session.
+message SignOutRequest {}
+
+// Confirms the session ended. Signing out an already ended session is refused as unauthenticated.
+message SignOutResponse {}

@@ -14,6 +14,7 @@ export type RouteEditorGroup = { key: string; deploymentIds: string[] };
 export type RouteEditorState = {
   route?: InferenceRouteView;
   name: string;
+  allowAnonymous?: boolean;
   groups: RouteEditorGroup[];
   /** What a request does when an earlier group's model is asleep; never unspecified in a draft. */
   sleepingMemberPolicy: SleepingMemberPolicy;

@@ -8,7 +8,10 @@ import {
   ExecutionTargetsWatch,
   executionTargetsWatch,
 } from "@/features/deployments/execution-targets-watch-test-support";
-import { ApplicationStorageChoiceSchema } from "@/gen/dotcore/application/v1/service_pb";
+import {
+  ApplicationStorageChoiceSchema,
+  GetApplicationDeploymentDefaultsResponseSchema,
+} from "@/gen/dotcore/application/v1/service_pb";
 import {
   ApplicationConfigurationBindingSchema,
   ApplicationDeploymentInputSchema,
@@ -234,6 +237,33 @@ function disabledRoute(view: ReturnType<typeof servingRoute>) {
 }
 
 describe("Application deployment dialog", () => {
+  it("shows the server's no-login warning in the review before deployment", async () => {
+    const warning = "This app has no login of its own.";
+    const user = setupUser();
+    const onSubmit = vi.fn();
+    render(
+      <ApplicationDeployDialog
+        application={application}
+        deploymentDefaults={{
+          $typeName: "dotcore.application.v1.GetApplicationDeploymentDefaultsResponse",
+          warning,
+        }}
+        executionTargets={[applicationTarget("local")]}
+        onOpenChange={vi.fn()}
+        onSubmit={onSubmit}
+        open
+        pending={false}
+      />,
+    );
+
+    expect(
+      within(screen.getByRole("region", { name: "Summary" })).getByText(warning),
+    ).toBeVisible();
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Deploy" }));
+    expect(onSubmit).toHaveBeenCalledOnce();
+  });
   const machine = applicationTarget("local");
   const appWithOptionalRoute = create(ApplicationSchema, {
     ...application,
@@ -1851,6 +1881,46 @@ describe("Application deployment dialog parameters", () => {
       }),
     });
 
+    it("uses the server's login default and sends an explicit choice against it", async () => {
+      const user = setupUser();
+      const onSubmit = vi.fn();
+      render(
+        <ApplicationDeployDialog
+          application={openWebUi}
+          deploymentDefaults={create(GetApplicationDeploymentDefaultsResponseSchema, {
+            loginDefault: {
+              parameterId: "require-login",
+              value: { case: "boolean", value: true },
+            },
+          })}
+          executionTargets={[applicationTarget("local")]}
+          onOpenChange={vi.fn()}
+          onSubmit={onSubmit}
+          open
+          pending={false}
+        />,
+      );
+
+      const login = screen.getByRole("switch", { name: "Require login" });
+      expect(login).toBeChecked();
+      expect(screen.getByRole("textbox", { name: "Admin email" })).toHaveValue("admin@example.com");
+      await user.click(login);
+      expect(screen.queryByRole("textbox", { name: "Admin email" })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Next" }));
+      await user.click(screen.getByRole("button", { name: "Deploy" }));
+
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          parameterValues: [
+            create(ParameterValueSchema, {
+              parameterId: "require-login",
+              value: { case: "boolean", value: false },
+            }),
+          ],
+        }),
+      );
+    });
     it("shows only the switch while login is off and sends no admin values", async () => {
       const user = setupUser();
       const onSubmit = renderDialog(vi.fn(), openWebUi);

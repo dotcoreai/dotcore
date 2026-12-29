@@ -1,7 +1,7 @@
-import { type Client, createClient } from "@connectrpc/connect";
+import { type Client, createClient, type Transport } from "@connectrpc/connect";
 
 import { createConsoleTransport } from "@/api/console-transport";
-import { resolveManagementOrigin } from "@/api/management-origin";
+import { consoleManagementOrigin } from "@/api/management-origin";
 import { SiteMembershipService } from "@/gen/dotcore/site/v1/membership_pb";
 
 export type SiteMembershipClient = Pick<
@@ -9,18 +9,10 @@ export type SiteMembershipClient = Pick<
   "approveJoin" | "cancelJoin" | "rejectJoin" | "removeMachine" | "startJoin" | "watchJoin"
 >;
 
-const siteMembershipServerUrl = resolveManagementOrigin(
-  import.meta.env.VITE_DOTCORE_MANAGEMENT_ORIGIN,
-  {
-    allowTestFallback: import.meta.env.MODE === "test",
-    allowViteFallback: import.meta.env.DEV || import.meta.env.MODE === "test",
-  },
-);
-
 export function createSiteMembershipClient(
-  baseUrl = siteMembershipServerUrl,
+  endpoint: string | Transport = consoleManagementOrigin(),
 ): SiteMembershipClient {
-  const generatedClient = createClient(SiteMembershipService, createConsoleTransport(baseUrl));
+  const generatedClient = createClient(SiteMembershipService, createConsoleTransport(endpoint));
 
   return {
     approveJoin: (request, options) => generatedClient.approveJoin(request, options),

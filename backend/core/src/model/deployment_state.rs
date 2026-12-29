@@ -54,7 +54,7 @@ pub(super) fn register_observation_status(
             });
         }
         WorkloadObservation::Stopping(_) => ModelDeploymentStatus::Unloading,
-        WorkloadObservation::Stopped { .. } | WorkloadObservation::Unavailable(_) => {
+        WorkloadObservation::Stopped { .. } | WorkloadObservation::Unusable { .. } => {
             ModelDeploymentStatus::Unavailable
         }
         WorkloadObservation::Absent(_) | WorkloadObservation::Unknown { .. } => {
@@ -985,7 +985,7 @@ pub(super) fn state_from_observation(
             ModelDeploymentStatus::Loading
         }
         WorkloadObservation::Stopping(_) => ModelDeploymentStatus::Unloading,
-        WorkloadObservation::Stopped { .. } | WorkloadObservation::Unavailable(_) => {
+        WorkloadObservation::Stopped { .. } | WorkloadObservation::Unusable { .. } => {
             ModelDeploymentStatus::Unavailable
         }
         WorkloadObservation::Absent(_) | WorkloadObservation::Unknown { .. } => return None,
@@ -1043,9 +1043,9 @@ pub(super) fn observation_identity(observation: &WorkloadObservation) -> Option<
         WorkloadObservation::Starting(value)
         | WorkloadObservation::Running(value)
         | WorkloadObservation::Stopping(value)
-        | WorkloadObservation::Unavailable(value)
         | WorkloadObservation::Absent(value) => Some(value),
-        WorkloadObservation::Stopped { workload, .. } => Some(workload),
+        WorkloadObservation::Stopped { workload, .. }
+        | WorkloadObservation::Unusable { workload, .. } => Some(workload),
         WorkloadObservation::Unknown { .. } => None,
     }
 }

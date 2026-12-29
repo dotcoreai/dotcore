@@ -506,6 +506,7 @@ impl Fixture {
                 enabled: true,
                 fallback_groups,
                 sleeping_member_policy: route.sleeping_member_policy,
+                ..Default::default()
             })
             .expect("replaced route");
     }

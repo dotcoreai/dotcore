@@ -2,7 +2,8 @@
 //! model, download progress or failure message.
 //!
 //! It prints labeled values for what is known, on the terminal or as plain text without one. Asked
-//! for YAML, it prints the deployment as the manager returns it, with secret values masked unless revealed.
+//! for YAML, it prints the deployment as the manager returns it, with the secret values it leaves
+//! out filled in when asked.
 
 use clap::Args;
 use dotcore_proto::dotcore::model::v1::{
@@ -12,7 +13,6 @@ use dotcore_proto::dotcore::model::v1::{
 
 use super::{
     context::overcommit_label,
-    document,
     memory::memory_mode_label,
     node_of, parameters,
     projection::{
@@ -21,7 +21,9 @@ use super::{
 };
 use crate::{
     hardware::gib,
-    management::{ManagedDeployment, ManagerArgs, NodeNames, find_deployment, single_line},
+    management::{
+        DeploymentDocument, ManagedDeployment, ManagerArgs, NodeNames, find_deployment, single_line,
+    },
     output::{OutputFormat, present, write_yaml},
     parameters::{ParameterRow, parameter_messages},
     terminal::Message,
@@ -48,14 +50,17 @@ pub(crate) async fn model_show(
     format: OutputFormat,
 ) -> anyhow::Result<()> {
     let manager = arguments.manager.connect().await?;
-    let deployment = find_deployment::<ModelDeployment>(&manager, &arguments.reference).await?;
+    let mut deployment = find_deployment::<ModelDeployment>(&manager, &arguments.reference).await?;
+    if arguments.reveal_secrets {
+        parameters::reveal_secrets(&manager, &mut deployment).await?;
+    }
     let nodes = manager.node_names().await;
 
     if format == OutputFormat::Yaml {
-        return write_yaml(&document(deployment, &nodes, arguments.reveal_secrets));
+        return write_yaml(&DeploymentDocument::new(deployment, &nodes));
     }
 
-    let details = Details::of(&deployment, &nodes, arguments.reveal_secrets);
+    let details = Details::of(&deployment, &nodes);
 
     let mut messages = vec![
         Message::Heading(format!("Model deployment {}", details.name)),
@@ -94,7 +99,7 @@ struct Details {
 }
 
 impl Details {
-    fn of(deployment: &ModelDeployment, nodes: &NodeNames, reveal_secrets: bool) -> Self {
+    fn of(deployment: &ModelDeployment, nodes: &NodeNames) -> Self {
         let state = state_label(deployment);
         let observed = deployment.state.as_ref();
         let (profile, engine) = match deployment
@@ -145,12 +150,7 @@ impl Details {
         let shared_by = deployment
             .upstream_desired_configuration
             .as_ref()
-            .filter(|configuration| {
-                configuration
-                    .endpoint
-                    .as_ref()
-                    .is_some_and(|endpoint| !endpoint.tailcat_address.is_empty())
-            })
+            .filter(|_| deployment.friend_model)
             .and_then(|configuration| configuration.boundary.as_ref())
             .map_or_else(String::new, |boundary| single_line(&boundary.trust_domain));
         let connected = sharing_site
@@ -226,7 +226,7 @@ impl Details {
                 (true, Some(_)) => "no",
                 _ => "",
             },
-            parameters: parameters::rows(deployment, reveal_secrets),
+            parameters: parameters::rows(deployment),
         }
     }
 

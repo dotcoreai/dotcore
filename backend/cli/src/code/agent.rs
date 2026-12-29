@@ -4,8 +4,7 @@
 //! A launch is a plain value (arguments, extra environment and files kept under the cache folder)
 //! built from the base URL, the listed routes and the selected route, so it can be checked
 //! without starting anything. Every agent registers all listed routes under one provider, uses
-//! the wire format it supports without an API key, and leaves the user's own agent configuration
-//! untouched.
+//! the wire format it supports and leaves the user's own agent configuration untouched.
 
 use std::{
     ffi::OsString,
@@ -13,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use anyhow::Context;
 use clap::ValueEnum;
 
 use super::{codex, opencode, pi};
@@ -66,12 +66,109 @@ impl CodingAgent {
             Self::Codex => codex::launch(setup),
         }
     }
+
+    /// Refuses arguments that can change the destination or start a separate service.
+    pub(super) fn check_local_arguments(self, arguments: &[OsString]) -> anyhow::Result<()> {
+        // Only a leading run is unambiguously a command, not another option's value.
+        let run = arguments.first().is_some_and(|arg| arg == "run");
+        let mut args = arguments.iter().take_while(|argument| *argument != "--");
+        while let Some(argument) = args.next() {
+            let argument = argument.to_string_lossy();
+            let flag = argument.split('=').next().unwrap_or_default();
+            let conflicts = match self {
+                Self::Codex => {
+                    if matches!(argument.as_ref(), "-c" | "--config") {
+                        !args
+                            .next()
+                            .and_then(|value| value.to_str())
+                            .is_some_and(safe_codex_setting)
+                    } else if let Some(value) = argument
+                        .strip_prefix("--config=")
+                        .or_else(|| argument.strip_prefix("-c"))
+                    {
+                        !safe_codex_setting(value)
+                    } else {
+                        matches!(
+                            flag,
+                            "--config"
+                                | "--profile"
+                                | "--oss"
+                                | "--local-provider"
+                                | "--remote"
+                                | "--remote-auth-token-env"
+                        ) || flag.strip_prefix('-').is_some_and(|short| {
+                            !short.starts_with('-')
+                                && (short.starts_with(['c', 'p'])
+                                    || short.starts_with("qc")
+                                    || short.starts_with("qp"))
+                        })
+                    }
+                }
+                Self::Opencode => {
+                    (!run && matches!(flag, "attach" | "serve" | "web" | "acp"))
+                        || matches!(
+                            flag,
+                            "--attach" | "--server" | "--hostname" | "--port" | "--mdns"
+                        )
+                }
+                // Pi binds the variable to the uniquely named provider. Selecting a different
+                // model cannot make that provider use the variable.
+                Self::Pi => false,
+            };
+            if conflicts {
+                anyhow::bail!(
+                    "{} arguments cannot override the provider or launch another service with a local inference credential",
+                    self.display_name()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn safe_codex_setting(setting: &str) -> bool {
+    let Some((key, value)) = setting.split_once('=') else {
+        return false;
+    };
+    let value = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value);
+    match key {
+        "model_reasoning_effort" => matches!(
+            value,
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
+        ),
+        "model_verbosity" => matches!(value, "low" | "medium" | "high"),
+        _ => false,
+    }
+}
+
+/// Non-secret, per-launch references that keep an agent's other providers from inheriting the key.
+pub(super) struct LaunchAuth {
+    pub(super) provider_id: String,
+    pub(super) key_env: String,
+}
+
+impl LaunchAuth {
+    pub(super) fn new() -> anyhow::Result<Self> {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).context("cannot name the coding agent's local provider")?;
+        let launch = u128::from_le_bytes(nonce);
+        Ok(Self {
+            provider_id: format!("dotcore-{launch:032x}"),
+            key_env: format!("DOTCORE_AGENT_KEY_{launch:032x}"),
+        })
+    }
 }
 
 /// What every agent launch is built from.
 pub(super) struct LaunchSetup<'a> {
     /// The OpenAI-compatible base URL of the inference API.
     pub(super) base_url: String,
+
+    /// Names the provider and its credential variable for a credentialed launch.
+    pub(super) auth: Option<&'a LaunchAuth>,
 
     /// Every route name the inference API lists, in its order.
     pub(super) routes: Vec<&'a str>,
@@ -158,6 +255,50 @@ pub(super) fn content_named(folder: &Path, stem: &str, extension: &str, content:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_agent_options_distinguish_prompts_from_destination_changes() {
+        let check = |agent: CodingAgent, args: &[&str]| {
+            agent
+                .check_local_arguments(&args.iter().map(OsString::from).collect::<Vec<_>>())
+                .is_ok()
+        };
+        for args in [
+            &["run", "web"][..],
+            &["run", "serve", "attach"],
+            &["run", "--", "--port"],
+        ] {
+            assert!(check(CodingAgent::Opencode, args), "{args:?}");
+        }
+        for args in [
+            &["serve"][..],
+            &["web"],
+            &["attach"],
+            &["acp"],
+            &["run", "--server=http://example.org"],
+            &["run", "--port", "80"],
+            &["--log-level", "run", "web"],
+        ] {
+            assert!(!check(CodingAgent::Opencode, args), "{args:?}");
+        }
+        for args in [
+            &["-c", "model_reasoning_effort=high"][..],
+            &["--config=model_verbosity=\"low\""],
+            &["-cmodel_reasoning_effort=medium"],
+        ] {
+            assert!(check(CodingAgent::Codex, args), "{args:?}");
+        }
+        for args in [
+            &["-c"][..],
+            &["--config", "model_provider=other"],
+            &["--profile=x"],
+            &["-qcmodel_provider=x"],
+            &["-c", "model_verbosity=low\nmodel_provider=x"],
+            &["--remote", "http://example.org"],
+        ] {
+            assert!(!check(CodingAgent::Codex, args), "{args:?}");
+        }
+    }
 
     #[test]
     fn an_owned_file_is_written_when_absent_and_kept_when_present() {

@@ -1,5 +1,5 @@
 import { Ban, CircleCheck, Code, Pencil, Share2, Trash2 } from "lucide-react";
-import type { RefObject } from "react";
+import { type RefObject, useContext } from "react";
 
 import { consoleInferenceOrigin } from "@/api/inference-origin";
 import type { MetricsClient } from "@/api/metrics-client";
@@ -30,6 +30,7 @@ import {
   SleepingMemberPolicy,
 } from "@/gen/dotcore/inference/v1/routes_pb";
 import type { ModelDeploymentStatus } from "@/gen/dotcore/model/v1/state_pb";
+import { ConsoleAccessContext } from "@/hooks/console-access-context";
 import type { StatusProjection } from "@/lib/status-projection";
 import { cn } from "@/lib/utils";
 
@@ -139,6 +140,7 @@ export function RouteDetails({
   view: InferenceRouteView;
 }) {
   const route = view.route!;
+  const requiresKey = useRouteRequiresKey(route.allowAnonymous);
   const availability = view.availability;
   const { servingGroupIndex } = projectRouteHealth(view);
   const unavailableReasons =
@@ -187,10 +189,10 @@ export function RouteDetails({
           routeId={route.inferenceRouteId}
         />
       ) : null}
-      {shares ? <SharesSection onShare={onShare} shares={shares} /> : null}
       <section aria-labelledby="route-details-heading">
         <InspectorSectionHeader headingId="route-details-heading" title="Details" />
         <DetailList>
+          <Detail label="API key" value={requiresKey ? "Required" : "Not required"} />
           {route.sleepingMemberPolicy === SleepingMemberPolicy.WAIT_FOR_WAKE ? (
             <Detail label={sleepingMemberPolicyLabel} value={waitForWakeTitle} />
           ) : null}
@@ -199,6 +201,7 @@ export function RouteDetails({
           <Detail label="Route ID" value={route.inferenceRouteId} />
         </DetailList>
       </section>
+      {shares ? <SharesSection onShare={onShare} shares={shares} /> : null}
     </div>
   );
 }
@@ -327,9 +330,20 @@ function StatusLabel({ slot, status }: { slot: string; status: StatusProjection 
   );
 }
 
-export function RouteConnectionView({ name }: { name: string }) {
+function useRouteRequiresKey(allowAnonymous = false) {
+  return useContext(ConsoleAccessContext) !== null && !allowAnonymous;
+}
+
+export function RouteConnectionView({
+  name,
+  allowAnonymous,
+}: {
+  name: string;
+  allowAnonymous?: boolean;
+}) {
   const origin = consoleInferenceOrigin();
-  const examples = buildModelConnectionExamples(origin, name);
+  const requiresKey = useRouteRequiresKey(allowAnonymous);
+  const examples = buildModelConnectionExamples(origin, name, requiresKey);
 
   return (
     <div className="inspector-sections" data-testid="route-connection-view">
@@ -340,9 +354,13 @@ export function RouteConnectionView({ name }: { name: string }) {
           <Detail label="Inference API origin" value={origin} />
         </DetailList>
       </section>
-      <ConnectionExample label="OpenCode" value={examples.opencodeCommand} />
-      <ConnectionExample label="Pi" value={examples.piCommand} />
-      <ConnectionExample label="Codex" value={examples.codexCommand} />
+      {[
+        ["OpenCode", examples.opencodeCommand],
+        ["Pi", examples.piCommand],
+        ["Codex", examples.codexCommand],
+      ].map(([label, command]) => (
+        <ConnectionExample key={label} label={label} value={command} />
+      ))}
       <ConnectionExample label="curl example" value={examples.curl} />
     </div>
   );

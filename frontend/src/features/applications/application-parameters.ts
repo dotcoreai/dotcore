@@ -24,7 +24,7 @@ import {
   ParameterVisibility,
 } from "@/gen/dotcore/catalog/v1/parameter_pb";
 
-/** One application parameter as the deploy dialog shows it, with its catalog default. */
+/** One application parameter as the deploy dialog shows it, with its effective default. */
 export interface ApplicationParameterField {
   advanced: boolean;
   defaultValue: ParameterViewValue | undefined;
@@ -34,14 +34,16 @@ export interface ApplicationParameterField {
 /** The application's parameters in declaration order; malformed declarations are skipped. */
 export function applicationParameterFields(
   parameters: readonly ParameterDefinition[] | undefined,
+  loginDefault?: ParameterValue,
 ): ApplicationParameterField[] {
+  const defaults = parameterValueMap(loginDefault ? [loginDefault] : undefined);
   return (parameters ?? []).flatMap((definition): ApplicationParameterField[] => {
     const view = parameterView(definition);
     if (!view) return [];
     return [
       {
         advanced: definition.visibility === ParameterVisibility.ADVANCED,
-        defaultValue: parameterDefaultValue(definition),
+        defaultValue: defaults.get(definition.parameterId) ?? parameterDefaultValue(definition),
         view,
       },
     ];
@@ -55,7 +57,7 @@ export function applicationParameterGroups(
   return (groups ?? []).map(parameterGroupView);
 }
 
-/** Form inputs holding each parameter's catalog default. */
+/** Form inputs holding each parameter's effective default. */
 export function defaultParameterInputs(
   fields: readonly ApplicationParameterField[],
 ): Map<string, string> {
@@ -82,7 +84,7 @@ export function enabledParameterFields(
 }
 
 /**
- * The enabled parameters whose valid input differs from its catalog default, in declaration order.
+ * The enabled parameters whose valid input differs from its default, in declaration order.
  */
 export function changedParameterValues(
   fields: readonly ApplicationParameterField[],
