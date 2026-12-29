@@ -6,11 +6,9 @@ import { ConsoleAccessContext } from "@/hooks/console-access-context";
 
 export function RouteAccessLabel({ allowAnonymous }: { allowAnonymous: boolean }) {
   const openSite = useContext(ConsoleAccessContext) === null;
-  return (
-    <span className="ml-2 text-xs font-normal text-muted-foreground">
-      {openSite || allowAnonymous ? "Open" : "Protected"}
-    </span>
-  );
+  if (!openSite && !allowAnonymous) return null;
+
+  return <span className="ml-2 text-xs font-normal text-muted-foreground"> Open</span>;
 }
 
 export function RouteAccessField({

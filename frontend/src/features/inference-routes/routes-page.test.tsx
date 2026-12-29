@@ -686,10 +686,9 @@ describe("RoutesPage", () => {
           return queryResult({ series: [], stepCount: 1 });
       }
     });
-    const { model, route } = clients([
-      routeView({ id: "route-busy", name: "busy" }),
-      routeView({ id: "route-idle", name: "idle" }),
-    ]);
+    const idle = routeView({ id: "route-idle", name: "idle" });
+    idle.route!.allowAnonymous = true;
+    const { model, route } = clients([routeView({ id: "route-busy", name: "busy" }), idle]);
     render(
       <RoutesPage
         client={route}
@@ -704,20 +703,14 @@ describe("RoutesPage", () => {
         .map((cell) => cell.textContent);
     await waitFor(() => expect(cells("busy")[2]).toBe("1,200"));
     expect(cells("busy")).toEqual([
-      "busy Protected",
+      "busy",
       "Available",
       "1,200",
       "4,000",
       "50 tokens/s 4 measured attempts",
     ]);
     // No traffic in the range: zero counts, no speed.
-    expect(cells("idle")).toEqual([
-      "idle Protected",
-      "Available",
-      "0",
-      "0",
-      "— 0 measured attempts",
-    ]);
+    expect(cells("idle")).toEqual(["idle Open", "Available", "0", "0", "— 0 measured attempts"]);
     // Members are not a column; the View menu does not offer them either.
     expect(screen.queryByRole("columnheader", { name: "Members" })).not.toBeInTheDocument();
     // Time to first token is hidden until the View menu shows it.

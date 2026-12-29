@@ -164,7 +164,8 @@ function routeCell(row: RouteRow) {
   return (
     <div className="text-sm font-semibold">
       <ResourceMarker colorKey={row.routeId} />
-      {row.name} <RouteAccessLabel allowAnonymous={row.allowAnonymous} />
+      {row.name}
+      <RouteAccessLabel allowAnonymous={row.allowAnonymous} />
     </div>
   );
 }
