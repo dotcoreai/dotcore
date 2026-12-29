@@ -253,6 +253,7 @@ configurations:
       omlx:
         fixedSettings:
           promptCacheMibParameterId: "prompt-cache-memory-mib"
+          batchChangeMemoryBytesParameterId: "batch-change-memory-bytes"
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
