@@ -95,7 +95,7 @@ def settings(args, dirs):
 
 def model_settings(args):
     return {
-        "version": 3,
+        "version": 4,
         "models": {
             args.served_id: {
                 "max_context_window": args.context_per_request,

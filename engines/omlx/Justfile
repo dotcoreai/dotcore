@@ -33,7 +33,7 @@ smoke key:
         \"ssd_cache_dir\": \"$(pwd -P)/omlx/cache\", \"ssd_cache_max_size\": \"1GB\"}
     }"
     expect omlx/model_settings.json '{
-      "version": 3,
+      "version": 4,
       "models": {"model-a": {"max_context_window": 32768, "is_pinned": true, "is_default": true}}
     }'
     [ "$(readlink models/model-a)" = "$(cd "$work/snapshot" && pwd -P)" ] \
