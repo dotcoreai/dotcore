@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SecretValue } from "@/components/ui/secret-value";
 import * as clipboard from "@/lib/clipboard";
+import { productionTiming, setTiming } from "@/lib/timing";
+import { useFakeTimersWithWaits } from "@/test/fake-timers";
 import { setupUser } from "@/test/user";
 
 const SECRET = "hunter2-sentinel";
@@ -37,6 +39,8 @@ describe("SecretValue", () => {
   });
 
   it("stays masked and says so when the value can't be read", async () => {
+    setTiming(productionTiming);
+    useFakeTimersWithWaits();
     const user = setupUser();
     readValue.mockRejectedValue(new Error("manager stopped"));
     render(<SecretValue label="Password" readValue={readValue} />);
@@ -46,6 +50,7 @@ describe("SecretValue", () => {
     expect(await screen.findByRole("status")).toHaveTextContent(
       "Could not reveal Password. Try again.",
     );
+    expect(screen.getByText("••••••••")).toBeVisible();
     expect(screen.getByRole("button", { name: "Reveal Password" })).toHaveAttribute(
       "aria-pressed",
       "false",
