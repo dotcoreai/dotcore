@@ -2870,6 +2870,75 @@ fn first_launch(site: &Path) -> Command {
 }
 
 #[test]
+fn launcher_saves_open_access_once_for_an_existing_site_without_a_policy() {
+    for explicit in [false, true] {
+        let fixture = TemporarySite::new();
+        let site = fixture.site_path();
+        let declaration = std::fs::read(site.join("site.yaml")).expect("site");
+        std::fs::remove_file(site.join("access/users.json")).expect("remove fixture account");
+        let mut command = first_launch(site);
+        if explicit {
+            command.arg("--no-auth");
+            detach_from_controlling_terminal(&mut command);
+            let output = command.output().expect("launch");
+            assert!(output.status.success(), "{}", text(&output.stderr));
+            assert!(!text(&output.stderr).contains("ignored"));
+        } else {
+            let run = run_in_pty(
+                command,
+                Session::new([
+                    Step::Wait("Start without authentication?"),
+                    Step::Send(b"yes\n"),
+                ]),
+            )
+            .expect("terminal");
+            assert_eq!(run.code(), Some(0), "{}", run.session());
+            assert!(run.session().contains("Anyone who can reach"));
+        }
+        assert!(
+            dotcore::StoppedSiteAccess::open(site)
+                .expect("access")
+                .authentication_disabled()
+        );
+        let again = run_in_pty(first_launch(site), Session::new([])).expect("restart");
+        assert_eq!(again.code(), Some(0), "{}", again.session());
+        assert!(!again.session().contains("Start without authentication?"));
+        assert_eq!(
+            std::fs::read(site.join("site.yaml")).expect("site"),
+            declaration
+        );
+    }
+}
+
+#[test]
+fn launcher_open_request_preserves_protected_and_invalid_accounts() {
+    let fixture = TemporarySite::new();
+    let site = fixture.site_path();
+    let users = site.join("access/users.json");
+    for damage in [
+        None,
+        Some("{"),
+        Some(r#"{"users":[],"authentication_disabled":false}"#),
+    ] {
+        if let Some(content) = damage {
+            std::fs::write(&users, content).expect("damage fixture");
+        }
+        let before = std::fs::read(&users).expect("account");
+        let mut command = first_launch(site);
+        command.arg("--no-auth");
+        detach_from_controlling_terminal(&mut command);
+        let output = command.output().expect("launch");
+        if damage.is_some() {
+            assert_eq!(output.status.code(), Some(1));
+        } else {
+            assert!(output.status.success());
+            assert!(text(&output.stderr).contains("ignored"));
+        }
+        assert_eq!(std::fs::read(&users).expect("account"), before);
+    }
+}
+
+#[test]
 fn guided_first_launch_honors_auth_and_warns_before_default_open_setup() {
     let fixture = TemporarySite::empty();
     let site = fixture.root.join("guided-site");

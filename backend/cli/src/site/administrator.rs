@@ -165,19 +165,31 @@ pub(super) fn setup_after_write(
     })
 }
 
-/// Offers to set up a stopped, protected site with no administrator. Without a terminal, names
-/// the command instead. An open site is left alone.
+/// How to handle an existing site during conditional setup.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum ExistingAccess {
+    Keep,
+    OfferChoice,
+    RequestOpen,
+    RequireAuth,
+}
+
+/// Offers local setup when the site has no saved access choice. Existing policies stay intact.
 pub(super) fn offer(
     site_dir: &Path,
     can_ask: bool,
-    require_auth: bool,
+    intent: ExistingAccess,
     verbose: bool,
     terminal: &mut dyn Terminal,
     input: &mut dyn BufRead,
 ) -> anyhow::Result<()> {
     let mut access = match StoppedSiteAccess::open(site_dir) {
         Ok(access) => access,
-        Err(error) if require_auth => return Err(access_failure(error, site_dir)),
+        Err(error)
+            if intent == ExistingAccess::RequireAuth || intent == ExistingAccess::RequestOpen =>
+        {
+            return Err(access_failure(error, site_dir));
+        }
         Err(AccessStoreError::SiteRunning) => return Ok(()),
         Err(error) => {
             let error = access_failure(error, site_dir);
@@ -191,15 +203,33 @@ pub(super) fn offer(
             return Ok(());
         }
     };
-    if require_auth && access.authentication_disabled() {
+    if intent == ExistingAccess::RequireAuth && access.authentication_disabled() {
         bail!("this site is open; run {SET_COMMAND} with the site stopped to enable sign-in");
     }
     if access.authentication_disabled() || access.has_administrator() {
+        if intent == ExistingAccess::RequestOpen && access.has_administrator() {
+            warn_retained_access();
+        }
         return Ok(());
     }
+
+    let open = if intent == ExistingAccess::OfferChoice && can_ask {
+        terminal.prompt_context(&Message::Warning(
+            "No sign-in settings found. Anyone who can reach an open site can manage it and use its models.".to_owned(),
+        ))?;
+        terminal.confirm(&ConfirmPrompt::new("Start without authentication?", true))?
+    } else {
+        intent == ExistingAccess::RequestOpen
+    };
+    if open {
+        return access
+            .disable_authentication()
+            .map_err(|error| access_failure(error, site_dir));
+    }
+
     let create = can_ask
         && terminal.confirm(&ConfirmPrompt::new(
-            "This site cannot start without an administrator. Create one now?",
+            "This site has no administrator. Create one now?",
             true,
         ))?;
     if create {
@@ -409,7 +439,7 @@ mod tests {
     use dotcore::StoppedSiteAccess;
     use dotcore_domain::deployment::secret::SecretValue;
 
-    use super::{AdministratorPlan, SetupOutcome, offer};
+    use super::{AdministratorPlan, ExistingAccess, SetupOutcome, offer};
     use crate::{
         site::test_support::SiteRoot,
         terminal::{ScriptedAnswer, ScriptedPrompt, ScriptedTerminal, TerminalCondition},
@@ -626,7 +656,7 @@ mod tests {
         offer(
             &asked.root,
             true,
-            false,
+            ExistingAccess::Keep,
             false,
             &mut terminal,
             &mut Cursor::new(Vec::new()),
@@ -639,7 +669,7 @@ mod tests {
         offer(
             &declined.root,
             true,
-            false,
+            ExistingAccess::Keep,
             false,
             &mut terminal,
             &mut Cursor::new(Vec::new()),
@@ -652,7 +682,7 @@ mod tests {
         offer(
             &unattended.root,
             false,
-            false,
+            ExistingAccess::Keep,
             false,
             &mut terminal,
             &mut Cursor::new(Vec::new()),

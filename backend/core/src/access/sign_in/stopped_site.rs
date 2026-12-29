@@ -65,7 +65,7 @@ impl StoppedSiteAccess {
         self.account.authentication_disabled
     }
 
-    /// Records the decision to leave a newly created site open.
+    /// Saves the local operator's choice to run a site without sign-in.
     /// Refuses an existing administrator or an account awaiting repair.
     pub fn disable_authentication(&mut self) -> Result<(), AccessStoreError> {
         if self.requires_recovery() {

@@ -33,6 +33,10 @@ Run `dotcore` to set up and start your site, the group of machines Dotcore manag
 
 To require sign-in from the start, run `dotcore --auth` instead. The wizard asks you to create an administrator. If the site is already open, this command stops before starting it. [Enable sign-in](#security) on the stopped site first.
 
+If your site predates sign-in, choose whether to start without authentication. You can also run
+`dotcore --no-auth` to save that choice. This keeps your deployments and never disables an existing
+administrator. If you expected a protected site, restore your account instead.
+
 Open the console at the address it prints. **Get started** is the quickest way to your first model.
 
 ## Add this machine to a site
