@@ -70,6 +70,10 @@ pub(crate) enum StartedContextReadError {
     #[error("engine started context is unavailable and the engine needs it to serve")]
     Required(#[source] anyhow::Error),
 
+    /// A finished start reported a different number of serving slots than the launch requires.
+    #[error("engine started with {started} serving slots instead of {requested}")]
+    ServingSlotsMismatch { started: u64, requested: u64 },
+
     /// The report is missing or unreadable; the deployment serves without a started context.
     #[error("engine started context is unavailable")]
     Unavailable(#[source] anyhow::Error),

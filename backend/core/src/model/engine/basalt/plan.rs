@@ -42,15 +42,17 @@ use crate::inference::memory_mode::MemoryMode;
 
 pub(super) const PLAN_FORMAT_VERSION: u32 = 1;
 pub(super) const MODEL_BINDING_ID: &str = "model";
+// TODO: Size additional routed KV precisions and host-resident modes before exposing them.
 /// KV cache precisions a KV cache precision option may offer, as Basalt names its KV cache types.
 /// The engine takes others with their own accuracy and attention trade-offs.
 pub(super) const KV_CACHE_PRECISIONS: [&str; 2] = ["int8", "fp16"];
 /// KV cache types the dense Glimmer pack can use.
 pub(super) const DENSE_KV_CACHE_PRECISIONS: [&str; 4] = ["int8", "fp16", "fp8", "nvfp4"];
-/// Release whose image carries the Glimmer engine.
+/// Release with the qualified dense Glimmer pack path.
 pub(super) const GLIMMER_RELEASE_ID: &str = "basalt-0-11-0";
-/// Most draft tokens an MTP window holds: Basalt verifies at most 8 tokens a step, the last accepted
-/// one and up to 7 drafts.
+const GENERAL_RELEASE_ID: &str = "basalt-0-12-0";
+// TODO: Size wider drafting windows and validate them per release before exposing them.
+/// Most draft tokens supported on every routed release, not counting the accepted token.
 pub(super) const MAXIMUM_MTP_DRAFT_TOKENS: u64 = 7;
 /// Initializes the server process tree for images without a dedicated launcher.
 const INIT_BINARY: &str = "tini";
@@ -77,10 +79,7 @@ pub(crate) fn translate(
     if !valid_fixed_settings(fixed) {
         return Err(BasaltPlanError::InvalidResolvedState);
     }
-    let release_id = snapshot
-        .engine_artifact
-        .as_ref()
-        .map_or("", |artifact| artifact.engine_release_id.as_str());
+    let release_id = release_id(snapshot);
     if fixed.dense_pack != (release_id == GLIMMER_RELEASE_ID) {
         return Err(BasaltPlanError::IncompatibleRelease {
             release_id: release_id.to_owned(),
@@ -108,10 +107,9 @@ pub(crate) fn translate(
     check_total_context(snapshot, mode, context_per_request, parallel_requests)?;
     let options = selected_options(snapshot, state, fixed.dense_pack)?;
 
-    let mut arguments = if fixed.dense_pack {
-        literals(["dotcore-basalt", "serve", "--model"])
-    } else {
-        literals([INIT_BINARY, "--", SERVER_BINARY, "serve", "--model"])
+    let mut arguments = match release_id {
+        GLIMMER_RELEASE_ID | GENERAL_RELEASE_ID => literals(["dotcore-basalt", "serve", "--model"]),
+        _ => literals([INIT_BINARY, "--", SERVER_BINARY, "serve", "--model"]),
     };
     arguments.push(binding(MODEL_BINDING_ID));
     arguments.extend(literals([
@@ -231,6 +229,22 @@ pub(crate) fn validate_snapshot(
         return Err(BasaltPlanError::NonCanonicalPlan);
     }
     Ok(())
+}
+
+/// Returns the requested slot count when the release's loaded status must confirm it.
+pub(super) fn required_serving_slots(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+) -> Result<Option<u64>, BasaltPlanError> {
+    (release_id(snapshot) == GENERAL_RELEASE_ID)
+        .then(|| positive_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID))
+        .transpose()
+}
+
+fn release_id(snapshot: &ResolvedLocalModelDeploymentSnapshot) -> &str {
+    snapshot
+        .engine_artifact
+        .as_ref()
+        .map_or("", |artifact| artifact.engine_release_id.as_str())
 }
 
 /// Selects the context pool the launch plan starts, so readiness checks the same guarantee.
@@ -705,13 +719,37 @@ mod tests {
     }
 
     #[test]
-    fn a_dense_pack_cannot_run_under_the_older_release_override() {
-        let mut local = dense_snapshot(false, Drafting::Dflash);
+    fn the_general_candidate_uses_the_storage_owner_launcher_with_the_same_routed_flags() {
+        let mut local = local(local_model_snapshot("fixture"));
         local.engine_artifact.as_mut().unwrap().engine_release_id = "basalt-0-7-3".to_owned();
+        let default = argv(&translate(&local).expect("default plan"));
 
+        local.engine_artifact.as_mut().unwrap().engine_release_id = "basalt-0-12-0".to_owned();
+        refresh_launch_plan(&mut local);
+        let candidate = argv(local.desired_launch_plan.as_ref().unwrap());
+
+        assert_eq!(default[..3], ["tini", "--", "basalt"]);
+        assert_eq!(candidate[0], "dotcore-basalt");
+        assert_eq!(candidate[1..], default[3..]);
+        validate_snapshot(&local).expect("canonical candidate plan");
+    }
+
+    #[test]
+    fn release_overrides_cannot_mix_the_general_and_glimmer_pack_paths() {
+        let mut dense = dense_snapshot(false, Drafting::Dflash);
+        for release in ["basalt-0-7-3", "basalt-0-12-0"] {
+            dense.engine_artifact.as_mut().unwrap().engine_release_id = release.to_owned();
+            assert!(matches!(
+                translate(&dense),
+                Err(BasaltPlanError::IncompatibleRelease { release_id }) if release_id == release
+            ));
+        }
+
+        let mut routed = local(local_model_snapshot("fixture"));
+        routed.engine_artifact.as_mut().unwrap().engine_release_id = GLIMMER_RELEASE_ID.to_owned();
         assert!(matches!(
-            translate(&local),
-            Err(BasaltPlanError::IncompatibleRelease { .. })
+            translate(&routed),
+            Err(BasaltPlanError::IncompatibleRelease { release_id }) if release_id == GLIMMER_RELEASE_ID
         ));
     }
 
