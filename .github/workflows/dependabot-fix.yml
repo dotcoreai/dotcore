@@ -53,6 +53,9 @@ jobs:
             edit
             write
           prompt: |
+            Follow `.github/prompts/dotbot.md` for context and attribution.
+            Footer: 🤖 dotbot · [${{ github.workflow }}](https://github.com/${{ github.repository }}/blob/${{ github.workflow_sha }}/.github/workflows/dependabot-fix.yml) · [Run #${{ github.run_number }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }})
+
             Use gh to find the Dependabot PR for this failed CI run. Confirm it's open
             in this repository against main, still at the failing commit, and the failure
             hasn't been superseded. Skip existing fixes and commits already reported as

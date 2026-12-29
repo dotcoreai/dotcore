@@ -54,6 +54,9 @@ jobs:
             ls
             bash
           prompt: |
+            Follow `.github/prompts/dotbot.md` for context and attribution.
+            Footer: 🤖 dotbot · [${{ github.workflow }}](https://github.com/${{ github.repository }}/blob/${{ github.workflow_sha }}/.github/workflows/check-engine-updates.yaml) · [Run #${{ github.run_number }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }})
+
             Check every catalog engine for upstream updates. Should Dotcore upgrade,
             why, and what would it take? Use your judgment about where to dig deeper.
 
