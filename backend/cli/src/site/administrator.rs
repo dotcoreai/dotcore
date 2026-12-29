@@ -170,12 +170,14 @@ pub(super) fn setup_after_write(
 pub(super) fn offer(
     site_dir: &Path,
     can_ask: bool,
+    require_auth: bool,
     verbose: bool,
     terminal: &mut dyn Terminal,
     input: &mut dyn BufRead,
 ) -> anyhow::Result<()> {
     let mut access = match StoppedSiteAccess::open(site_dir) {
         Ok(access) => access,
+        Err(error) if require_auth => return Err(access_failure(error, site_dir)),
         Err(AccessStoreError::SiteRunning) => return Ok(()),
         Err(error) => {
             let error = access_failure(error, site_dir);
@@ -189,6 +191,9 @@ pub(super) fn offer(
             return Ok(());
         }
     };
+    if require_auth && access.authentication_disabled() {
+        bail!("this site is open; run {SET_COMMAND} with the site stopped to enable sign-in");
+    }
     if access.authentication_disabled() || access.has_administrator() {
         return Ok(());
     }
@@ -627,6 +632,7 @@ mod tests {
             &asked.root,
             true,
             false,
+            false,
             &mut terminal,
             &mut Cursor::new(Vec::new()),
         )
@@ -639,6 +645,7 @@ mod tests {
             &declined.root,
             true,
             false,
+            false,
             &mut terminal,
             &mut Cursor::new(Vec::new()),
         )
@@ -649,6 +656,7 @@ mod tests {
         let mut terminal = ScriptedTerminal::new(TerminalCondition::NonInteractive, []);
         offer(
             &unattended.root,
+            false,
             false,
             false,
             &mut terminal,

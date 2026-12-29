@@ -2838,10 +2838,7 @@ fn site_init_interactive_and_noninteractive_conflict_at_parse_time() {
     assert!(text(&output.stderr).contains("cannot be used with"));
 }
 
-#[test]
-fn guided_first_launch_defaults_to_open_access_and_warns_before_confirmation() {
-    let fixture = TemporarySite::empty();
-    let site = fixture.root.join("guided-site");
+fn first_launch(site: &Path) -> Command {
     let mut command = dotc();
     command
         .args([
@@ -2852,7 +2849,7 @@ fn guided_first_launch_defaults_to_open_access_and_warns_before_confirmation() {
             "--from-launcher",
             "--site-dir",
         ])
-        .arg(&site)
+        .arg(site)
         .args([
             "--host",
             "127.0.0.1",
@@ -2865,6 +2862,14 @@ fn guided_first_launch_defaults_to_open_access_and_warns_before_confirmation() {
         ])
         .clear_test_environment()
         .env("TERM", "dumb");
+    command
+}
+
+#[test]
+fn guided_first_launch_honors_auth_and_warns_before_default_open_setup() {
+    let fixture = TemporarySite::empty();
+    let site = fixture.root.join("guided-site");
+    let command = first_launch(&site);
 
     let steps = [
         Step::Wait("Anyone who can reach"),
@@ -2873,12 +2878,30 @@ fn guided_first_launch_defaults_to_open_access_and_warns_before_confirmation() {
     ];
     let run = run_in_pty(command, Session::new(steps)).expect("pseudo-terminal available");
     assert_eq!(run.code(), Some(0), "{}", run.session());
-    assert!(run.session().contains("--auth"));
+    assert!(run.session().contains("dotcore --auth"));
     assert!(
         dotcore::StoppedSiteAccess::open(&site)
             .expect("open site")
             .authentication_disabled()
     );
+
+    let protected = fixture.root.join("protected");
+    let mut command = first_launch(&protected);
+    command.arg("--auth");
+    let steps = [
+        Step::Wait("Write this site configuration?"),
+        Step::Send(b"yes\n"),
+        Step::Wait("Administrator username"),
+        Step::Send(b"admin\n"),
+    ];
+    let session =
+        Session::new(steps.into_iter().chain(ADMINISTRATOR_PROMPTS)).with_stdin(Stdin::Null);
+    let run = run_in_pty(command, session).expect("pseudo-terminal available");
+    assert_eq!(run.code(), Some(0), "{}", run.session());
+    assert!(!run.session().contains("Authentication will be off"));
+    let access = dotcore::StoppedSiteAccess::open(&protected).expect("protected site");
+    assert!(access.has_administrator());
+    assert!(!access.authentication_disabled());
 }
 
 #[test]
@@ -6162,6 +6185,12 @@ fn yaml_site_commands_print_one_document_each() {
             }
         );
     }
+    let refused = site_command(&["init", "--if-missing", "--from-launcher", "--auth"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(text(&refused.stderr).contains("dotc site administrator"));
+    assert!(authentication_disabled());
     let protected = site_administrator(&site_dir, "fixture password long\n");
     assert_eq!(
         protected.status.code(),
@@ -6175,8 +6204,14 @@ fn yaml_site_commands_print_one_document_each() {
         .expect("run site init again");
     assert!(!authentication_disabled());
     assert!(!text(&kept.stderr).contains(OPEN_WARNING));
+    let restart = site_command(&["init", "--if-missing", "--from-launcher", "--auth"])
+        .output()
+        .unwrap();
+    assert!(restart.status.success(), "{}", text(&restart.stderr));
+    assert!(!authentication_disabled());
     for flags in [
         &["init", "--no-auth"][..],
+        &["init", "--if-missing", "--from-launcher", "--no-auth"],
         &["init", "--replace", "--no-auth"],
     ] {
         let output = site_command(flags).output().unwrap();

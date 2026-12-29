@@ -50,6 +50,7 @@ pub(super) async fn initialize(
     let configuration = &arguments.configuration;
     let explicit_access =
         configuration.no_auth || AdministratorPlan::protection_requested(configuration);
+    let require_auth = arguments.from_launcher && configuration.auth;
     if arguments.if_missing {
         let writer = InitialSiteInputWriter::new(validator(location.catalog_dir.as_deref()));
         match writer
@@ -58,7 +59,7 @@ pub(super) async fn initialize(
         {
             InitialSitePresence::Missing => {}
             InitialSitePresence::Initialized => {
-                if explicit_access {
+                if explicit_access && !require_auth {
                     administrator::warn_retained_access();
                 }
                 let can_ask =
@@ -66,6 +67,7 @@ pub(super) async fn initialize(
                 administrator::offer(
                     site_dir,
                     can_ask,
+                    require_auth,
                     verbose,
                     &mut LazyTerminal::new(),
                     &mut std::io::stdin().lock(),
@@ -91,7 +93,13 @@ pub(super) async fn initialize(
     if let CollectionMode::Guided { terminal } = &mut mode
         && plan == AdministratorPlan::DisableAuthentication
     {
-        terminal.prompt_context(&Message::Warning(administrator::OPEN_WARNING.to_owned()))?;
+        let warning = if arguments.from_launcher {
+            "Authentication will be off. Anyone who can reach this site can manage it and use its models. \
+             Cancel setup and run dotcore --auth to require sign-in."
+        } else {
+            administrator::OPEN_WARNING
+        };
+        terminal.prompt_context(&Message::Warning(warning.to_owned()))?;
     }
     let warn_after_write = matches!(mode, CollectionMode::Arguments)
         && !arguments.configuration.no_auth
@@ -114,6 +122,8 @@ pub(super) async fn initialize(
         if warn_after_write {
             administrator::warn_open();
         }
+    } else if require_auth {
+        anyhow::bail!("site setup changed while starting; run dotcore --auth again");
     } else if explicit_access {
         administrator::warn_retained_access();
     }
