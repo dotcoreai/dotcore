@@ -330,10 +330,13 @@ fn ask_and_set(
         ask_username(terminal)?
     };
     loop {
-        let password = terminal.secret(&InputPrompt::new(
-            "Administrator password (hidden, 15 characters at least)",
-        ))?;
-        if password != terminal.secret(&InputPrompt::new("Repeat the password (hidden)"))? {
+        let password = terminal.secret(
+            &InputPrompt::new("Administrator password (at least 5 characters)")
+                .with_masked_typing(),
+        )?;
+        if password
+            != terminal.secret(&InputPrompt::new("Repeat the password").with_masked_typing())?
+        {
             terminal.prompt_context(&Message::Warning("The passwords differ".to_owned()))?;
             continue;
         }
@@ -415,11 +418,11 @@ mod tests {
     const PASSWORD: &str = "correct horse battery";
 
     #[test]
-    fn guided_setup_asks_again_after_a_mismatch_and_a_short_password() {
+    fn guided_setup_retries_mismatched_and_short_passwords_then_accepts_five_characters() {
         let site = manager_site();
         let mut answered = vec![ScriptedAnswer::Input("owner".to_owned())];
         answered.extend(answers(&[
-            PASSWORD, "other", "short", "short", PASSWORD, PASSWORD,
+            PASSWORD, "other", "four", "four", "short", "short",
         ]));
         let mut terminal = ScriptedTerminal::interactive(answered);
 
@@ -494,18 +497,13 @@ mod tests {
     }
 
     #[test]
-    fn scripted_setup_refuses_a_short_or_missing_password_without_an_account() {
+    fn scripted_setup_refuses_a_blank_or_missing_password_without_an_account() {
         let site = manager_site();
         let mut terminal = ScriptedTerminal::new(TerminalCondition::NonInteractive, []);
         let plan = AdministratorPlan::Stdin { name: None };
 
-        let short = setup(
-            &site.root,
-            &plan,
-            &mut terminal,
-            &mut Cursor::new("short\n"),
-        )
-        .expect_err("short");
+        let blank =
+            setup(&site.root, &plan, &mut terminal, &mut Cursor::new("\n")).expect_err("blank");
         let missing = setup(
             &site.root,
             &plan,
@@ -514,10 +512,7 @@ mod tests {
         )
         .expect_err("missing");
 
-        assert!(
-            format!("{short:#}").contains("a password must be 15 to"),
-            "{short:#}"
-        );
+        assert!(format!("{blank:#}").contains("standard input"), "{blank:#}");
         assert!(
             format!("{missing:#}").contains("standard input"),
             "{missing:#}"

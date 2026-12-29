@@ -2253,18 +2253,22 @@ fn site_administrator(site_dir: &Path, stdin: &str) -> std::process::Output {
 }
 
 #[test]
-fn site_administrator_sets_the_password_from_stdin_and_refuses_a_running_site_or_a_short_one() {
+fn site_administrator_accepts_a_short_password_from_stdin_and_refuses_a_running_site() {
     let site = TemporarySite::new();
     let before = dotcore::StoppedSiteAccess::open(site.site_path())
         .expect("open")
         .has_administrator();
     assert!(before);
 
-    let short = site_administrator(site.site_path(), "short\n");
-    assert_eq!(short.status.code(), Some(1), "{}", text(&short.stderr));
-    assert!(text(&short.stderr).contains("a password must be 15 to"));
+    let blank = site_administrator(site.site_path(), "\n");
+    assert_eq!(blank.status.code(), Some(1), "{}", text(&blank.stderr));
+    assert!(text(&blank.stderr).contains("expected the administrator password"));
 
-    let changed = site_administrator(site.site_path(), "another password long\n");
+    let short = site_administrator(site.site_path(), "four\n");
+    assert_eq!(short.status.code(), Some(1));
+    assert!(text(&short.stderr).contains("a password must be 5 to 1024 characters"));
+
+    let changed = site_administrator(site.site_path(), "short\n");
     assert_eq!(changed.status.code(), Some(0), "{}", text(&changed.stderr));
     assert!(text(&changed.stderr).contains("Administrator saved; every session ended"));
 
@@ -2379,8 +2383,8 @@ fn site_administrator_repairs_only_damaged_records_after_an_explicit_request() {
         assert!(text(&output.stderr).contains("dotc site administrator"));
         assert_eq!(std::fs::read(&users).expect("untouched"), damage);
 
-        let short = site_administrator(site.site_path(), "short\n");
-        assert_eq!(short.status.code(), Some(1));
+        let oversized = site_administrator(site.site_path(), &"x".repeat(1025));
+        assert_eq!(oversized.status.code(), Some(1));
         assert_eq!(std::fs::read(&users).expect("untouched"), damage);
 
         let repaired = site_administrator(site.site_path(), "replacement password\n");
@@ -3055,6 +3059,8 @@ fn rich_guided_golden_path_is_driven_by_arrow_keys_and_keeps_process_streams_exa
         "✔ Node name · Test node".to_owned(),
         "✔ Applications · simulated".to_owned(),
         "✔ Write this site configuration? · yes".to_owned(),
+        "✔ Administrator password (at least 5 characters) · hidden".to_owned(),
+        "✔ Repeat the password · hidden".to_owned(),
     ] {
         assert!(
             run.screen().contains(&answer),
@@ -8235,11 +8241,13 @@ const KEY_ENTER: &[u8] = b"\r";
 const KEY_ESC: &[u8] = b"\x1b";
 const KEY_CTRL_C: &[u8] = b"\x03";
 
-const ADMINISTRATOR_PROMPTS: [Step; 4] = [
+const ADMINISTRATOR_PROMPTS: [Step; 6] = [
     Step::Wait("Administrator password"),
-    Step::Send(b"fixture password long\n"),
+    Step::Send(b"fixture password long"),
+    Step::Send(KEY_ENTER),
     Step::Wait("Repeat the password"),
-    Step::Send(b"fixture password long\n"),
+    Step::Send(b"fixture password long"),
+    Step::Send(KEY_ENTER),
 ];
 
 /// Builds a guided `site init` for a rich (`xterm-256color`) terminal with fixed identities.

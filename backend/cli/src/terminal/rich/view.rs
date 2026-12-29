@@ -495,6 +495,7 @@ impl View for ConfirmView<'_> {
 pub(super) struct InputView<'a> {
     prompt: &'a InputPrompt,
     value: String,
+    masked: bool,
 }
 
 impl<'a> InputView<'a> {
@@ -503,6 +504,14 @@ impl<'a> InputView<'a> {
         Self {
             prompt,
             value: String::new(),
+            masked: false,
+        }
+    }
+
+    pub(super) fn masked(prompt: &'a InputPrompt) -> Self {
+        Self {
+            masked: true,
+            ..Self::new(prompt)
         }
     }
 }
@@ -528,9 +537,13 @@ impl View for InputView<'_> {
         let area = frame.area();
         // The last column stays free for the cursor after the text.
         let room = usize::from(area.width).saturating_sub(prefix_width + 1);
-        let shown = tail(&self.value, room);
+        let shown = if self.masked {
+            "•".repeat(self.value.chars().count().min(room))
+        } else {
+            tail(&self.value, room)
+        };
         let column = prefix_width + Span::raw(shown.as_str()).width();
-        if self.value.is_empty() {
+        if self.value.is_empty() && !self.masked {
             spans.push(Span::styled(
                 self.prompt.default().unwrap_or_default().to_owned(),
                 theme.hint(),
@@ -553,6 +566,7 @@ impl View for InputView<'_> {
             KeyCode::Backspace => {
                 self.value.pop();
             }
+            KeyCode::Enter if self.masked => return Step::Done(std::mem::take(&mut self.value)),
             KeyCode::Enter => return Step::Done(self.prompt.resolve(self.value.clone())),
             KeyCode::Esc => return Step::Cancel,
             _ => {}
@@ -561,7 +575,11 @@ impl View for InputView<'_> {
     }
 
     fn answer_text(&self, output: &String) -> String {
-        output.clone()
+        if self.masked {
+            "hidden".to_owned()
+        } else {
+            output.clone()
+        }
     }
 }
 
@@ -965,6 +983,27 @@ mod tests {
         assert_eq!(view.on_key(key_event(KeyCode::Enter)), Step::Done(false));
         assert_eq!(view.on_key(key_event(KeyCode::Char('x'))), Step::Continue);
         assert_eq!(view.answer_text(&false), "no");
+    }
+
+    #[test]
+    fn password_masks_each_character_and_never_repeats_the_answer() {
+        let prompt = InputPrompt::new("Password");
+        let mut view = InputView::masked(&prompt);
+        for character in ['é', 'x'] {
+            view.on_key(key_event(KeyCode::Char(character)));
+        }
+        draw(&mut view, Theme::new(false), 16, 1)
+            .backend()
+            .assert_buffer_lines(["? Password › •• "]);
+        view.on_key(key_event(KeyCode::Backspace));
+        draw(&mut view, Theme::new(false), 16, 1)
+            .backend()
+            .assert_buffer_lines(["? Password › •  "]);
+        assert_eq!(
+            view.on_key(key_event(KeyCode::Enter)),
+            Step::Done("é".to_owned())
+        );
+        assert_eq!(view.answer_text(&"é".to_owned()), "hidden");
     }
 
     #[test]
