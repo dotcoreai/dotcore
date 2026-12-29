@@ -2,9 +2,13 @@
 help:
   @just --list
 
-# Lint the GitHub workflows with actionlint, without changing files.
-lint:
+# Lint the GitHub workflows and test the Dependabot fixer, without changing files.
+lint: test-fixer
   cd .. && actionlint
+
+# Test the Dependabot fixer without GitHub writes or model calls.
+test-fixer:
+  cd .. && python3 -B -m unittest discover -s ci -p test_dependabot_fix.py
 
 # Update the actions lockfile after changing a `uses:` line or adding a workflow; needs `gh` with the gh-actions-lock extension.
 lock:
