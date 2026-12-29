@@ -167,8 +167,30 @@ describe("RouteDetails sleeping member policy", () => {
   });
 });
 
+describe("RouteDetails access", () => {
+  it.each([
+    { openSite: false, allowAnonymous: false, expected: "Required" },
+    { openSite: false, allowAnonymous: true, expected: "Not required" },
+    { openSite: true, allowAnonymous: false, expected: "Not required" },
+  ])(
+    "shows API key: $expected for openSite=$openSite, allowAnonymous=$allowAnonymous",
+    ({ openSite, allowAnonymous, expected }) => {
+      const selected = view();
+      selected.route!.allowAnonymous = allowAnonymous;
+      render(
+        <ConsoleAccessContext value={openSite ? null : undefined}>
+          <RouteDetails deploymentMentions={new Map()} view={selected} />
+        </ConsoleAccessContext>,
+      );
+
+      const details = screen.getByRole("region", { name: "Details" });
+      expect(within(details).getByText("API key").nextElementSibling).toHaveTextContent(expected);
+    },
+  );
+});
+
 describe("RouteDetails shares", () => {
-  it("lists the route's shares before Details, with Share in the header", async () => {
+  it("lists the route's shares after Details, with Share in the header", async () => {
     const user = setupUser();
     const onShare = vi.fn();
     render(
@@ -192,7 +214,7 @@ describe("RouteDetails shares", () => {
       within(inspector)
         .getAllByRole("region")
         .map((section) => within(section).getByRole("heading", { level: 2 }).textContent),
-    ).toEqual(["Routing", "Shares", "Details"]);
+    ).toEqual(["Routing", "Details", "Shares"]);
     expect(screen.getByRole("link", { name: "Sam" })).toHaveAttribute(
       "href",
       "/routes?panel=shares%2Fshare%3Ashare-1",
@@ -238,7 +260,7 @@ describe("RouteInspector", () => {
     const examples = buildModelConnectionExamples(origin, "route/model-alpha");
     render(<RouteConnectionView name="route/model-alpha" />);
     expect(screen.getByTestId("route-connection-view")).toHaveTextContent("route/model-alpha");
-    expect(screen.getByTestId("route-connection-view")).toHaveTextContent(
+    expect(screen.getByTestId("route-connection-view")).not.toHaveTextContent(
       "Replace YOUR_API_KEY with a key from the API keys page.",
     );
     // The section and its code block share the label, so the block is addressed by element.
@@ -255,7 +277,7 @@ describe("RouteInspector", () => {
     expect(examples.opencodeCommand).toBe("dotc code opencode --model route/model-alpha");
     expect(examples.piCommand).toBe("dotc code pi --model route/model-alpha");
     expect(examples.codexCommand).toBe("dotc code codex --model route/model-alpha");
-    expect(screen.getAllByText("Run coding agents on the site manager.")).toHaveLength(1);
+    expect(screen.queryByText("Run coding agents on the site manager.")).toBeNull();
   });
 
   it("omits the key for an open route on a protected site", () => {

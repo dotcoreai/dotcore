@@ -167,7 +167,7 @@ describe("OverviewSidebar routes and machines", () => {
       within(sidebar)
         .getAllByRole("region")
         .map((section) => within(section).getByRole("heading", { level: 2 }).textContent),
-    ).toEqual(["Routing", "Requests", "Shares", "Details"]);
+    ).toEqual(["Routing", "Requests", "Details", "Shares"]);
     const actions = await inspectorActionList(
       user,
       within(sidebar).getByTestId("inspector-footer"),

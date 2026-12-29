@@ -140,6 +140,7 @@ export function RouteDetails({
   view: InferenceRouteView;
 }) {
   const route = view.route!;
+  const requiresKey = useRouteRequiresKey(route.allowAnonymous);
   const availability = view.availability;
   const { servingGroupIndex } = projectRouteHealth(view);
   const unavailableReasons =
@@ -188,10 +189,10 @@ export function RouteDetails({
           routeId={route.inferenceRouteId}
         />
       ) : null}
-      {shares ? <SharesSection onShare={onShare} shares={shares} /> : null}
       <section aria-labelledby="route-details-heading">
         <InspectorSectionHeader headingId="route-details-heading" title="Details" />
         <DetailList>
+          <Detail label="API key" value={requiresKey ? "Required" : "Not required"} />
           {route.sleepingMemberPolicy === SleepingMemberPolicy.WAIT_FOR_WAKE ? (
             <Detail label={sleepingMemberPolicyLabel} value={waitForWakeTitle} />
           ) : null}
@@ -200,6 +201,7 @@ export function RouteDetails({
           <Detail label="Route ID" value={route.inferenceRouteId} />
         </DetailList>
       </section>
+      {shares ? <SharesSection onShare={onShare} shares={shares} /> : null}
     </div>
   );
 }
@@ -328,6 +330,10 @@ function StatusLabel({ slot, status }: { slot: string; status: StatusProjection 
   );
 }
 
+function useRouteRequiresKey(allowAnonymous = false) {
+  return useContext(ConsoleAccessContext) !== null && !allowAnonymous;
+}
+
 export function RouteConnectionView({
   name,
   allowAnonymous,
@@ -336,7 +342,7 @@ export function RouteConnectionView({
   allowAnonymous?: boolean;
 }) {
   const origin = consoleInferenceOrigin();
-  const requiresKey = useContext(ConsoleAccessContext) !== null && !allowAnonymous;
+  const requiresKey = useRouteRequiresKey(allowAnonymous);
   const examples = buildModelConnectionExamples(origin, name, requiresKey);
 
   return (
@@ -347,7 +353,6 @@ export function RouteConnectionView({
           <Detail label="Route name" value={name} />
           <Detail label="Inference API origin" value={origin} />
         </DetailList>
-        <p className="mt-3 text-sm text-muted-foreground">Run coding agents on the site manager.</p>
       </section>
       {[
         ["OpenCode", examples.opencodeCommand],
@@ -356,27 +361,13 @@ export function RouteConnectionView({
       ].map(([label, command]) => (
         <ConnectionExample key={label} label={label} value={command} />
       ))}
-      <ConnectionExample label="curl example" value={examples.curl}>
-        {requiresKey ? (
-          <>
-            Replace <code>YOUR_API_KEY</code> with a key from the API keys page.
-          </>
-        ) : null}
-      </ConnectionExample>
+      <ConnectionExample label="curl example" value={examples.curl} />
     </div>
   );
 }
 
 /** One copyable client example as a section, its copy control in the section's action slot. */
-function ConnectionExample({
-  label,
-  value,
-  children,
-}: {
-  label: string;
-  value: string;
-  children?: React.ReactNode;
-}) {
+function ConnectionExample({ label, value }: { label: string; value: string }) {
   const headingId = `route-connect-${headingSlug(label)}-heading`;
 
   return (
@@ -386,7 +377,6 @@ function ConnectionExample({
         headingId={headingId}
         title={label}
       />
-      {children ? <p className="mt-3 text-sm text-muted-foreground">{children}</p> : null}
       <pre
         aria-label={label}
         className="mt-3 overflow-x-auto whitespace-pre-wrap break-words rounded-md border bg-muted/40 p-3 text-xs leading-5"
