@@ -1182,7 +1182,10 @@ mod controlled_measurement {
             assert_eq!(result.reason, "finished");
             assert_eq!(result.outcome, MeasurementOutcome::Finished);
             assert!(result.cleanup_confirmed);
-            assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+            assert_eq!(
+                runtime.mutations(),
+                ["create", "start", "stop", "remove", "remove-network"]
+            );
             assert_eq!(result.scenario_records[0].outcome, expected);
             let lines = read_measurement(directory);
             assert_eq!(lines.len(), 2);
@@ -1304,7 +1307,10 @@ mod controlled_measurement {
             server.abort();
             assert_eq!(result.reason, reason);
             assert!(result.cleanup_confirmed);
-            assert_eq!(runtime.mutations(), ["create", "start", "stop", "remove"]);
+            assert_eq!(
+                runtime.mutations(),
+                ["create", "start", "stop", "remove", "remove-network"]
+            );
             let lines = read_measurement(directory);
             let Some(Line::Memory(memory)) = &lines[0].line else {
                 panic!("expected scenario")
