@@ -996,10 +996,10 @@ configurations:
         # The image encoder pinned in host memory and its working memory: host memory used went up
         # 1.7 GB at the peak with vision.
         visionHostBytes: 1780000000
-        # Basalt pins a RAM copy of the experts that prompts borrow from the GPU's cache. It grows
-        # with the context per request up to 12 GiB (2.55 GiB logged at 8,192 tokens, 6.72 GiB at
-        # 32,768, 12.00 GiB from 65,536); the estimate stays linear in the total context, so it
-        # counts the largest.
+        # On Basalt 0.7.2, RAM copies of borrowed experts grew with context per request: 2.55 GiB
+        # at 8,192 tokens, 6.72 GiB at 32,768 and 12 GiB from 65,536. The estimate counts the
+        # largest. With all experts on the GPU, Basalt 0.12.0 can instead keep the 10.7 GiB
+        # n-gram table in RAM without duplicating the experts.
         promptExpertBytes: 12884901888
         # The engine's own host memory beyond the terms here: host memory used rose 0.46 GB past
         # them at 4 x 262,144.
@@ -1026,8 +1026,8 @@ configurations:
             + ${promptReadBytes}
           allowance: >-
             ${marginBytes}
-        # Host memory beside the GPU's own: the engine process and the RAM copy of borrowed
-        # experts. The conversation cache counts at its setting. Parked conversations fill host
+        # Host memory includes the engine process and the n-gram table or expert copies.
+        # The conversation cache counts at its setting. Parked conversations fill host
         # memory as requests finish, so they sit in the allowance, at Basalt's own bound: with the
         # cache in the equation, the larger of the cache and one parked conversation per parallel
         # request, which idle requests keep even with the cache off. Each holds at most its context
