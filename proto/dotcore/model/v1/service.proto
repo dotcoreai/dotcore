@@ -336,6 +336,9 @@ enum MemoryModeUnavailableReason {
 
   // Full GPU: the target's free memory is unknown, so the claim is too.
   MEMORY_MODE_UNAVAILABLE_REASON_FREE_MEMORY_UNKNOWN = 3;
+
+  // By context: the engine configuration cannot guarantee a full context for every slot.
+  MEMORY_MODE_UNAVAILABLE_REASON_BY_CONTEXT_UNSUPPORTED = 4;
 }
 
 // Carries the estimates and derived engine parameter values of one configuration on one hardware class.
