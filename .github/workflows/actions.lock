@@ -20,6 +20,9 @@ workflows:
         - 'cachix/install-nix-action@v31.11.3'
         - 'mic92/hestia@v3.1.0'
         - 'swatinem/rust-cache@v2.9.3'
+    '.github/workflows/cleanup-check-workarounds.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'shaftoe/pi-coding-agent-action@v2.32.0'
     '.github/workflows/dependabot-auto-merge.yml':
         - 'dependabot/fetch-metadata@v3.1.0'
     '.github/workflows/dependabot-fix.yml':
