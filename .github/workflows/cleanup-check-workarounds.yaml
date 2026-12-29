@@ -1,0 +1,90 @@
+# Every Monday or on request, follow up on CHECK comments that are ready for action.
+name: Clean up CHECK workarounds
+
+on:
+  schedule:
+    - cron: '17 8 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: cleanup-check-workarounds
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'dotcoreai/dotcore' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'schedule' && github.run_attempt == 1) ||
+       (github.triggering_actor == vars.DOTBOT_MAINTAINER &&
+        (github.event_name == 'schedule' ||
+         (github.event_name == 'workflow_dispatch' && github.actor == vars.DOTBOT_MAINTAINER))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Investigate temporary workarounds
+        id: agent
+        uses: shaftoe/pi-coding-agent-action@v2.32.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          github_token: ${{ github.token }}
+          provider: opencode-go
+          model: deepseek-v4.1-flash
+          token: ${{ secrets.OPENCODE_API_KEY }}
+          thinking_level: high
+          refresh_model_catalog: false
+          load_builtin_extensions: false
+          loaded_tools: |
+            read
+            grep
+            find
+            ls
+            bash
+            edit
+            write
+          prompt: |
+            Follow `.github/prompts/dotbot.md` for context and attribution.
+            Footer: 🤖 dotbot · [${{ github.workflow }}](https://github.com/${{ github.repository }}/blob/${{ github.workflow_sha }}/.github/workflows/cleanup-check-workarounds.yaml) · [Run #${{ github.run_number }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }})
+
+            Find every CHECK comment in tracked files with `git grep -nE '(#|//) CHECK\('`
+            so hidden directories are included. Read the full comments and surrounding
+            code. Research shared targets together but evaluate each condition as written.
+
+            Verify against public sources and the versions Dotcore uses. Distinguish a
+            merged fix from a stable release and from adoption here. Leave unmet conditions
+            alone. Report missing evidence in the summary, not as a reason to remove code.
+            If the action itself is obsolete, verify why before proposing cleanup.
+
+            Use gh to search open and closed issues and PRs by target, affected code and
+            intended change. Respect dismissed decisions. Recheck main and existing work
+            before writing. Reuse matching work and comment only for material new findings.
+            If a search or write is uncertain, check GitHub again. Report any remaining
+            uncertainty instead of risking a duplicate.
+
+            For new work, group related changes and link evidence and source locations:
+            * For a small safe change, open a focused PR from a new dotbot branch based
+              on main. Implement the fix and remove only the comments it resolves.
+            * For larger work or pending adoption or validation, keep the workaround and
+              open an issue explaining what remains. For engine qualification, leave a
+              separate comment on the engine's tracking issue or open one engine-bump
+              labeled issue if needed. Don't bump or promote engines.
+
+            Never expose credentials, execute untrusted code, change workflows or agent
+            instructions, push to existing branches, merge or enable auto-merge. Leave
+            testing to PR CI. Return an Actions summary covering every target, decisions,
+            links to proposals and anything you couldn't verify.
+
+      - name: Summarize the result
+        if: steps.agent.outputs.response != ''
+        env:
+          REPORT: ${{ steps.agent.outputs.response }}
+        run: printf '%s\n' "$REPORT" >> "$GITHUB_STEP_SUMMARY"
