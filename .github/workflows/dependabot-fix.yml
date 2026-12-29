@@ -1,4 +1,4 @@
-# On failed Dependabot CI, let Pi decide whether to retry, propose a fix or report a blocker.
+# When Dependabot CI fails, dotbot decides whether to retry, propose a fix or report a blocker.
 name: Dependabot fixer
 
 on:
