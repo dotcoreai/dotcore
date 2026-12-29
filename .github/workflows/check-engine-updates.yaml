@@ -26,7 +26,11 @@ concurrency:
 
 jobs:
   check:
-    if: github.repository == 'dotcoreai/dotcore' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'dotcoreai/dotcore' && github.ref == 'refs/heads/main' &&
+      startsWith(vars.DOTBOT_MAINTAINERS, '[') &&
+      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.actor) &&
+      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.triggering_actor)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

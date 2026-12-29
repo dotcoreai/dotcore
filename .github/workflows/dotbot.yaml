@@ -21,9 +21,11 @@ jobs:
   respond:
     if: >-
       github.repository == 'dotcoreai/dotcore' && github.ref == 'refs/heads/main' &&
-      github.actor == vars.DOTBOT_MAINTAINER && github.triggering_actor == vars.DOTBOT_MAINTAINER &&
+      startsWith(vars.DOTBOT_MAINTAINERS, '[') &&
+      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.actor) &&
+      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.triggering_actor) &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.comment.user.login == vars.DOTBOT_MAINTAINER &&
+       (github.event.comment.user.login == github.actor &&
         (github.event.comment.body == '@dotbot' ||
          startsWith(github.event.comment.body, '@dotbot ') ||
          startsWith(github.event.comment.body, fromJSON('"@dotbot\n"')) ||

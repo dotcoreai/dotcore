@@ -20,9 +20,11 @@ jobs:
     if: >-
       github.repository == 'dotcoreai/dotcore' && github.ref == 'refs/heads/main' &&
       ((github.event_name == 'schedule' && github.run_attempt == 1) ||
-       (github.triggering_actor == vars.DOTBOT_MAINTAINER &&
+       (startsWith(vars.DOTBOT_MAINTAINERS, '[') &&
+        contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.triggering_actor) &&
         (github.event_name == 'schedule' ||
-         (github.event_name == 'workflow_dispatch' && github.actor == vars.DOTBOT_MAINTAINER))))
+         (github.event_name == 'workflow_dispatch' &&
+          contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.actor)))))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
