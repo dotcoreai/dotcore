@@ -46,9 +46,11 @@ impl AccessStore {
 
     /// Reads the authentication policy and account. A missing record requires authentication.
     pub(super) fn account(&self) -> Result<StoredAccount, AccessStoreError> {
-        let account = self.read::<StoredAccount>(USERS_FILE)?.unwrap_or_default();
+        let Some(account) = self.read::<StoredAccount>(USERS_FILE)? else {
+            return Ok(StoredAccount::default());
+        };
         let valid = match account.users.as_slice() {
-            [] => true,
+            [] => account.authentication_disabled,
             [administrator] => {
                 !account.authentication_disabled
                     && !administrator.user_id.is_empty()

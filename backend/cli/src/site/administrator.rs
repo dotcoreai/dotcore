@@ -165,19 +165,31 @@ pub(super) fn setup_after_write(
     })
 }
 
-/// Offers to set up a stopped, protected site with no administrator. Without a terminal, names
-/// the command instead. An open site is left alone.
+/// How to handle an existing site during conditional setup.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum ExistingAccess {
+    Keep,
+    OfferChoice,
+    RequestOpen,
+    RequireAuth,
+}
+
+/// Offers local setup when the site has no saved access choice. Existing policies stay intact.
 pub(super) fn offer(
     site_dir: &Path,
     can_ask: bool,
-    require_auth: bool,
+    intent: ExistingAccess,
     verbose: bool,
     terminal: &mut dyn Terminal,
     input: &mut dyn BufRead,
 ) -> anyhow::Result<()> {
     let mut access = match StoppedSiteAccess::open(site_dir) {
         Ok(access) => access,
-        Err(error) if require_auth => return Err(access_failure(error, site_dir)),
+        Err(error)
+            if intent == ExistingAccess::RequireAuth || intent == ExistingAccess::RequestOpen =>
+        {
+            return Err(access_failure(error, site_dir));
+        }
         Err(AccessStoreError::SiteRunning) => return Ok(()),
         Err(error) => {
             let error = access_failure(error, site_dir);
@@ -191,15 +203,33 @@ pub(super) fn offer(
             return Ok(());
         }
     };
-    if require_auth && access.authentication_disabled() {
+    if intent == ExistingAccess::RequireAuth && access.authentication_disabled() {
         bail!("this site is open; run {SET_COMMAND} with the site stopped to enable sign-in");
     }
     if access.authentication_disabled() || access.has_administrator() {
+        if intent == ExistingAccess::RequestOpen && access.has_administrator() {
+            warn_retained_access();
+        }
         return Ok(());
     }
+
+    let open = if intent == ExistingAccess::OfferChoice && can_ask {
+        terminal.prompt_context(&Message::Warning(
+            "No sign-in settings found. Anyone who can reach an open site can manage it and use its models.".to_owned(),
+        ))?;
+        terminal.confirm(&ConfirmPrompt::new("Start without authentication?", true))?
+    } else {
+        intent == ExistingAccess::RequestOpen
+    };
+    if open {
+        return access
+            .disable_authentication()
+            .map_err(|error| access_failure(error, site_dir));
+    }
+
     let create = can_ask
         && terminal.confirm(&ConfirmPrompt::new(
-            "This site cannot start without an administrator. Create one now?",
+            "This site has no administrator. Create one now?",
             true,
         ))?;
     if create {
@@ -330,10 +360,13 @@ fn ask_and_set(
         ask_username(terminal)?
     };
     loop {
-        let password = terminal.secret(&InputPrompt::new(
-            "Administrator password (hidden, 15 characters at least)",
-        ))?;
-        if password != terminal.secret(&InputPrompt::new("Repeat the password (hidden)"))? {
+        let password = terminal.secret(
+            &InputPrompt::new("Administrator password (at least 5 characters)")
+                .with_masked_typing(),
+        )?;
+        if password
+            != terminal.secret(&InputPrompt::new("Repeat the password").with_masked_typing())?
+        {
             terminal.prompt_context(&Message::Warning("The passwords differ".to_owned()))?;
             continue;
         }
@@ -406,7 +439,7 @@ mod tests {
     use dotcore::StoppedSiteAccess;
     use dotcore_domain::deployment::secret::SecretValue;
 
-    use super::{AdministratorPlan, SetupOutcome, offer};
+    use super::{AdministratorPlan, ExistingAccess, SetupOutcome, offer};
     use crate::{
         site::test_support::SiteRoot,
         terminal::{ScriptedAnswer, ScriptedPrompt, ScriptedTerminal, TerminalCondition},
@@ -415,11 +448,11 @@ mod tests {
     const PASSWORD: &str = "correct horse battery";
 
     #[test]
-    fn guided_setup_asks_again_after_a_mismatch_and_a_short_password() {
+    fn guided_setup_retries_mismatched_and_short_passwords_then_accepts_five_characters() {
         let site = manager_site();
         let mut answered = vec![ScriptedAnswer::Input("owner".to_owned())];
         answered.extend(answers(&[
-            PASSWORD, "other", "short", "short", PASSWORD, PASSWORD,
+            PASSWORD, "other", "four", "four", "short", "short",
         ]));
         let mut terminal = ScriptedTerminal::interactive(answered);
 
@@ -494,18 +527,13 @@ mod tests {
     }
 
     #[test]
-    fn scripted_setup_refuses_a_short_or_missing_password_without_an_account() {
+    fn scripted_setup_refuses_a_blank_or_missing_password_without_an_account() {
         let site = manager_site();
         let mut terminal = ScriptedTerminal::new(TerminalCondition::NonInteractive, []);
         let plan = AdministratorPlan::Stdin { name: None };
 
-        let short = setup(
-            &site.root,
-            &plan,
-            &mut terminal,
-            &mut Cursor::new("short\n"),
-        )
-        .expect_err("short");
+        let blank =
+            setup(&site.root, &plan, &mut terminal, &mut Cursor::new("\n")).expect_err("blank");
         let missing = setup(
             &site.root,
             &plan,
@@ -514,10 +542,7 @@ mod tests {
         )
         .expect_err("missing");
 
-        assert!(
-            format!("{short:#}").contains("a password must be 15 to"),
-            "{short:#}"
-        );
+        assert!(format!("{blank:#}").contains("standard input"), "{blank:#}");
         assert!(
             format!("{missing:#}").contains("standard input"),
             "{missing:#}"
@@ -631,7 +656,7 @@ mod tests {
         offer(
             &asked.root,
             true,
-            false,
+            ExistingAccess::Keep,
             false,
             &mut terminal,
             &mut Cursor::new(Vec::new()),
@@ -644,7 +669,7 @@ mod tests {
         offer(
             &declined.root,
             true,
-            false,
+            ExistingAccess::Keep,
             false,
             &mut terminal,
             &mut Cursor::new(Vec::new()),
@@ -657,7 +682,7 @@ mod tests {
         offer(
             &unattended.root,
             false,
-            false,
+            ExistingAccess::Keep,
             false,
             &mut terminal,
             &mut Cursor::new(Vec::new()),

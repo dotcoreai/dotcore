@@ -17,8 +17,8 @@ use argon2::{
 use dotcore_domain::{deployment::secret::SecretValue, timing::SignInTiming};
 use tokio::sync::Semaphore;
 
-/// Fewest characters a password may have; length is its only rule (NIST SP 800-63B).
-pub(super) const MIN_PASSWORD_CHARS: usize = 15;
+/// Minimum length for an administrator password.
+pub(super) const MIN_PASSWORD_CHARS: usize = 5;
 
 /// Most characters a password may have, which bounds the work one hash takes.
 pub(super) const MAX_PASSWORD_CHARS: usize = 1024;
@@ -317,10 +317,11 @@ mod tests {
     }
 
     #[test]
-    fn a_password_needs_fifteen_characters_and_has_no_other_rule() {
-        assert!(!is_valid(&SecretValue::new("fourteen chars")));
-        assert!(is_valid(&SecretValue::new("fifteen  chars!")));
-        assert!(is_valid(&SecretValue::new("ééééééééééééééé")));
+    fn passwords_need_five_characters_and_stay_within_the_hashing_limit() {
+        assert!(!is_valid(&SecretValue::new("")));
+        assert!(!is_valid(&SecretValue::new("éééé")));
+        assert!(is_valid(&SecretValue::new("ééééé")));
+        assert!(is_valid(&SecretValue::new("é".repeat(MAX_PASSWORD_CHARS))));
         assert!(!is_valid(&SecretValue::new(
             "x".repeat(MAX_PASSWORD_CHARS + 1)
         )));

@@ -2253,18 +2253,22 @@ fn site_administrator(site_dir: &Path, stdin: &str) -> std::process::Output {
 }
 
 #[test]
-fn site_administrator_sets_the_password_from_stdin_and_refuses_a_running_site_or_a_short_one() {
+fn site_administrator_accepts_a_short_password_from_stdin_and_refuses_a_running_site() {
     let site = TemporarySite::new();
     let before = dotcore::StoppedSiteAccess::open(site.site_path())
         .expect("open")
         .has_administrator();
     assert!(before);
 
-    let short = site_administrator(site.site_path(), "short\n");
-    assert_eq!(short.status.code(), Some(1), "{}", text(&short.stderr));
-    assert!(text(&short.stderr).contains("a password must be 15 to"));
+    let blank = site_administrator(site.site_path(), "\n");
+    assert_eq!(blank.status.code(), Some(1), "{}", text(&blank.stderr));
+    assert!(text(&blank.stderr).contains("expected the administrator password"));
 
-    let changed = site_administrator(site.site_path(), "another password long\n");
+    let short = site_administrator(site.site_path(), "four\n");
+    assert_eq!(short.status.code(), Some(1));
+    assert!(text(&short.stderr).contains("a password must be 5 to 1024 characters"));
+
+    let changed = site_administrator(site.site_path(), "short\n");
     assert_eq!(changed.status.code(), Some(0), "{}", text(&changed.stderr));
     assert!(text(&changed.stderr).contains("Administrator saved; every session ended"));
 
@@ -2379,8 +2383,8 @@ fn site_administrator_repairs_only_damaged_records_after_an_explicit_request() {
         assert!(text(&output.stderr).contains("dotc site administrator"));
         assert_eq!(std::fs::read(&users).expect("untouched"), damage);
 
-        let short = site_administrator(site.site_path(), "short\n");
-        assert_eq!(short.status.code(), Some(1));
+        let oversized = site_administrator(site.site_path(), &"x".repeat(1025));
+        assert_eq!(oversized.status.code(), Some(1));
         assert_eq!(std::fs::read(&users).expect("untouched"), damage);
 
         let repaired = site_administrator(site.site_path(), "replacement password\n");
@@ -2866,6 +2870,75 @@ fn first_launch(site: &Path) -> Command {
 }
 
 #[test]
+fn launcher_saves_open_access_once_for_an_existing_site_without_a_policy() {
+    for explicit in [false, true] {
+        let fixture = TemporarySite::new();
+        let site = fixture.site_path();
+        let declaration = std::fs::read(site.join("site.yaml")).expect("site");
+        std::fs::remove_file(site.join("access/users.json")).expect("remove fixture account");
+        let mut command = first_launch(site);
+        if explicit {
+            command.arg("--no-auth");
+            detach_from_controlling_terminal(&mut command);
+            let output = command.output().expect("launch");
+            assert!(output.status.success(), "{}", text(&output.stderr));
+            assert!(!text(&output.stderr).contains("ignored"));
+        } else {
+            let run = run_in_pty(
+                command,
+                Session::new([
+                    Step::Wait("Start without authentication?"),
+                    Step::Send(b"yes\n"),
+                ]),
+            )
+            .expect("terminal");
+            assert_eq!(run.code(), Some(0), "{}", run.session());
+            assert!(run.session().contains("Anyone who can reach"));
+        }
+        assert!(
+            dotcore::StoppedSiteAccess::open(site)
+                .expect("access")
+                .authentication_disabled()
+        );
+        let again = run_in_pty(first_launch(site), Session::new([])).expect("restart");
+        assert_eq!(again.code(), Some(0), "{}", again.session());
+        assert!(!again.session().contains("Start without authentication?"));
+        assert_eq!(
+            std::fs::read(site.join("site.yaml")).expect("site"),
+            declaration
+        );
+    }
+}
+
+#[test]
+fn launcher_open_request_preserves_protected_and_invalid_accounts() {
+    let fixture = TemporarySite::new();
+    let site = fixture.site_path();
+    let users = site.join("access/users.json");
+    for damage in [
+        None,
+        Some("{"),
+        Some(r#"{"users":[],"authentication_disabled":false}"#),
+    ] {
+        if let Some(content) = damage {
+            std::fs::write(&users, content).expect("damage fixture");
+        }
+        let before = std::fs::read(&users).expect("account");
+        let mut command = first_launch(site);
+        command.arg("--no-auth");
+        detach_from_controlling_terminal(&mut command);
+        let output = command.output().expect("launch");
+        if damage.is_some() {
+            assert_eq!(output.status.code(), Some(1));
+        } else {
+            assert!(output.status.success());
+            assert!(text(&output.stderr).contains("ignored"));
+        }
+        assert_eq!(std::fs::read(&users).expect("account"), before);
+    }
+}
+
+#[test]
 fn guided_first_launch_honors_auth_and_warns_before_default_open_setup() {
     let fixture = TemporarySite::empty();
     let site = fixture.root.join("guided-site");
@@ -3055,6 +3128,8 @@ fn rich_guided_golden_path_is_driven_by_arrow_keys_and_keeps_process_streams_exa
         "✔ Node name · Test node".to_owned(),
         "✔ Applications · simulated".to_owned(),
         "✔ Write this site configuration? · yes".to_owned(),
+        "✔ Administrator password (at least 5 characters) · hidden".to_owned(),
+        "✔ Repeat the password · hidden".to_owned(),
     ] {
         assert!(
             run.screen().contains(&answer),
@@ -8235,11 +8310,13 @@ const KEY_ENTER: &[u8] = b"\r";
 const KEY_ESC: &[u8] = b"\x1b";
 const KEY_CTRL_C: &[u8] = b"\x03";
 
-const ADMINISTRATOR_PROMPTS: [Step; 4] = [
+const ADMINISTRATOR_PROMPTS: [Step; 6] = [
     Step::Wait("Administrator password"),
-    Step::Send(b"fixture password long\n"),
+    Step::Send(b"fixture password long"),
+    Step::Send(KEY_ENTER),
     Step::Wait("Repeat the password"),
-    Step::Send(b"fixture password long\n"),
+    Step::Send(b"fixture password long"),
+    Step::Send(KEY_ENTER),
 ];
 
 /// Builds a guided `site init` for a rich (`xterm-256color`) terminal with fixed identities.

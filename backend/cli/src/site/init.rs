@@ -14,7 +14,7 @@ use dotcore_site::initial::input_store::{
 
 use super::{
     HostAwareIdentityGenerator, SiteInitArgs, SiteLocation, SiteResetArgs,
-    administrator::{self, AdministratorPlan},
+    administrator::{self, AdministratorPlan, ExistingAccess},
     collection::{CollectionAdapters, CollectionMode, collect_initial_site},
     output::{SiteDocument, SiteReport},
     recorded_host, reset, system_initial_site_prober, system_listener_host, validator,
@@ -59,15 +59,24 @@ pub(super) async fn initialize(
         {
             InitialSitePresence::Missing => {}
             InitialSitePresence::Initialized => {
-                if explicit_access && !require_auth {
-                    administrator::warn_retained_access();
-                }
+                let intent = if require_auth {
+                    ExistingAccess::RequireAuth
+                } else if arguments.from_launcher && configuration.no_auth {
+                    ExistingAccess::RequestOpen
+                } else if arguments.from_launcher && !explicit_access {
+                    ExistingAccess::OfferChoice
+                } else {
+                    if explicit_access {
+                        administrator::warn_retained_access();
+                    }
+                    ExistingAccess::Keep
+                };
                 let can_ask =
                     administrator::can_ask(&arguments.configuration, format == OutputFormat::Yaml);
                 administrator::offer(
                     site_dir,
                     can_ask,
-                    require_auth,
+                    intent,
                     verbose,
                     &mut LazyTerminal::new(),
                     &mut std::io::stdin().lock(),

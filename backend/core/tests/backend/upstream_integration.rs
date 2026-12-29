@@ -2237,11 +2237,26 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     let model_share_id = created.model_share_id.clone();
     let mut shares = owner.backend.share_client();
 
+    // Publishing the share starts the server asynchronously. Probe it through a separate
+    // client so the receiving site's first check still has to establish its own tunnel.
+    let address = share.address.expose();
+    let token = share.token.expose();
+    wait_for_shared_state(&relay, address, token, "ready").await;
+    let relay_connections_before_check = relay.connections();
+    assert!(
+        relay_connections_before_check >= 2,
+        "the sharing site and readiness probe met at the local relay"
+    );
+
     // Checking the share string shows what it offers and stores nothing: the receiving site
     // keeps no deployment and the share keeps waiting for the friend.
     let mut receiving_models = receiving.backend.model_client();
     let checked = check_shared_model(&mut receiving_models, &created.share_string).await;
     let relay_connections_after_check = relay.connections();
+    assert!(
+        relay_connections_after_check > relay_connections_before_check,
+        "the receiving site opens its own connection to the local relay"
+    );
     let waiting = owner_share(&mut shares, &model_share_id).await;
     assert_eq!(
         checked,
@@ -2276,10 +2291,6 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     assert_eq!(
         ready.state.and_then(|state| state.sharing_site),
         Some(friends_model_observation(SharedModelState::Ready))
-    );
-    assert!(
-        relay.connections() >= 2,
-        "both sites meet at the local relay, never at public ones"
     );
 
     // The add marks the share as added, before any chat request; a new check finds the share
@@ -2370,8 +2381,6 @@ async fn a_model_shared_between_two_sites_serves_through_a_local_relay_until_rev
     );
 
     // The receiving site sees the sharing site's model state at its next health check.
-    let address = share.address.expose();
-    let token = share.token.expose();
     owner_models
         .pause_model(PauseModelRequest {
             model_deployment_id: local.model_deployment_id.clone(),
@@ -4574,9 +4583,15 @@ impl RelaySite {
             overrides.simulated_runtime = Some(SimulatedRuntimeTestSupport::with_stop_failures(0));
         }
         configure(&mut overrides);
+
+        // The real relay handshake runs on wall time, outside the fixture's manual clock.
+        // Keep its normal connection budget while accelerating scheduled health checks.
+        let mut options = BackendOptions::test();
+        options.timing.model.upstream_connect_wait =
+            Timing::production().model.upstream_connect_wait;
         let backend = support::RunningBackend::start_with_overrides(
             support::configuration(&fixture),
-            BackendOptions::test(),
+            options,
             overrides,
         )
         .await;

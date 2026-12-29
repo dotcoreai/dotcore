@@ -239,9 +239,11 @@ impl Terminal for RichTerminal {
     }
 
     fn secret(&mut self, prompt: &InputPrompt) -> Result<String, PromptError> {
+        if prompt.mask_typing {
+            return self.run(InputView::masked(prompt));
+        }
         self.answered(|terminal| {
-            // Hidden answers need no arrow-key view, so a plain line prompt on the same terminal
-            // reads them.
+            // Pasted tokens stay hidden without revealing their length.
             let tty = terminal.tty.try_clone().map_err(PromptError::Io)?;
             LineTerminal::from_tty(Some(tty)).secret(prompt)
         })

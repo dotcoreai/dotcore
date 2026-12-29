@@ -369,6 +369,7 @@ impl CountdownPrompt {
 pub struct InputPrompt {
     title: String,
     default: Option<String>,
+    mask_typing: bool,
 }
 
 impl InputPrompt {
@@ -377,7 +378,14 @@ impl InputPrompt {
         Self {
             title: title.into(),
             default: None,
+            mask_typing: false,
         }
+    }
+
+    /// Requests one dot per character when entering a secret in the interactive UI.
+    pub fn with_masked_typing(mut self) -> Self {
+        self.mask_typing = true;
+        self
     }
 
     /// Configures the value returned when the operator submits an empty answer.
