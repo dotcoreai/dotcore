@@ -25,7 +25,6 @@ workflows:
     '.github/workflows/dependabot-fix.yml':
         - 'actions/checkout@v7.0.1'
         - 'shaftoe/pi-coding-agent-action@v2.32.0'
-    '.github/workflows/dependabot-retry.yml': []
     '.github/workflows/pr-commits.yml':
         - 'actions/checkout@v7.0.1'
 dependencies:
