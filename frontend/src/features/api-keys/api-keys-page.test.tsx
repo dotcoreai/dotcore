@@ -156,6 +156,8 @@ describe("API keys page", () => {
   });
 
   it("creates with an expiry, copies the exact secret, and removes it on Escape", async () => {
+    setTiming(productionTiming);
+    useFakeTimersWithWaits();
     const { client, user } = setup();
     const dialog = await openCreate(user);
     const clipboard = vi.spyOn(navigator.clipboard, "writeText");
