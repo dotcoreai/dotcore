@@ -4,3 +4,7 @@ paths:
   .github/workflows/*.yml:
     ignore:
       - 'specifying action "\$/.+" in invalid format because ref is missing'
+  .github/workflows/dotbot.yaml:
+    # CHECK(https://github.com/rhysd/actionlint/pull/654): released with queue support -> remove this exception.
+    ignore:
+      - '^unexpected key "queue" for "concurrency" section\.'
