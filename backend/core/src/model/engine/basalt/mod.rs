@@ -180,7 +180,13 @@ impl EngineDefinition for Basalt {
         Box::pin(async move {
             let pool = plan::context_pool(snapshot)
                 .map_err(|error| StartedContextReadError::Unavailable(anyhow::Error::new(error)))?;
-            readiness::started_context(endpoint, &snapshot.model_id, pool).await
+            if let Some(slots) = plan::required_serving_slots(snapshot)
+                .map_err(|error| StartedContextReadError::Required(anyhow::Error::new(error)))?
+            {
+                readiness::checked_started_context(endpoint, &snapshot.model_id, pool, slots).await
+            } else {
+                readiness::started_context(endpoint, &snapshot.model_id, pool).await
+            }
         })
     }
 

@@ -1407,6 +1407,9 @@ async fn read_controlled_context(
     let registry = EngineIntegrationRegistry::local_engines();
     let (read, evidence) =
         read_context_report_with_evidence(&registry, snapshot, service, output).await;
+    if matches!(read, StartedContextRead::Refused(_)) {
+        return Err(End::Failed("serving_slots_mismatch"));
+    }
     let StartedContextRead::Started {
         context,
         engine_figures,

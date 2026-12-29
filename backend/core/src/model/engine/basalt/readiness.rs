@@ -64,13 +64,7 @@ pub(super) async fn started_context(
 ) -> Result<ReportedContext, StartedContextReadError> {
     let (per_request, total, engine_figures) = match pool {
         ContextPool::Dense { full_floor } => {
-            let status = read_json::<DenseStatus>(&endpoint, "/v1/status").await?;
-            if status.health.model != model_id || !status.health.loaded || status.health.loading {
-                return Err(StartedContextReadError::Required(anyhow::anyhow!(
-                    "Basalt /v1/status does not report the loaded model {model_id} yet"
-                )));
-            }
-
+            let status = loaded_status(&endpoint, model_id).await?;
             let serving = status.concurrency.serving;
             if serving > 1 && !full_floor {
                 return Err(StartedContextReadError::Required(anyhow::anyhow!(
@@ -87,10 +81,7 @@ pub(super) async fn started_context(
                     ))
                 })?;
             let figures = BasaltFigures {
-                serving_slots: Some(AppliedUnsigned {
-                    value: Some(serving),
-                    source: EngineFactSource::EngineStatus.into(),
-                }),
+                serving_slots: Some(reported_serving_slots(serving)),
                 ..BasaltFigures::default()
             };
             (
@@ -102,21 +93,13 @@ pub(super) async fn started_context(
         ContextPool::Elastic => {
             let health = read_json::<HealthContext>(&endpoint, "/health").await?;
             let status = read_json::<Status>(&endpoint, "/v1/status").await?;
-            let total = status.context.elastic_kv_ceiling.ok_or_else(|| {
-                StartedContextReadError::Required(anyhow::anyhow!(
-                    "Basalt /v1/status reports no elastic context pool yet"
-                ))
-            })?;
+            let total = elastic_total(status.context.elastic_kv_ceiling)?;
             (health.max_context, Some(total), None)
         }
         ContextPool::Bounded(asked) => {
             let health = read_json::<HealthContext>(&endpoint, "/health").await?;
-            let started = started_experts(&endpoint, model_id).await;
-            let engine_figures = started.and_then(|started| {
-                check_expert_cache(model_id, asked, &started);
-                started.figures().map(EngineFigures::Basalt)
-            });
-            (health.max_context, None, engine_figures)
+            let figures = bounded_figures(&endpoint, model_id, asked).await;
+            (health.max_context, None, figures.map(EngineFigures::Basalt))
         }
     };
     Ok(ReportedContext {
@@ -124,6 +107,83 @@ pub(super) async fn started_context(
         context_tokens_per_request: Some(per_request),
         engine_figures,
     })
+}
+
+/// Reads the routed pool after the engine confirms it can serve all requested slots.
+pub(super) async fn checked_started_context(
+    endpoint: LoopbackEndpoint,
+    model_id: &str,
+    pool: ContextPool,
+    requested_slots: u64,
+) -> Result<ReportedContext, StartedContextReadError> {
+    let status = loaded_status(&endpoint, model_id).await?;
+    let serving = status.concurrency.serving;
+    if serving != requested_slots {
+        return Err(StartedContextReadError::ServingSlotsMismatch {
+            started: serving,
+            requested: requested_slots,
+        });
+    }
+
+    let (total, figures) = match pool {
+        ContextPool::Elastic => (
+            Some(elastic_total(
+                status.context.elastic_kv_ceiling.filter(|total| *total > 0),
+            )?),
+            None,
+        ),
+        ContextPool::Bounded(asked) => (None, bounded_figures(&endpoint, model_id, asked).await),
+        ContextPool::Dense { .. } => {
+            return Err(StartedContextReadError::Required(anyhow::anyhow!(
+                "Basalt cannot check the routed pool for a dense pack"
+            )));
+        }
+    };
+    let mut figures = figures.unwrap_or_default();
+    figures.serving_slots = Some(reported_serving_slots(serving));
+    Ok(ReportedContext {
+        total_context_tokens: total,
+        context_tokens_per_request: Some(status.context.native),
+        engine_figures: Some(EngineFigures::Basalt(figures)),
+    })
+}
+
+async fn loaded_status(
+    endpoint: &LoopbackEndpoint,
+    model_id: &str,
+) -> Result<LoadedStatus, StartedContextReadError> {
+    let status = read_json::<LoadedStatus>(endpoint, "/v1/status").await?;
+    if status.health.model != model_id || !status.health.loaded || status.health.loading {
+        return Err(StartedContextReadError::Required(anyhow::anyhow!(
+            "Basalt /v1/status does not report the loaded model {model_id} yet"
+        )));
+    }
+    Ok(status)
+}
+
+fn elastic_total(ceiling: Option<u64>) -> Result<u64, StartedContextReadError> {
+    ceiling.ok_or_else(|| {
+        StartedContextReadError::Required(anyhow::anyhow!(
+            "Basalt /v1/status reports no elastic context pool yet"
+        ))
+    })
+}
+
+fn reported_serving_slots(serving: u64) -> AppliedUnsigned {
+    AppliedUnsigned {
+        value: Some(serving),
+        source: EngineFactSource::EngineStatus.into(),
+    }
+}
+
+async fn bounded_figures(
+    endpoint: &LoopbackEndpoint,
+    model_id: &str,
+    asked: ExpertCache,
+) -> Option<BasaltFigures> {
+    let started = started_experts(endpoint, model_id).await?;
+    check_expert_cache(model_id, asked, &started);
+    started.figures()
 }
 
 /// Reads the expert cache a ready Basalt started as its figures for the launch record; none when
@@ -316,16 +376,17 @@ struct HealthContext {
 
 /// One status report's model, native context per request and serving slot count.
 #[derive(Deserialize)]
-struct DenseStatus {
+struct LoadedStatus {
     #[serde(flatten)]
     health: Health,
-    context: DenseContext,
+    context: LoadedContext,
     concurrency: ServingConcurrency,
 }
 
 #[derive(Deserialize)]
-struct DenseContext {
+struct LoadedContext {
     native: u64,
+    elastic_kv_ceiling: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -439,10 +500,19 @@ mod tests {
     };
 
     use dotcore_domain::diagnostic::diagnostic_chain;
+    use dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source;
+    use dotcore_runtime::{RuntimeLogHistory, RuntimeLogQuery, WorkloadServiceAccess};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
-    use crate::model::engine::test_support::loopback_endpoint;
+    use crate::model::engine::{
+        EngineIntegrationRegistry,
+        started_context::{
+            StartedCapacityMismatch, StartedContextRead, StartupOutput, merge_startup_figures,
+            read_context_report_with_evidence,
+        },
+        test_support::{basalt::local_model_snapshot, loopback_endpoint},
+    };
 
     const MIB: u64 = 1 << 20;
 
@@ -467,37 +537,148 @@ mod tests {
     const STATUS: &str = r#"{"service": "basalt", "model": "qwen4-35b-a3b", "loaded": true, "loading": false, "load": null, "asleep": false, "cache_max_tokens": 262144, "context": {"native": 262144, "max_positions": 262144, "elastic_kv_ceiling": 540672}, "concurrency": {"serving": 4, "requested": 4, "running": 0, "queued": 0, "preempted": 0, "preemptions": 0}, "models": [], "swap": null}"#;
 
     #[tokio::test]
+    async fn the_candidate_requires_the_reported_serving_count_in_both_memory_modes() {
+        use dotcore_catalog::shared_parameters::{
+            CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
+        };
+        use dotcore_proto::dotcore::engine::v1::resolved_engine_model_state::State;
+
+        use crate::{
+            inference::memory_mode::MemoryMode,
+            model::engine::test_support::basalt::parameter_values,
+        };
+
+        let registry = EngineIntegrationRegistry::local_engines();
+        let mut fixture = local_model_snapshot("qwen4-35b-a3b");
+        let Some(Source::Local(snapshot)) = fixture.source.as_mut() else {
+            panic!("local fixture snapshot");
+        };
+        snapshot.engine_artifact.as_mut().unwrap().engine_release_id = "basalt-0-12-0".to_owned();
+        snapshot.engine_parameter_values = Some(parameter_values([
+            (CONTEXT_PER_REQUEST_PARAMETER_ID, 262_144),
+            (PARALLEL_REQUESTS_PARAMETER_ID, 4),
+        ]));
+        let state = snapshot.resolved_engine_state.as_mut().unwrap();
+        let Some(State::Basalt(state)) = state.state.as_mut() else {
+            panic!("Basalt state");
+        };
+        let fixed = state.fixed_settings.as_mut().unwrap();
+        fixed.expert_slot_count = 10_240;
+        fixed.expert_vram_mib_parameter_id.clear();
+        fixed.expert_host_memory_mib_parameter_id.clear();
+
+        for (mode, total) in [
+            (MemoryMode::FullGpu, 540_672),
+            (MemoryMode::ByContext, 1_048_576),
+        ] {
+            snapshot.memory_mode = Some(mode.to_proto());
+            let status = STATUS.replace(
+                r#""elastic_kv_ceiling": 540672"#,
+                if mode == MemoryMode::FullGpu {
+                    r#""elastic_kv_ceiling": 540672"#
+                } else {
+                    r#""elastic_kv_ceiling": null"#
+                },
+            );
+            for (serving, expected_total) in [(4, Some(total)), (2, None), (5, None)] {
+                let status = status.replace(r#""serving": 4"#, &format!(r#""serving": {serving}"#));
+                let port = serve(&[("/v1/status", 200, &status), ("/metrics", 200, METRICS)]).await;
+                let service = WorkloadServiceAccess::Loopback(loopback_endpoint(port));
+                let (read, _) =
+                    read_context_report_with_evidence(&registry, snapshot, &service, &NoOutput)
+                        .await;
+
+                if let Some(total) = expected_total {
+                    let StartedContextRead::Started {
+                        context: Some(context),
+                        engine_figures: Some(EngineFigures::Basalt(figures)),
+                    } = read
+                    else {
+                        panic!("expected a started context with the serving slots, got {read:?}");
+                    };
+                    assert_eq!(context.total_context_tokens, Some(total));
+                    assert_eq!(context.context_tokens_per_request, Some(262_144));
+                    let figures = if mode == MemoryMode::FullGpu {
+                        let optional = registry.reported_figures(snapshot, &service).unwrap().await;
+                        let Some(EngineFigures::Basalt(merged)) =
+                            merge_startup_figures(Some(EngineFigures::Basalt(figures)), optional)
+                        else {
+                            panic!("expected merged Basalt startup figures");
+                        };
+                        merged
+                    } else {
+                        figures
+                    };
+                    assert_eq!(figures.serving_slots, Some(reported_serving_slots(serving)));
+                    assert_eq!(figures.expert_slots, Some(10_240));
+                    assert_eq!(figures.expert_cache_bytes, Some(17_282 * MIB));
+                } else {
+                    let StartedContextRead::Refused(reason) = read else {
+                        panic!("expected a serving slot mismatch, got {read:?}");
+                    };
+                    assert_eq!(
+                        reason,
+                        StartedCapacityMismatch::ServingSlots {
+                            started: serving,
+                            requested: 4,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_candidate_needs_an_elastic_ceiling_but_not_bounded_cache_metrics() {
+        let status = STATUS.replace(
+            r#""elastic_kv_ceiling": 540672"#,
+            r#""elastic_kv_ceiling": null"#,
+        );
+        let port = serve(&[("/v1/status", 200, &status)]).await;
+        let report = checked_started_context(
+            loopback_endpoint(port),
+            "qwen4-35b-a3b",
+            ContextPool::Elastic,
+            4,
+        )
+        .await;
+        assert!(matches!(report, Err(StartedContextReadError::Required(_))));
+
+        let port = serve(&[("/v1/status", 200, &status), ("/metrics", 503, "{}")]).await;
+        let report = checked_started_context(
+            loopback_endpoint(port),
+            "qwen4-35b-a3b",
+            ContextPool::Bounded(ExpertCache {
+                slots: 10_240,
+                slot_bytes: 1_769_728,
+            }),
+            4,
+        )
+        .await
+        .expect("cache measurements are optional");
+        assert_eq!(
+            report.engine_figures,
+            Some(EngineFigures::Basalt(BasaltFigures {
+                serving_slots: Some(reported_serving_slots(4)),
+                ..BasaltFigures::default()
+            }))
+        );
+    }
+
+    #[tokio::test]
     async fn dense_started_context_uses_the_serving_slots_and_the_launch_guarantee() {
         use dotcore_catalog::shared_parameters::{
             CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
         };
         use dotcore_proto::dotcore::{
             engine::v1::resolved_engine_model_state::State,
-            model::v1::model_deployment_snapshot::Source,
             telemetry::record::v1::ContextValueSource,
         };
-        use dotcore_runtime::{RuntimeLogHistory, RuntimeLogQuery, WorkloadServiceAccess};
 
         use crate::{
             inference::memory_mode::MemoryMode,
-            model::engine::{
-                EngineIntegrationRegistry,
-                started_context::{
-                    StartedContextRead, StartupOutput, read_context_report_with_evidence,
-                },
-                test_support::basalt::{local_model_snapshot, parameter_values},
-            },
+            model::engine::test_support::basalt::parameter_values,
         };
-
-        struct NoOutput;
-        impl StartupOutput for NoOutput {
-            fn read_page<'a>(
-                &'a self,
-                _query: RuntimeLogQuery,
-            ) -> InferenceFuture<'a, anyhow::Result<RuntimeLogHistory>> {
-                panic!("Basalt reports context over HTTP")
-            }
-        }
 
         const MODEL: &str = "muse-glimmer-1-5-30b";
         let mut fixture = local_model_snapshot(MODEL);
@@ -716,6 +897,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reported_zero_pool_still_reaches_the_default_releases_capacity_check() {
+        let status = STATUS.replace(
+            r#""elastic_kv_ceiling": 540672"#,
+            r#""elastic_kv_ceiling": 0"#,
+        );
+        let port = serve(&[("/health", 200, LOADED), ("/v1/status", 200, &status)]).await;
+        let report = started_context(
+            loopback_endpoint(port),
+            "qwen4-35b-a3b",
+            ContextPool::Elastic,
+        )
+        .await
+        .expect("reported total");
+        assert_eq!(report.total_context_tokens, Some(0));
+    }
+
+    #[tokio::test]
     async fn an_unreported_total_is_required_and_read_again() {
         let port = serve(&[
             ("/health", 200, LOADED),
@@ -925,6 +1123,17 @@ mod tests {
         readiness(&loopback_endpoint(port), served_model_id)
             .await
             .expect("probe")
+    }
+
+    struct NoOutput;
+
+    impl StartupOutput for NoOutput {
+        fn read_page<'a>(
+            &'a self,
+            _query: RuntimeLogQuery,
+        ) -> InferenceFuture<'a, anyhow::Result<RuntimeLogHistory>> {
+            panic!("Basalt reports context over HTTP")
+        }
     }
 
     /// Serves `responses` like [`serve`], then accepts every later request and never answers it,

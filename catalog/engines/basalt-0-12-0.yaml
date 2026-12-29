@@ -1,0 +1,154 @@
+# General Basalt build from the pinned upstream source, with a launcher for deployment storage.
+engineReleaseId: "basalt-0-12-0"
+engineKind: "ENGINE_KIND_BASALT"
+version: "0.12.0"
+releasedOn: "2026-12-28"
+parameterSchema:
+  # With routed experts in full GPU, Basalt grows one shared pool. By context, each serving slot
+  # holds its full context at startup, and Dotcore checks that every requested slot started.
+  contextBehavior:
+    shared:
+      # Every request draws its context from one pool, and idle conversations stay in it until a
+      # running request needs the room, so room above the requests' need keeps earlier prompts.
+      aboveDerivedTotal: "CONTEXT_ABOVE_DERIVED_TOTAL_KEEPS_PREFIXES"
+      # Idle conversations leave first. If waiting for a request to finish won't make enough room,
+      # the newest running request can move to host memory and resume without rereading its prompt.
+      whenFull: "CONTEXT_POOL_FULL_REQUESTS_SWAP_TO_HOST"
+      # The host cache budget covers parked idle conversations, including idle slots' copies. It
+      # does not cover running requests moved to host memory.
+      hostCache: { parameterId: "conversation-cache-mib" }
+  # Without an expert slot count, Basalt sizes the accelerator cache from free accelerator
+  # memory. Without a host budget, it sizes the host copy from available host memory.
+  engineSizedParameterIds: ["expert-vram-mib", "expert-host-memory-mib"]
+  parameterGroups:
+    - groupId: "host-memory"
+      displayName: "Host memory"
+      description: "Host memory the engine uses, in addition to accelerator memory, to hold context: context it can reuse later, and context moved out of accelerator memory."
+      summary: "Host memory that holds context beside accelerator memory."
+    - groupId: "expert-memory"
+      displayName: "Expert memory"
+      description: "Where the model keeps its experts. Experts in accelerator memory run fastest, then host memory; the rest are read from disk."
+      summary: "Where the model keeps its experts; faster memory runs it faster."
+  parameters:
+    # Shared parameters: the engine adapter in backend/core/src/model/engine/ maps them to flags.
+    - parameterId: "total-context"
+      displayName: "Total context"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Memory the model holds for all requests at once. By context, every parallel request holds its full context per request from the start, so it is always the parallel requests times the context per request; change those two instead. In full GPU, routed requests share a growing pool and Basalt reports its capacity. Idle conversations stay in the pool until running requests need the room. If evicting them and waiting for a request to finish can't make enough room, the newest running request can move to host memory and resume without rereading its prompt."
+      summary: "Context memory for all requests; Basalt sizes it in full GPU."
+      # At least Dotcore's context floor. Basalt takes no total: by context it holds the parallel
+      # requests times the context per request, and in full GPU it grows its pool into free
+      # accelerator memory, so it bounds nothing above.
+      unsignedInteger:
+        minimum: "512"
+        unit: "tokens"
+    - parameterId: "context-per-request"
+      displayName: "Context per request"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Largest context one request may use. By context, every parallel request holds this much from the start. In full GPU, Basalt always keeps room for one conversation this long, and other requests draw from the rest of the total context as they grow. Keep it as small as your longest request needs."
+      summary: "Longest conversation one request can hold."
+      # Dotcore's routed context floor leaves room for the growing pool in full GPU. Basalt takes up
+      # to 2^31 - 8 tokens inclusive, and the model's maximum context bounds it further.
+      unsignedInteger:
+        minimum: "8192"
+        maximum: "2147483639"
+        unit: "tokens"
+        defaultValue: "32768"
+    - parameterId: "parallel-requests"
+      displayName: "Parallel requests"
+      visibility: "PARAMETER_VISIBILITY_BASIC"
+      description: "Requests generated at once; more wait. By context, each holds its full context per request from the start, so raising it multiplies the memory used. In full GPU, requests draw from the same pool as they grow, but each slot still uses memory for its state. Raise it when several callers use the model together."
+      summary: "How many requests run at the same time."
+      # Basalt accepts 1 to 64 requests. Dotcore requires it to start with the requested count.
+      unsignedInteger:
+        minimum: "1"
+        maximum: "64"
+        unit: "requests"
+        defaultValue: "4"
+    - parameterId: "conversation-cache-mib"
+      displayName: "Conversation cache"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "host-memory"
+      description: "Host memory budget for parked idle conversations, including copies from idle slots. A returning conversation can continue without rereading its prompt. The budget does not cover running requests moved out of accelerator memory. At 0 there is no extra cache budget, but an idle slot can still park its last conversation if host memory allows it."
+      summary: "Host memory for idle conversations; idle slots can still park their last one at 0."
+      # Takes whole MiB. The budget can be 0 and its byte value must fit a signed 64-bit integer.
+      unsignedInteger:
+        minimum: "0"
+        maximum: "8796093022207"
+        unit: "MiB"
+        defaultValue: "0"
+        memoryPool: "MEMORY_POOL_HOST"
+    - parameterId: "kv-resident-tokens"
+      displayName: "KV resident tokens"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "host-memory"
+      description: "Keeps each request's whole context in page-locked host memory and only this many tokens of it in accelerator memory, which frees accelerator memory at long context. It costs host memory for every request's full context. Basalt raises a value below its floor for the model to that floor. The freed memory holds more experts only if you raise expert accelerator memory too. It runs by context only, since in full GPU it would turn off the context pool Basalt grows; 0 turns it off."
+      summary: "Keeps context in host memory, only this many tokens in accelerator memory; 0 turns it off."
+      # A token count fits a signed 64-bit integer. Basalt raises a low positive count to the
+      # model's floor. At 0 it keeps the entire context in accelerator memory.
+      unsignedInteger:
+        minimum: "0"
+        maximum: "9223372036854775807"
+        unit: "tokens"
+        defaultValue: "0"
+    - parameterId: "expert-vram-mib"
+      displayName: "Expert accelerator memory"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "expert-memory"
+      description: "Accelerator memory for the model's most used experts, held from the start; the others run from host memory or disk, which is slower. Basalt holds whole expert slots, so it takes the most slots this fits, at least one. The model's sizing sets it; raise it to speed up generation if memory allows, or lower it to free accelerator memory. Basalt stops at start if the accelerator can't hold it."
+      summary: "Accelerator memory for the most used experts; more runs the model faster."
+      # Basalt takes an exact count of expert slots and starts with exactly that many or stops; the
+      # adapter passes the whole slots this budget holds, so at least one. No maximum: Basalt never
+      # holds more than one slot per expert.
+      unsignedInteger:
+        minimum: "1"
+        unit: "MiB"
+        memoryPool: "MEMORY_POOL_ACCELERATOR"
+    - parameterId: "expert-host-memory-mib"
+      displayName: "Expert host memory"
+      visibility: "PARAMETER_VISIBILITY_ADVANCED"
+      groupId: "expert-memory"
+      description: "Host memory budget for experts that do not fit in accelerator memory. Basalt may keep less to leave room for other work; experts it does not keep in memory are read from disk. Raise the budget to reduce disk reads when there is enough free host memory."
+      summary: "Host memory for experts beyond accelerator memory; the rest are read from disk."
+      # Basalt takes a positive budget up to 2^34 - 1 GiB. The actual host copy may be smaller to
+      # leave free memory.
+      unsignedInteger:
+        minimum: "1"
+        maximum: "17592186043392"
+        unit: "MiB"
+        memoryPool: "MEMORY_POOL_HOST"
+# The deployment's own folder: Basalt's home, where it keeps its engine log per model.
+storageBindings:
+  - bindingName: "data"
+    mountPath: "/data"
+    kind: "STORAGE_KIND_CACHE"
+    placements: ["STORAGE_PLACEMENT_DEPLOYMENT"]
+# Each build carries kernels for its own GPUs: the amd64 build for dedicated-memory cards, the
+# arm64 build for unified-memory GB10 hosts. The selectors' memory architecture says so.
+artifacts:
+  - artifactId: "linux-amd64-cuda"
+    nix:
+      flake: "self"
+      package: "engines.basalt-0-12-0.docker"
+      dockerImage: {}
+    # Each selector is one set of target facts this build runs on.
+    selectors:
+      - platform: { operatingSystem: "linux", architecture: "amd64" }
+        accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_DEDICATED"
+        # This release uses the same CUDA 13.4 base version as the other Basalt builds. R580 is
+        # the CUDA 13 minor compatibility floor; qualification checks the actual target driver.
+        minimumNvidiaDriverMajorVersion: 580
+  - artifactId: "linux-arm64-cuda"
+    nix:
+      flake: "self"
+      package: "engines.basalt-0-12-0.docker"
+      dockerImage: {}
+    # Each selector is one set of target facts this build runs on.
+    selectors:
+      - platform: { operatingSystem: "linux", architecture: "arm64" }
+        accelerators: ["nvidia"]
+        memoryArchitecture: "ACCELERATOR_MEMORY_ARCHITECTURE_UNIFIED"
+        # This release uses the same CUDA 13.4 base version as the other Basalt builds. R580 is
+        # the CUDA 13 minor compatibility floor; qualification checks the actual target driver.
+        minimumNvidiaDriverMajorVersion: 580

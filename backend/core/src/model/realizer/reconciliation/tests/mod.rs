@@ -943,12 +943,20 @@ struct FailingReadinessProbe {
     probes: Arc<AtomicUsize>,
 }
 
-/// Binds simulated services whose engine reports the started context `reported` holds for its
-/// model, or a required report that can't be read when it holds none, recording the model of each
-/// read.
+/// Startup outcomes a simulated engine can return.
+#[derive(Clone, Copy)]
+enum StartupReply {
+    Report(crate::inference::ReportedContext),
+
+    ReducedSlots,
+
+    Pending,
+}
+
+/// Records which simulated engines were asked about startup capacity.
 struct StartedContextProvider {
     reads: Arc<Mutex<Vec<String>>>,
-    reported: BTreeMap<String, Option<crate::inference::ReportedContext>>,
+    reported: BTreeMap<String, StartupReply>,
 }
 
 impl crate::inference::NativeInferenceProvider for StartedContextProvider {
@@ -972,15 +980,18 @@ impl crate::inference::NativeInferenceProvider for StartedContextProvider {
             .lock()
             .expect("started context reads")
             .push(snapshot.model_id.clone());
-        self.reported
-            .get(&snapshot.model_id)
-            .copied()
-            .flatten()
-            .ok_or_else(|| {
-                crate::inference::StartedContextReadError::Required(anyhow!(
-                    "the engine health answer has no context"
-                ))
-            })
+        use crate::inference::StartedContextReadError;
+
+        match self.reported[&snapshot.model_id] {
+            StartupReply::Report(report) => Ok(report),
+            StartupReply::ReducedSlots => Err(StartedContextReadError::ServingSlotsMismatch {
+                started: 2,
+                requested: 4,
+            }),
+            StartupReply::Pending => Err(StartedContextReadError::Required(anyhow!(
+                "the engine health answer has no context"
+            ))),
+        }
     }
 }
 
@@ -7378,6 +7389,34 @@ async fn replacement_session_rejects_suspended_create_and_start_completions() {
 }
 
 #[tokio::test]
+async fn a_serving_slot_mismatch_fails_before_ready_and_stops_retrying() {
+    let mut site = test_site();
+    let desired = test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present);
+    site.model_deployments.push(desired.clone());
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let (controller, current) = started_context_controller(
+        site,
+        reads.clone(),
+        [("fixture-model", StartupReply::ReducedSlots)],
+    );
+
+    for _ in 0..2 {
+        controller.inner.reconcile().await.expect("reconciliation");
+        let state = deployment_state(&current, &desired.model_deployment_id);
+        assert_eq!(state.status(), ModelDeploymentStatus::Failed);
+        let failure = state.failure.expect("startup refusal");
+        assert_eq!(failure.code, "engine_readiness_failed");
+        assert!(
+            failure
+                .message
+                .contains("2 serving slots, but the deployment requests 4")
+        );
+        assert!(controller.serving_targets().snapshot().targets.is_empty());
+        assert_eq!(reads_of(&reads), ["fixture-model"]);
+    }
+}
+
+#[tokio::test]
 async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_stops_retrying() {
     use crate::telemetry::TelemetrySink as _;
     use dotcore_proto::dotcore::telemetry::record::v1::{
@@ -7407,7 +7446,7 @@ async fn a_set_context_per_request_above_the_started_one_fails_before_ready_and_
         reads.clone(),
         [(
             "fixture-model",
-            Some(crate::inference::ReportedContext {
+            StartupReply::Report(crate::inference::ReportedContext {
                 total_context_tokens: Some(16_384),
                 context_tokens_per_request: None,
                 engine_figures: Some(figures),
@@ -7510,7 +7549,7 @@ async fn a_ready_engine_serves_with_its_started_context_read_once_per_realizatio
         reads.clone(),
         [(
             "fixture-model",
-            Some(crate::inference::ReportedContext {
+            StartupReply::Report(crate::inference::ReportedContext {
                 total_context_tokens: Some(65_536),
                 context_tokens_per_request: None,
                 engine_figures: None,
@@ -7588,7 +7627,7 @@ async fn a_full_gpu_deployment_without_a_context_per_request_serves_what_the_eng
         reads.clone(),
         [(
             "fixture-model",
-            Some(crate::inference::ReportedContext {
+            StartupReply::Report(crate::inference::ReportedContext {
                 total_context_tokens: Some(16_384),
                 context_tokens_per_request: None,
                 engine_figures: None,
@@ -7638,10 +7677,10 @@ async fn a_required_started_context_that_cannot_be_read_keeps_its_deployment_loa
         site,
         reads.clone(),
         [
-            ("unread-model", None),
+            ("unread-model", StartupReply::Pending),
             (
                 "ready-model",
-                Some(crate::inference::ReportedContext {
+                StartupReply::Report(crate::inference::ReportedContext {
                     total_context_tokens: Some(65_536),
                     context_tokens_per_request: None,
                     engine_figures: None,
@@ -7888,7 +7927,7 @@ async fn replacement_session_rejects_suspended_status_without_retiring_replaceme
 fn started_context_controller<'a>(
     site: dotcore_proto::dotcore::site::v1::Site,
     reads: Arc<Mutex<Vec<String>>>,
-    reported: impl IntoIterator<Item = (&'a str, Option<crate::inference::ReportedContext>)>,
+    reported: impl IntoIterator<Item = (&'a str, StartupReply)>,
 ) -> (crate::model::realizer::ModelRealizer, TestCurrent) {
     let reported = reported
         .into_iter()

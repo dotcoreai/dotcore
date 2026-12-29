@@ -83,7 +83,7 @@ use crate::{
         engine::{
             resolved_launch::ResolvedModelLaunch,
             started_context::{
-                StartedBelowDeployment, StartedContextRead, check_started_context,
+                StartedCapacityMismatch, StartedContextRead, check_started_context,
                 merge_startup_figures, read_context_report_with_evidence,
             },
         },
@@ -2247,7 +2247,7 @@ impl ModelRealizerInner {
     /// Reads the context a ready engine started with before its deployment is recorded Ready, once
     /// per realization: later passes keep what the binding holds. A report the engine needs that
     /// can't be read yet keeps the deployment loading, so the next pass reads again; an engine that
-    /// started below the deployment's context per request fails the deployment.
+    /// cannot meet the required context or serving slot count fails the deployment.
     async fn read_started_context(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
@@ -2325,11 +2325,18 @@ impl ModelRealizerInner {
             );
         }
         let (started, evidence) = read;
-        let (started, engine_figures) = match started {
+        let (started, engine_figures, check) = match started {
             StartedContextRead::Started {
                 context,
                 engine_figures,
-            } => (context, engine_figures),
+            } => (
+                context,
+                engine_figures,
+                context.map_or(Ok(()), |started| {
+                    check_started_context(&resolved.snapshot, started)
+                }),
+            ),
+            StartedContextRead::Refused(reason) => (None, None, Err(reason)),
             StartedContextRead::Pending(reason) => {
                 debug!(
                     event_kind = "model_started_context_pending",
@@ -2343,9 +2350,6 @@ impl ModelRealizerInner {
                 ));
             }
         };
-        let check = started.map_or(Ok(()), |started| {
-            check_started_context(&resolved.snapshot, started)
-        });
         if check.is_ok() {
             ready.record_started_context(started, engine_figures);
         }
@@ -3506,7 +3510,7 @@ async fn readiness_figures(
 
 struct CheckedStartup {
     report: StartupReport,
-    check: Result<(), StartedBelowDeployment>,
+    check: Result<(), StartedCapacityMismatch>,
 }
 fn download_progress_kind(
     requirements: dotcore_runtime::WorkloadMaterializationRequirements,

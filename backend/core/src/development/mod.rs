@@ -1390,11 +1390,9 @@ impl DirectWorkloadFacade {
         let (pending, started, failure) = match read {
             None | Some(Ok(StartedContextRead::Pending(_))) => (true, None, None),
             Some(Ok(StartedContextRead::Started { context, .. })) => (false, context, None),
-            Some(Err(below)) => (
-                false,
-                None,
-                Some(format!("{:#}", anyhow::Error::new(below))),
-            ),
+            Some(Ok(StartedContextRead::Refused(mismatch)) | Err(mismatch)) => {
+                (false, None, Some(mismatch.to_string()))
+            }
         };
         let sizing = snapshot.sizing.as_ref();
         Ok(DevelopmentStartedContext {

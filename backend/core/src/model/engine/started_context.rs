@@ -1,8 +1,8 @@
 //! The context an engine holds once it started, read once before its deployment is ready.
 //!
 //! The adapter interprets the engine's report, and the deployment's retained context behavior
-//! fills any missing value for serving. The deployment fails if the engine starts below its
-//! configured context per request. Records keep the source of each usable value separately
+//! fills any missing value for serving. The deployment fails if the engine cannot meet its
+//! required context or serving slot count. Records keep the source of each usable value separately
 //! from that decision.
 
 use dotcore_catalog::context_behavior::{ContextValues, FullPool};
@@ -26,21 +26,22 @@ use crate::inference::{InferenceFuture, ReportedContext, StartedContextReadError
 ///
 /// Gives no started context when the engine reports nothing, or when a report it doesn't need to
 /// serve can't be read, which is logged. Gives a pending read when a report the engine needs can't
-/// be read yet, so the deployment keeps loading. Fails when the engine started below the
-/// deployment's context per request.
+/// be read yet, so the deployment keeps loading. Fails if a finished start cannot meet the
+/// deployment's required context or serving slot count.
 pub(crate) async fn read_started_context(
     registry: &EngineIntegrationRegistry,
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     service: &WorkloadServiceAccess,
     output: &dyn StartupOutput,
-) -> Result<StartedContextRead, StartedBelowDeployment> {
+) -> Result<StartedContextRead, StartedCapacityMismatch> {
     let read = read_context_report(registry, snapshot, service, output).await;
-    if let StartedContextRead::Started {
-        context: Some(started),
-        ..
-    } = read
-    {
-        check_started_context(snapshot, started)?;
+    match read {
+        StartedContextRead::Started {
+            context: Some(started),
+            ..
+        } => check_started_context(snapshot, started)?,
+        StartedContextRead::Refused(reason) => return Err(reason),
+        _ => {}
     }
     Ok(read)
 }
@@ -76,14 +77,17 @@ pub(crate) async fn read_context_report_with_evidence(
     (read, evidence)
 }
 
-/// Keeps the initial startup figures and adds only missing Basalt occupancy from the scoped
-/// readiness read. Other engine figures are accepted only when there is no initial report.
+/// Keeps initial startup figures and fills missing Basalt cache figures with the later read.
+/// Other engine figures are accepted only when there is no initial report.
 pub(crate) fn merge_startup_figures(
     reported: Option<EngineFigures>,
     optional: Option<EngineFigures>,
 ) -> Option<EngineFigures> {
     match (reported, optional) {
         (Some(EngineFigures::Basalt(mut first)), Some(EngineFigures::Basalt(extra))) => {
+            first.expert_slots = first.expert_slots.or(extra.expert_slots);
+            first.expert_cache_bytes = first.expert_cache_bytes.or(extra.expert_cache_bytes);
+            first.elastic_memory = first.elastic_memory.or(extra.elastic_memory);
             first.conversation_cache_bytes = first
                 .conversation_cache_bytes
                 .or(extra.conversation_cache_bytes);
@@ -145,12 +149,14 @@ pub(crate) enum StartedContextRead {
     /// A report the engine needs to serve can't be read yet, for this reason, so the deployment
     /// keeps loading and the read runs again.
     Pending(anyhow::Error),
+
+    /// The engine finished starting but cannot honor the deployment's requested capacity.
+    Refused(StartedCapacityMismatch),
 }
 
-/// An engine that started with less context than the deployment's context per request, since that
-/// was all that fit in the memory it found free.
+/// An engine whose started context or serving slots do not meet the deployment's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum StartedBelowDeployment {
+pub(crate) enum StartedCapacityMismatch {
     #[error(
         "the engine started with a context per request of {started} tokens, below the \
          deployment's {context_per_request} tokens; lower the context per request or free \
@@ -170,6 +176,12 @@ pub(crate) enum StartedBelowDeployment {
         started: u64,
         context_per_request: u64,
     },
+
+    #[error(
+        "the engine started with {started} serving slots, but the deployment requests {requested}; \
+         adjust parallel requests or free accelerator memory"
+    )]
+    ServingSlots { started: u64, requested: u64 },
 }
 
 async fn read_context(
@@ -185,6 +197,15 @@ async fn read_context(
         Ok(reported) => Ok(reported),
         Err(error @ StartedContextReadError::Required(_)) => {
             return (StartedContextRead::Pending(anyhow::Error::new(error)), None);
+        }
+        Err(StartedContextReadError::ServingSlotsMismatch { started, requested }) => {
+            return (
+                StartedContextRead::Refused(StartedCapacityMismatch::ServingSlots {
+                    started,
+                    requested,
+                }),
+                None,
+            );
         }
         Err(StartedContextReadError::Unavailable(error)) => Err(error),
     };
@@ -294,14 +315,14 @@ fn recorded_value(
 pub(crate) fn check_started_context(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
     started: StartedContext,
-) -> Result<(), StartedBelowDeployment> {
+) -> Result<(), StartedCapacityMismatch> {
     let Some(context_per_request) = context_values(snapshot).context_per_request else {
         return Ok(());
     };
     if let Some(started) = started.context_tokens_per_request
         && started < context_per_request
     {
-        return Err(StartedBelowDeployment::PerRequest {
+        return Err(StartedCapacityMismatch::PerRequest {
             started,
             context_per_request,
         });
@@ -309,7 +330,7 @@ pub(crate) fn check_started_context(
     if let Some(started) = started.total_context_tokens
         && started < context_per_request
     {
-        return Err(StartedBelowDeployment::Total {
+        return Err(StartedCapacityMismatch::Total {
             started,
             context_per_request,
         });
@@ -471,7 +492,7 @@ mod tests {
             assert_eq!(evidence, None);
             assert_eq!(
                 check_started_context(&snapshot(), context),
-                Err(StartedBelowDeployment::PerRequest {
+                Err(StartedCapacityMismatch::PerRequest {
                     started: 0,
                     context_per_request: 32_768,
                 }),
@@ -537,7 +558,7 @@ mod tests {
             .expect_err("a context per request below the deployment's");
         assert_eq!(
             error,
-            StartedBelowDeployment::PerRequest {
+            StartedCapacityMismatch::PerRequest {
                 started: 16_384,
                 context_per_request: 32_768,
             }
@@ -685,9 +706,10 @@ mod tests {
     async fn read(
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
         reported: Result<ReportedContext, StartedContextReadError>,
-    ) -> Result<Option<StartedContext>, StartedBelowDeployment> {
+    ) -> Result<Option<StartedContext>, StartedCapacityMismatch> {
         match read_outcome(snapshot, reported).await? {
             StartedContextRead::Started { context, .. } => Ok(context),
+            StartedContextRead::Refused(reason) => Err(reason),
             StartedContextRead::Pending(reason) => panic!("unexpected pending read: {reason:#}"),
         }
     }
@@ -696,7 +718,7 @@ mod tests {
     async fn read_outcome(
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
         reported: Result<ReportedContext, StartedContextReadError>,
-    ) -> Result<StartedContextRead, StartedBelowDeployment> {
+    ) -> Result<StartedContextRead, StartedCapacityMismatch> {
         let registry = fixed_registry(reported);
         read_started_context(
             &registry,
