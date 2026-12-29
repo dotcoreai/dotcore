@@ -15,6 +15,14 @@ Report [telemetry failures](../../../AGENTS.md#telemetry-failures) separately fr
 
 Follow [engine integration rules](../../../engines/AGENTS.md) for the adapter, lifecycle, parity and catalog, and [image rules](../../../apps/AGENTS.md) for packaging. Test launch plans, bounds, unsupported combinations and failure handling without hardware first. Validate packages, then use a small representative model on each supported platform. Cover declared request kinds, context behavior, readiness and shutdown. Reuse suite evidence for capabilities it exercises. Add a launch only for a distinct unproven path.
 
+## Issues for bump and promotion PRs
+
+For each engine, search open Dotcore issues by `engine-bump` label and separately by engine name. Read the matching threads. In the handoff and PR description, list each issue this PR fully resolves with `Closes #123`, one per line. If none qualify, say so. Report a failed search rather than claiming there are no matches.
+
+Link partial work with `Refs #123` and say what remains. A candidate bump doesn't close an issue asking to change the default. Leave that for the promotion PR.
+
+Once the PR is open, keep one progress comment per PR on the existing tracking issue. Link the PR and update that comment in place as validation results, blockers or remaining promotion work change. Preserve the original assessment and human contributions. Don't open a duplicate issue. If you lack approval to post, include the proposed update in the handoff.
+
 ## Bump
 
 1. Pick each target per artifact, not per upstream release: an artifact can lag its release (a llama.cpp tag without its CUDA image, a ninfer commit its Dockerfile cannot build).
