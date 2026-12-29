@@ -1,0 +1,133 @@
+# The Basalt maintainer's MXFP4 pack includes Tekken v15, the vision encoder and native MTP.
+# The engine reads sampling defaults from the pack: temperature 1, top-p 1 and min-p 0.005.
+modelId: "nemochonk-nano-95b-a7b"
+displayName: "NemoChonk Nano 95B-A7B Preview"
+version: "preview"
+# The pack and the original checkpoint allow this many positions in one request.
+maximumContextTokens: 1048576
+options:
+  - optionId: "vision"
+    displayName: "Vision"
+    vision: {}
+    visibility: "PARAMETER_VISIBILITY_BASIC"
+    description: "Read images using the pack's vision encoder. It borrows expert memory while it reads each image."
+    summary: "Accept images in chat requests."
+  - optionId: "mtp"
+    displayName: "Multi-token prediction"
+    speculativeDecoding: { method: "SPECULATIVE_DECODING_METHOD_MTP" }
+    visibility: "PARAMETER_VISIBILITY_BASIC"
+    description: "The model drafts several tokens at once and checks them before replying. Set the count to zero to turn drafting off."
+    summary: "Draft tokens with the model itself to speed up generation."
+  - optionId: "kv-cache"
+    displayName: "KV cache precision"
+    kvCachePrecision: {}
+    visibility: "PARAMETER_VISIBILITY_ADVANCED"
+    description: "Store attention keys and values in eight-bit floating point or eight-bit integers."
+    summary: "Choose how the model stores context for reuse."
+artifacts:
+  - artifactId: "basalt-mxfp4"
+    weightQuantization: "MXFP4"
+    source:
+      repository: "jesdga/Mistral-5-Nano-Basalt"
+      revision: "3a5683425369909fd2b9cb48fb8793567c6e156b"
+      snapshot:
+        files:
+          - path: "Mistral-5-Nano-Preview-MXFP4.basalt"
+            provenanceDigest: "a4112e8130f4ac34979a4e3b41ef93327786e5cb85a8ccc64d8a25a653fcc200"
+configurations:
+  - configurationId: "basalt-nvidia-gb10"
+    engineLineId: "basalt"
+    # Host and accelerator share one pool. The engine places experts itself and does not
+    # support a positive token count for host-resident context on this pack.
+    excludedEngineParameterIds: ["expert-host-memory-mib", "expert-vram-mib", "kv-resident-tokens"]
+    artifactBindings:
+      - bindingId: "basalt-mxfp4"
+        modelArtifactId: "basalt-mxfp4"
+    hardwareSupport:
+      - hardwareClassId: "nvidia-gb10"
+        # One shared weight floor, rounded up from 59,214,119,810 bytes. Not an estimate.
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "60000000000"
+          minimumSystemMemoryBytes: "60000000000"
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_BASALT"
+      basalt:
+        fixedSettings:
+          packPath: "Mistral-5-Nano-Preview-MXFP4.basalt"
+          mistral5Pack: true
+          # 29 layers including MTP, each with 512 padded MXFP4 expert pairs.
+          expertSlotBytes: "3342336"
+          expertSlotCount: "14848"
+        optionRealizations:
+          - optionId: "vision"
+            vision: { enabledParameterId: "enabled" }
+          - optionId: "mtp"
+            drafting: {}
+          - optionId: "kv-cache"
+            kvCachePrecision: {}
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_MAX", value: "max" }
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT", "MODEL_INPUT_MODALITY_IMAGE"]
+      # On GB10, Nano identified the first and last colors across 64 thumbnails in chat
+      # history but missed the first at 128. This is a quality bound, not an engine limit.
+      # The 16 million pixel budget caps decoding across mixed sizes, tested with 64 images.
+      imageInputCapacity:
+        maximumImageCount: 64
+        supportedMediaTypes: ["MODEL_IMAGE_MEDIA_TYPE_JPEG", "MODEL_IMAGE_MEDIA_TYPE_PNG"]
+        maximumEncodedBytes: "33554432"
+        maximumDecodedBytes: "67108864"
+        maximumWidth: 8192
+        maximumHeight: 8192
+        maximumPixels: "16000000"
+        maximumTotalPixels: "16000000"
+        fixedDetail: "MODEL_IMAGE_DETAIL_AUTO"
+    options:
+      - optionId: "vision"
+        parameters:
+          - parameterId: "enabled"
+            displayName: "Enabled"
+            boolean: {}
+        defaultValues:
+          optionId: "vision"
+          values:
+            - { parameterId: "enabled", boolean: false }
+      - optionId: "mtp"
+        parameters:
+          - parameterId: "token-count"
+            displayName: "Token count"
+            # The pack drafts up to three tokens past the accepted token. Zero disables it.
+            unsignedInteger: { minimum: "0", maximum: "3", unit: "tokens" }
+        defaultValues:
+          optionId: "mtp"
+          values:
+            - { parameterId: "token-count", unsignedInteger: "3" }
+      - optionId: "kv-cache"
+        parameters:
+          - parameterId: "precision"
+            displayName: "Precision"
+            # Mistral 5 supports only these two eight-bit cache formats.
+            stringEnum: { values: ["fp8", "int8"] }
+        defaultValues:
+          optionId: "kv-cache"
+          values:
+            - { parameterId: "precision", string: "fp8" }
+profiles:
+  - profileId: "basalt-mxfp4"
+    displayName: "MXFP4 on Basalt"
+    description: "Runs on NVIDIA GB10 in full GPU mode. Requests share context memory without a guaranteed total."
+    configurationIds: ["basalt-nvidia-gb10"]
+    defaultModelArtifactBindingId: "basalt-mxfp4"
+    engineParameterDefaults: {}
+    engineParameterVisibilityOverrides:
+      - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
+license:
+  id: custom
+  termsUrl: https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/9cd610c3f4de49ebdaed5ca745acee74757713d6/LICENSE.md
