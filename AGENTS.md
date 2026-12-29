@@ -89,6 +89,11 @@ in the same change that adds, removes or renames a folder it lists.
 
 ## Development
 
+- Dotcore has few users. Build for that scale. Make automation do the requested work when it ships.
+  Don't add preview-only workflows, rollout switches, approval stages or custom infrastructure unless
+  a concrete risk requires them. Prefer the existing tools and normal PR review. Keep protections
+  against data loss, credential exposure and unauthorized writes.
+
 - Read [`dev/AGENTS.md`](dev/AGENTS.md) before any development work: running the stack, the
   development site, tests, remote hosts or the cluster.
 - Do the smallest work that answers the question. Run independent work in parallel. Wait for

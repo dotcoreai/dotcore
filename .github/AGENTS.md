@@ -16,17 +16,9 @@
 - `Dependabot auto-merge` merges patch, minor and Nix input updates with no review once the required
   checks pass, so a check dropped from the branch rule no longer protects `main` from them. Major and
   GitHub Actions updates wait for a maintainer.
-- `Dependabot retry` reruns failed CI jobs once. If the
-  retry fails, `Dependabot fixer` can investigate the
-  update and propose a fix on its own pull request.
-- A `dotbot-blocked` label means the update needs manual
-  attention. To retry the same commit, remove the label
-  and rerun the failed CI jobs. A new commit is assessed
-  independently.
-- Set `DOTBOT_FIX_ENABLED` to `false` to stop automatic
-  investigation, or `DOTBOT_FIX_PUBLISH_ENABLED` to
-  `false` to investigate without publishing. Manual
-  replays never publish.
+- `Dependabot retry` reruns failed jobs once. If CI still fails, `Dependabot fixer` opens a separate
+  PR or explains the blocker and adds `dotbot-blocked`. To retry the same commit, remove the label
+  and rerun failed CI jobs. Disable either workflow in Actions to stop it.
 - The cross-platform task list is in both `ci.yml` and `ci-macos.yml`. Keep them in step with each
   other and with `just ci::check`.
 - Reference actions by full version tag (`actions/checkout@v7.0.1`). `.github/workflows/actions.lock`
