@@ -43,7 +43,10 @@ use dotcore_proto::dotcore::{
             BasaltOptionRealization, BasaltVisionOptionRealization,
             basalt_option_realization::Realization,
         },
-        v1::{EngineKind, EngineModelConfiguration, engine_model_configuration::Configuration},
+        v1::{
+            EngineKind, EngineModelConfiguration, engine_model_configuration::Configuration,
+            resolved_engine_model_state::State,
+        },
     },
     model::v1::{
         ModelDeploymentSnapshot, ResolvedLocalModelDeploymentSnapshot, ResolvedModelOption,
@@ -133,6 +136,47 @@ pub(crate) fn local_model_snapshot_with(
     local.desired_launch_plan = None;
     refresh_launch_plan(local);
     snapshot
+}
+
+/// A routed pack whose slots share memory without a reported pool capacity.
+pub(crate) fn mistral5_snapshot(
+    vision: bool,
+    precision: &str,
+    drafting: Drafting,
+) -> ResolvedLocalModelDeploymentSnapshot {
+    let configuration = configuration();
+    let fixture = local_model_snapshot_with(
+        "fixture",
+        &option_values(&configuration, vision, "int8", drafting),
+    );
+    let Some(model_deployment_snapshot::Source::Local(mut local)) = fixture.source else {
+        panic!("local fixture");
+    };
+    local.engine_artifact.as_mut().unwrap().engine_release_id = "basalt-0-12-0".to_owned();
+    let Some(State::Basalt(state)) = local.resolved_engine_state.as_mut().unwrap().state.as_mut()
+    else {
+        panic!("Basalt state");
+    };
+    state.fixed_settings = Some(BasaltFixedModelSettings {
+        pack_path: PACK_PATH.to_owned(),
+        mistral5_pack: true,
+        expert_slot_bytes: 3_342_336,
+        expert_slot_count: 14_848,
+        ..Default::default()
+    });
+    let keep = |id: &str| id != "dflash" || matches!(drafting, Drafting::Dflash);
+    state
+        .option_realizations
+        .retain(|option| keep(&option.option_id));
+    local.resolved_options = option_values(&configuration, vision, precision, drafting)
+        .into_iter()
+        .filter(|option| keep(&option.option_id))
+        .map(|values| ResolvedModelOption {
+            values: Some(values),
+        })
+        .collect();
+    local.desired_launch_plan = None;
+    local
 }
 
 /// Recomputes the canonical launch plan after a test edits a Basalt snapshot.
@@ -419,6 +463,7 @@ pub(crate) fn configuration() -> ModelEngineConfiguration {
                         .to_owned(),
                     expert_slot_count: 0,
                     dense_pack: false,
+                    mistral5_pack: false,
                 }),
                 option_realizations: vec![
                     realization(
@@ -491,6 +536,26 @@ pub(crate) fn configuration() -> ModelEngineConfiguration {
         ],
         ..Default::default()
     }
+}
+
+/// Loads the synthetic Mistral 5 pack against one Basalt release.
+/// It uses a fixed expert count rather than user-selected expert budgets.
+pub(crate) fn mistral5_catalog(release_id: &str) -> anyhow::Result<dotcore_catalog::Catalog> {
+    let engine = CATALOG_ENGINE.replace("fixture-basalt", release_id);
+    let model = CATALOG_MODEL
+        .replace(
+            "engineLineId: \"fixture-basalt\"",
+            &format!("engineLineId: \"{release_id}\""),
+        )
+        .replace(
+            "    artifactBindings:",
+            "    excludedEngineParameterIds: [expert-vram-mib, expert-host-memory-mib]\n    artifactBindings:",
+        )
+        .replace(
+            "          expertVramMibParameterId: \"expert-vram-mib\"\n          expertHostMemoryMibParameterId: \"expert-host-memory-mib\"",
+            "          mistral5Pack: true\n          expertSlotCount: \"14848\"",
+        );
+    load_catalog(&engine, &model)
 }
 
 /// Loads the given engine and model declarations with the shared hardware classes.

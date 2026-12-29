@@ -2,9 +2,8 @@
 //! materialization, loopback readiness probing, and loopback inference binding.
 //!
 //! Basalt serves a self-contained pack on one NVIDIA Blackwell GPU. The server runs the engine as
-//! a child process. In full GPU the engine grows a shared context pool into free memory; by
-//! context it holds each request's entire context from the start. Packs with routed experts also
-//! have an expert cache. Both modes need a context per request.
+//! a child process. By context requires backing every slot from the start. Packs that only
+//! limit individual requests run in full GPU without a known total.
 
 mod binding;
 mod declaration;
@@ -24,7 +23,7 @@ use dotcore_proto::dotcore::{
     },
     engine::{
         basalt::v1::BasaltFixedModelSettings,
-        v1::{EngineKind, ResolvedEngineModelState},
+        v1::{EngineKind, ResolvedEngineModelState, resolved_engine_model_state::State},
     },
     model::v1::{PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot},
     telemetry::record::v1::{ContextValueSource, startup::EngineFigures},
@@ -111,7 +110,20 @@ impl EngineDefinition for Basalt {
         false
     }
 
-    // In full GPU Basalt's one context pool grows into free memory once it is ready.
+    fn request_cap_only(&self, settings: EngineSettings<'_>) -> bool {
+        let fixed = match settings {
+            EngineSettings::Configuration(configuration) => {
+                declaration::configured_fixed_settings(configuration)
+            }
+            EngineSettings::Resolved(state) => match state.state.as_ref() {
+                Some(State::Basalt(state)) => state.fixed_settings.as_ref(),
+                _ => None,
+            },
+        };
+        fixed.is_some_and(|fixed| fixed.mistral5_pack)
+    }
+
+    // Full GPU can grow after readiness, so its initial allocation is not sizing evidence.
     fn grows_after_ready_in_full_gpu(&self) -> bool {
         true
     }
@@ -218,7 +230,7 @@ impl EngineDefinition for Basalt {
             plan::ContextPool::Dense { .. } => {
                 Some(Box::pin(readiness::dense_figures(endpoint, model_id)))
             }
-            plan::ContextPool::Elastic => {
+            plan::ContextPool::Elastic | plan::ContextPool::RequestCapOnly => {
                 Some(Box::pin(readiness::started_figures(endpoint, model_id)))
             }
             plan::ContextPool::Bounded(_) => None,
@@ -238,12 +250,17 @@ fn valid_fixed_settings(fixed: &BasaltFixedModelSettings) -> bool {
         && name.ends_with(PACK_EXTENSION)
         && name.len() > PACK_EXTENSION.len()
         && if fixed.dense_pack {
-            fixed.expert_slot_bytes == 0
+            !fixed.mistral5_pack
+                && fixed.expert_slot_bytes == 0
                 && fixed.expert_slot_count == 0
                 && fixed.expert_vram_mib_parameter_id.is_empty()
                 && fixed.expert_host_memory_mib_parameter_id.is_empty()
         } else {
             fixed.expert_slot_bytes > 0
+                && (!fixed.mistral5_pack
+                    || (fixed.expert_slot_count > 0
+                        && fixed.expert_vram_mib_parameter_id.is_empty()
+                        && fixed.expert_host_memory_mib_parameter_id.is_empty()))
         }
 }
 

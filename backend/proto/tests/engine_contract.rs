@@ -197,6 +197,7 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
             ("expert_host_memory_mib_parameter_id", 4, "TYPE_STRING"),
             ("expert_slot_count", 5, "TYPE_UINT64"),
             ("dense_pack", 6, "TYPE_BOOL"),
+            ("mistral5_pack", 7, "TYPE_BOOL"),
         ]
     );
     assert_eq!(

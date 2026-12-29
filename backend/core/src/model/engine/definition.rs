@@ -133,6 +133,12 @@ pub(crate) trait EngineDefinition: Send + Sync {
         true
     }
 
+    /// Whether this configuration can only cap individual requests, without guaranteeing
+    /// a total or a full window for every slot.
+    fn request_cap_only(&self, _settings: EngineSettings<'_>) -> bool {
+        false
+    }
+
     /// Whether a by-context launch needs the catalog's sizing, because the engine is told a memory
     /// figure only sizing gives. A configuration that isn't sized then deploys in full GPU.
     fn by_context_needs_sizing(&self) -> bool {

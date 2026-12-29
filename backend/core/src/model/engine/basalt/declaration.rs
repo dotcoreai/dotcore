@@ -34,10 +34,7 @@ use dotcore_proto::dotcore::{
     observation::v1::AcceleratorMemoryArchitecture,
 };
 
-use super::plan::{
-    CONVERSATION_CACHE_PARAMETER_ID, DENSE_KV_CACHE_PRECISIONS, KV_CACHE_PRECISIONS,
-    KV_RESIDENT_PARAMETER_ID, MAXIMUM_MTP_DRAFT_TOKENS,
-};
+use super::plan::{CONVERSATION_CACHE_PARAMETER_ID, KV_RESIDENT_PARAMETER_ID};
 use crate::model::engine::{
     declaration::{classes_outside_vendors, offered_kv_cache_precisions, release_declares},
     release_host_cache_parameter_id,
@@ -211,10 +208,17 @@ fn validate_payload(
         ));
     }
 
+    if fixed.mistral5_pack && engine.engine_release_id != super::plan::GENERAL_RELEASE_ID {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} requires a Basalt release supporting Mistral 5, not {:?}",
+            configuration.configuration_id,
+            engine.engine_release_id
+        ));
+    }
     validate_parameters(configuration, engine, fixed, errors);
     validate_artifacts(model, configuration, fixed, errors);
     validate_execution_shape(configuration, errors);
-    validate_inputs_and_options(model, configuration, payload, errors);
+    validate_inputs_and_options(model, configuration, payload, fixed, errors);
 }
 
 /// Every parameter of the configuration must reach the launch plan, so none can be set without
@@ -251,7 +255,7 @@ fn validate_parameters(
             .as_deref()
             .filter(|id| *id == CONVERSATION_CACHE_PARAMETER_ID),
     );
-    if !fixed.dense_pack {
+    if !fixed.dense_pack && !fixed.mistral5_pack {
         launched.extend(declared.get(KV_RESIDENT_PARAMETER_ID));
     }
     let expert_vram = fixed.expert_vram_mib_parameter_id.as_str();
@@ -374,17 +378,11 @@ fn validate_inputs_and_options(
     model: &Model,
     configuration: &ModelEngineConfiguration,
     payload: &BasaltModelConfiguration,
+    fixed: &BasaltFixedModelSettings,
     errors: &mut Vec<anyhow::Error>,
 ) {
-    let dense_pack = payload
-        .fixed_settings
-        .as_ref()
-        .is_some_and(|fixed| fixed.dense_pack);
-    let kv_precisions = if dense_pack {
-        &DENSE_KV_CACHE_PRECISIONS[..]
-    } else {
-        &KV_CACHE_PRECISIONS[..]
-    };
+    let kv_precisions = super::plan::kv_precisions(fixed);
+    let max_drafts = super::plan::max_draft_tokens(fixed);
     let mut option_ids = BTreeSet::new();
     let mut vision_count = 0;
     let mut mtp_count = 0;
@@ -410,15 +408,16 @@ fn validate_inputs_and_options(
                     (
                         Some(ModelOptionKind::SpeculativeDecoding(kind)),
                         Some(Realization::Drafting(_)),
-                    ) if !dense_pack && kind.method() == SpeculativeDecodingMethod::Mtp => {
+                    ) if !fixed.dense_pack && kind.method() == SpeculativeDecodingMethod::Mtp => {
                         mtp_count += 1;
-                        token_count_maximum(option)
-                            .is_some_and(|maximum| maximum <= MAXIMUM_MTP_DRAFT_TOKENS)
+                        token_count_maximum(option).is_some_and(|maximum| maximum <= max_drafts)
                     }
                     (
                         Some(ModelOptionKind::SpeculativeDecoding(kind)),
                         Some(Realization::Drafting(_)),
-                    ) if kind.method() == SpeculativeDecodingMethod::Dflash => {
+                    ) if !fixed.mistral5_pack
+                        && kind.method() == SpeculativeDecodingMethod::Dflash =>
+                    {
                         dflash_count += 1;
                         boolean_parameter(option, SPECULATIVE_ENABLED_PARAMETER_ID)
                     }
@@ -439,9 +438,16 @@ fn validate_inputs_and_options(
                 },
             );
         if !valid {
+            if fixed.mistral5_pack {
+                errors.push(anyhow::anyhow!(
+                    "configuration {:?} has invalid Mistral 5 realization for option {:?}: use dynamic vision, native MTP up to {max_drafts} draft tokens, or KV precision {}",
+                    configuration.configuration_id, realization.option_id, kv_precisions.join(", ")
+                ));
+                continue;
+            }
             errors.push(anyhow::anyhow!(
                 "configuration {:?} has invalid Basalt realization for option {:?}: vision needs \
-                 a boolean switch, MTP drafting up to {MAXIMUM_MTP_DRAFT_TOKENS} speculative \
+                 a boolean switch, MTP drafting up to {max_drafts} speculative \
                  tokens, DFlash drafting a boolean switch, and KV cache precision offers only {}",
                 configuration.configuration_id,
                 realization.option_id,
@@ -486,7 +492,7 @@ fn validate_inputs_and_options(
     }
 }
 
-fn configured_fixed_settings(
+pub(super) fn configured_fixed_settings(
     configuration: &ModelEngineConfiguration,
 ) -> Option<&BasaltFixedModelSettings> {
     match configuration
@@ -546,7 +552,8 @@ mod tests {
         model::engine::test_support::{
             basalt::{
                 CATALOG_ENGINE, CATALOG_MODEL, EXPERT_HOST_MEMORY_MIB_PARAMETER_ID,
-                EXPERT_VRAM_MIB_PARAMETER_ID, configuration, load_catalog, model, release,
+                EXPERT_VRAM_MIB_PARAMETER_ID, configuration, load_catalog, mistral5_catalog, model,
+                release,
             },
             unsigned_parameter_values,
         },
@@ -1032,6 +1039,39 @@ mod tests {
     }
 
     #[test]
+    fn mistral5_only_launches_with_a_whole_pool_claim_on_the_general_release() {
+        for id in ["basalt-0-7-3", "basalt-0-11-0", "basalt-0-12-0"] {
+            let loaded = mistral5_catalog(id);
+            if id != "basalt-0-12-0" {
+                let error = loaded.expect_err("unsupported release");
+                assert!(format!("{error:#}").contains("Mistral 5"), "{error:#}");
+                continue;
+            }
+            let catalog = loaded.expect("Mistral 5 catalog");
+            let run = |mode: Option<MemoryMode>, values: &[(&str, u64)]| {
+                launch(&catalog, mode, values, MemoryArchitecture::Unified)
+            };
+
+            let snapshot = run(None, &[]).expect("implicit full GPU");
+            assert_eq!(snapshot.memory_mode, Some(MemoryMode::FullGpu.to_proto()));
+            let sizing = snapshot.sizing.as_ref().unwrap();
+            assert!(sizing.whole_pool_claim && sizing.claim_while_running);
+            assert_eq!(
+                launch_argv(&snapshot)[9..13],
+                ["--max-context", "32768", "--max-running", "4"]
+            );
+            assert!(matches!(
+                run(Some(MemoryMode::ByContext), &[]),
+                Err(ModelLaunchResolutionError::ByContextUnsupported)
+            ));
+            assert!(matches!(
+                run(None, &[(TOTAL_CONTEXT_PARAMETER_ID, 131_072)]),
+                Err(ModelLaunchResolutionError::ByContextUnsupported)
+            ));
+        }
+    }
+
+    #[test]
     fn by_context_without_sizing_is_refused_unless_the_expert_budgets_are_set() {
         let catalog = load_catalog(CATALOG_ENGINE, CATALOG_MODEL).expect("Basalt catalog");
 
@@ -1179,7 +1219,7 @@ mod tests {
     /// controller does.
     fn launch(
         catalog: &dotcore_catalog::Catalog,
-        mode: MemoryMode,
+        mode: impl Into<Option<MemoryMode>>,
         values: &[(&str, u64)],
         architecture: MemoryArchitecture,
     ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelLaunchResolutionError> {
@@ -1189,7 +1229,7 @@ mod tests {
             &model_id,
             "basalt",
             &LocalModelDeploymentConfiguration {
-                memory_mode: Some(mode.to_proto()),
+                memory_mode: mode.into().map(MemoryMode::to_proto),
                 engine_parameter_values: Some(unsigned_parameter_values(values.iter().copied())),
                 ..Default::default()
             },

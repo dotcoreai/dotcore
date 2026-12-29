@@ -2,8 +2,8 @@
 //!
 //! The plan binds a model pack and translates context, memory and the selected options into
 //! arguments for Basalt's server. By context it holds each request's full context from the start
-//! and bounds any expert cache. In full GPU the shared pool grows within the available memory,
-//! except that dense packs with multiple slots hold each slot's full context from the start.
+//! and bounds any expert cache. In full GPU the pack determines whether the engine reports a
+//! pool ceiling, guarantees full windows, or only caps individual requests.
 //! Full GPU leaves room for the whole-pool margin on unified memory.
 //!
 //! Every argument is owned by the plan, since the server hands unknown arguments to the engine.
@@ -50,9 +50,9 @@ pub(super) const KV_CACHE_PRECISIONS: [&str; 2] = ["int8", "fp16"];
 pub(super) const DENSE_KV_CACHE_PRECISIONS: [&str; 4] = ["int8", "fp16", "fp8", "nvfp4"];
 /// Release with the qualified dense Glimmer pack path.
 pub(super) const GLIMMER_RELEASE_ID: &str = "basalt-0-11-0";
-const GENERAL_RELEASE_ID: &str = "basalt-0-12-0";
+pub(super) const GENERAL_RELEASE_ID: &str = "basalt-0-12-0";
 // TODO: Size wider drafting windows and validate them per release before exposing them.
-/// Most draft tokens supported on every routed release, not counting the accepted token.
+/// Most draft tokens supported on the Qwen path, not counting the accepted token.
 pub(super) const MAXIMUM_MTP_DRAFT_TOKENS: u64 = 7;
 /// Initializes the server process tree for images without a dedicated launcher.
 const INIT_BINARY: &str = "tini";
@@ -80,7 +80,9 @@ pub(crate) fn translate(
         return Err(BasaltPlanError::InvalidResolvedState);
     }
     let release_id = release_id(snapshot);
-    if fixed.dense_pack != (release_id == GLIMMER_RELEASE_ID) {
+    if fixed.dense_pack != (release_id == GLIMMER_RELEASE_ID)
+        || (fixed.mistral5_pack && release_id != GENERAL_RELEASE_ID)
+    {
         return Err(BasaltPlanError::IncompatibleRelease {
             release_id: release_id.to_owned(),
         });
@@ -105,7 +107,10 @@ pub(crate) fn translate(
     let context_per_request = positive_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)?;
     let parallel_requests = positive_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID)?;
     check_total_context(snapshot, mode, context_per_request, parallel_requests)?;
-    let options = selected_options(snapshot, state, fixed.dense_pack)?;
+    if fixed.mistral5_pack && !valid_mistral5_launch(snapshot, parallel_requests) {
+        return Err(BasaltPlanError::InvalidResolvedState);
+    }
+    let options = selected_options(snapshot, state, fixed)?;
 
     let mut arguments = match release_id {
         GLIMMER_RELEASE_ID | GENERAL_RELEASE_ID => literals(["dotcore-basalt", "serve", "--model"]),
@@ -123,9 +128,13 @@ pub(crate) fn translate(
         &context_per_request.to_string(),
         "--max-running",
         &parallel_requests.to_string(),
-        "--vision",
-        if options.vision { "dynamic" } else { "off" },
     ]));
+    if options.vision || !fixed.mistral5_pack {
+        arguments.extend(literals([
+            "--vision",
+            if options.vision { "dynamic" } else { "off" },
+        ]));
+    }
     if let Some(precision) = options.kv_cache_precision {
         arguments.extend(literals(["--kv", precision]));
     }
@@ -133,12 +142,12 @@ pub(crate) fn translate(
         None => {}
         Some(Drafting::Off) => arguments.extend(literals(["--spec", "0"])),
         // The window holds the last accepted token and the drafts.
-        Some(Drafting::Mtp { draft_tokens }) => arguments.extend(literals([
-            "--drafter",
-            "mtp",
-            "--spec",
-            &(draft_tokens + 1).to_string(),
-        ])),
+        Some(Drafting::Mtp { draft_tokens }) => {
+            if !fixed.mistral5_pack {
+                arguments.extend(literals(["--drafter", "mtp"]));
+            }
+            arguments.extend(literals(["--spec", &(draft_tokens + 1).to_string()]));
+        }
         // The dense pack's only drafter is embedded, and the engine selects it from the window.
         Some(Drafting::Dflash2) if fixed.dense_pack => arguments.extend(literals(["--spec", "16"])),
         Some(Drafting::Dflash2) => arguments.extend(literals(["--drafter", "dflash2"])),
@@ -182,7 +191,9 @@ pub(crate) fn translate(
         ContextPool::Bounded(cache) => {
             arguments.extend(memory_bound_arguments(snapshot, fixed, cache)?);
         }
-        ContextPool::Dense { full_floor: false } | ContextPool::Elastic => {}
+        ContextPool::Dense { full_floor: false }
+        | ContextPool::Elastic
+        | ContextPool::RequestCapOnly => {}
     }
 
     Ok(PortableModelLaunchPlan {
@@ -212,11 +223,11 @@ pub(crate) fn validate_snapshot(
     let expected = translate(snapshot)?;
     // Image input is offered exactly while vision is on.
     let state = resolved_state(snapshot)?;
-    let dense_pack = state
+    let fixed = state
         .fixed_settings
         .as_ref()
-        .is_some_and(|fixed| fixed.dense_pack);
-    let vision = selected_options(snapshot, state, dense_pack)?.vision;
+        .ok_or(BasaltPlanError::NoFixedSettings)?;
+    let vision = selected_options(snapshot, state, fixed)?.vision;
     let image_capable = snapshot
         .input_capabilities
         .as_ref()
@@ -229,6 +240,31 @@ pub(crate) fn validate_snapshot(
         return Err(BasaltPlanError::NonCanonicalPlan);
     }
     Ok(())
+}
+
+/// A shared Mistral 5 pool needs a lifetime claim. Only the request limits and conversation
+/// cache can be configured; expert placement belongs to the engine.
+fn valid_mistral5_launch(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    parallel_requests: u64,
+) -> bool {
+    let Some(sizing) = snapshot.sizing.as_ref() else {
+        return false;
+    };
+    let Some(parameters) = snapshot.engine_parameter_values.as_ref() else {
+        return false;
+    };
+    sizing.whole_pool_claim
+        && sizing.claim_while_running
+        && parallel_requests <= 64
+        && parameters.values.iter().all(|value| {
+            matches!(
+                value.parameter_id.as_str(),
+                CONTEXT_PER_REQUEST_PARAMETER_ID
+                    | PARALLEL_REQUESTS_PARAMETER_ID
+                    | CONVERSATION_CACHE_PARAMETER_ID
+            )
+        })
 }
 
 /// Returns the requested slot count when the release's loaded status must confirm it.
@@ -261,6 +297,9 @@ pub(super) fn context_pool(
 /// How Basalt backs the context it can serve.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ContextPool {
+    /// Slots share a pool without a reported total or a guarantee of full windows.
+    RequestCapOnly,
+
     /// A shared pool that grows into free memory after the expert cache; Basalt reports its ceiling.
     Elastic,
 
@@ -277,6 +316,12 @@ fn select_context_pool(
     fixed: &BasaltFixedModelSettings,
     mode: MemoryMode,
 ) -> Result<ContextPool, BasaltPlanError> {
+    if fixed.mistral5_pack {
+        return match mode {
+            MemoryMode::FullGpu => Ok(ContextPool::RequestCapOnly),
+            MemoryMode::ByContext => Err(BasaltPlanError::InvalidResolvedState),
+        };
+    }
     if fixed.dense_pack {
         // The growing dense pool guarantees one full request but doesn't report what can fit
         // across multiple slots. Hold the full floor when multiple slots need to be backed.
@@ -437,19 +482,33 @@ enum Drafting {
     Dflash2,
 }
 
+pub(super) fn kv_precisions(fixed: &BasaltFixedModelSettings) -> &'static [&'static str] {
+    if fixed.mistral5_pack {
+        &["fp8", "int8"]
+    } else if fixed.dense_pack {
+        &DENSE_KV_CACHE_PRECISIONS
+    } else {
+        &KV_CACHE_PRECISIONS
+    }
+}
+
+pub(super) fn max_draft_tokens(fixed: &BasaltFixedModelSettings) -> u64 {
+    if fixed.mistral5_pack {
+        3
+    } else {
+        MAXIMUM_MTP_DRAFT_TOKENS
+    }
+}
+
 /// Reads each realized option's resolved values: vision's switch, the KV cache precision, which
 /// must be one Basalt launches, and the drafting option that is on, an MTP count or a DFlash switch
 /// by the parameter it declares.
 fn selected_options<'a>(
     snapshot: &'a ResolvedLocalModelDeploymentSnapshot,
     state: &'a BasaltResolvedModelState,
-    dense_pack: bool,
+    fixed: &BasaltFixedModelSettings,
 ) -> Result<SelectedOptions<'a>, BasaltPlanError> {
-    let precisions = if dense_pack {
-        &DENSE_KV_CACHE_PRECISIONS[..]
-    } else {
-        &KV_CACHE_PRECISIONS[..]
-    };
+    let precisions = kv_precisions(fixed);
     let mut options = SelectedOptions {
         vision: false,
         kv_cache_precision: None,
@@ -474,12 +533,14 @@ fn selected_options<'a>(
                 options.kv_cache_precision = Some(precision);
             }
             Some(Realization::Drafting(_)) => {
+                let count = unsigned_value(values, SPECULATIVE_TOKEN_COUNT_PARAMETER_ID);
+                if fixed.mistral5_pack && count.is_none() {
+                    return Err(BasaltPlanError::InvalidResolvedState);
+                }
                 let drafting = if !speculative_option_active(values) {
                     Drafting::Off
-                } else if let Some(draft_tokens) =
-                    unsigned_value(values, SPECULATIVE_TOKEN_COUNT_PARAMETER_ID)
-                {
-                    if dense_pack || draft_tokens > MAXIMUM_MTP_DRAFT_TOKENS {
+                } else if let Some(draft_tokens) = count {
+                    if fixed.dense_pack || draft_tokens > max_draft_tokens(fixed) {
                         return Err(BasaltPlanError::InvalidResolvedState);
                     }
                     Drafting::Mtp { draft_tokens }
@@ -658,6 +719,91 @@ mod tests {
         EXPERT_VRAM_MIB_PARAMETER_ID, configuration, local_model_snapshot,
         local_model_snapshot_with, option_values, parameter_values, refresh_launch_plan,
     };
+
+    #[test]
+    fn mistral5_uses_only_native_drafts_and_a_request_cap() {
+        use crate::model::engine::test_support::basalt::mistral5_snapshot;
+
+        for (slots, vision, precision, drafts, spec) in [
+            (1, false, "fp8", 0, "0"),
+            (2, true, "int8", 1, "2"),
+            (64, true, "fp8", 3, "4"),
+        ] {
+            let mut local = mistral5_snapshot(vision, precision, Drafting::Mtp(drafts));
+            local.engine_parameter_values = Some(parameter_values([
+                (CONTEXT_PER_REQUEST_PARAMETER_ID, 32_768),
+                (PARALLEL_REQUESTS_PARAMETER_ID, slots),
+            ]));
+            refresh_launch_plan(&mut local);
+            let mut expected = vec![
+                "dotcore-basalt",
+                "serve",
+                "--model",
+                "<model>",
+                "--alias",
+                "fixture",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "8080",
+                "--max-context",
+                "32768",
+                "--max-running",
+            ];
+            let count = slots.to_string();
+            expected.push(&count);
+            if vision {
+                expected.extend(["--vision", "dynamic"]);
+            }
+            expected.extend(["--kv", precision, "--spec", spec]);
+            assert_eq!(argv(local.desired_launch_plan.as_ref().unwrap()), expected);
+            validate_snapshot(&local).expect("canonical Mistral 5 plan");
+            for release in ["basalt-0-7-3", GLIMMER_RELEASE_ID, "unknown"] {
+                local.engine_artifact.as_mut().unwrap().engine_release_id = release.to_owned();
+                assert!(matches!(
+                    validate_snapshot(&local),
+                    Err(BasaltPlanError::IncompatibleRelease { .. })
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn mistral5_rejects_unbacked_windows_and_unsupported_options() {
+        use crate::model::engine::test_support::basalt::mistral5_snapshot;
+
+        for (precision, drafting) in [
+            ("fp16", Drafting::Off),
+            ("fp8", Drafting::Dflash),
+            ("fp8", Drafting::Mtp(4)),
+        ] {
+            assert!(translate(&mistral5_snapshot(false, precision, drafting)).is_err());
+        }
+        let mut local = mistral5_snapshot(false, "fp8", Drafting::Off);
+        let sizing = local.sizing.take().unwrap();
+        assert!(translate(&local).is_err());
+        local.sizing = Some(sizing);
+        local.sizing.as_mut().unwrap().claim_while_running = false;
+        assert!(translate(&local).is_err());
+        local.sizing.as_mut().unwrap().claim_while_running = true;
+        local.memory_mode = Some(MemoryMode::ByContext.to_proto());
+        assert!(translate(&local).is_err());
+        local.memory_mode = Some(MemoryMode::FullGpu.to_proto());
+        for (id, value) in [
+            (PARALLEL_REQUESTS_PARAMETER_ID, 65),
+            (KV_RESIDENT_PARAMETER_ID, 1),
+            (TOTAL_CONTEXT_PARAMETER_ID, 65_536),
+            (EXPERT_VRAM_MIB_PARAMETER_ID, 1),
+            (EXPERT_HOST_MEMORY_MIB_PARAMETER_ID, 1),
+        ] {
+            let mut values = vec![(CONTEXT_PER_REQUEST_PARAMETER_ID, 32_768), (id, value)];
+            if id != PARALLEL_REQUESTS_PARAMETER_ID {
+                values.push((PARALLEL_REQUESTS_PARAMETER_ID, 2));
+            }
+            local.engine_parameter_values = Some(parameter_values(values));
+            assert!(translate(&local).is_err(), "{id}");
+        }
+    }
 
     #[test]
     fn dense_pack_uses_its_embedded_drafter_and_only_the_applicable_memory_flags() {

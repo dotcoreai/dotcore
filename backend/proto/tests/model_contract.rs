@@ -1594,6 +1594,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("MEMORY_MODE_UNAVAILABLE_REASON_NEEDS_SIZING", 1),
             ("MEMORY_MODE_UNAVAILABLE_REASON_NO_FREE_MEMORY", 2),
             ("MEMORY_MODE_UNAVAILABLE_REASON_FREE_MEMORY_UNKNOWN", 3),
+            ("MEMORY_MODE_UNAVAILABLE_REASON_BY_CONTEXT_UNSUPPORTED", 4),
         ]
     );
     assert!(

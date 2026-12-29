@@ -69,6 +69,19 @@ pub fn by_context_needs_sizing(error: &anyhow::Error) -> bool {
     )
 }
 
+/// Whether an estimate failed because this engine configuration cannot guarantee a total.
+pub fn by_context_unsupported(error: &anyhow::Error) -> bool {
+    use crate::model::{
+        declaration_error::ModelDeclarationError, resolution::ModelLaunchResolutionError,
+    };
+
+    matches!(
+        error.downcast_ref::<ModelDeclarationError>(),
+        Some(ModelDeclarationError::ConfigurationRejected(rejection))
+            if matches!(**rejection, ModelLaunchResolutionError::ByContextUnsupported)
+    )
+}
+
 /// Estimates one profile's configuration on `target`, idle as `inventory` observes it, through the
 /// resource estimate the deploy dialogs read, context bounds and overcommit included.
 pub fn estimate_on_target(

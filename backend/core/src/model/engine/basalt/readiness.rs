@@ -63,6 +63,11 @@ pub(super) async fn started_context(
     pool: ContextPool,
 ) -> Result<ReportedContext, StartedContextReadError> {
     let (per_request, total, engine_figures) = match pool {
+        ContextPool::RequestCapOnly => {
+            return Err(StartedContextReadError::Required(anyhow::anyhow!(
+                "Basalt needs the requested serving slot count for this pool"
+            )));
+        }
         ContextPool::Dense { full_floor } => {
             let status = loaded_status(&endpoint, model_id).await?;
             let serving = status.concurrency.serving;
@@ -126,6 +131,7 @@ pub(super) async fn checked_started_context(
     }
 
     let (total, figures) = match pool {
+        ContextPool::RequestCapOnly => (None, None),
         ContextPool::Elastic => (
             Some(elastic_total(
                 status.context.elastic_kv_ceiling.filter(|total| *total > 0),
@@ -535,6 +541,54 @@ mod tests {
 
     /// A loaded server's `/v1/status` answer, trimmed to the fields around its context figures.
     const STATUS: &str = r#"{"service": "basalt", "model": "qwen4-35b-a3b", "loaded": true, "loading": false, "load": null, "asleep": false, "cache_max_tokens": 262144, "context": {"native": 262144, "max_positions": 262144, "elastic_kv_ceiling": 540672}, "concurrency": {"serving": 4, "requested": 4, "running": 0, "queued": 0, "preempted": 0, "preemptions": 0}, "models": [], "swap": null}"#;
+
+    #[tokio::test]
+    async fn mistral5_confirms_slots_and_request_limit_without_inventing_a_total() {
+        use crate::model::engine::{
+            started_context::{read_started_context, started_overcommit},
+            test_support::basalt::{Drafting, mistral5_snapshot},
+        };
+
+        let registry = EngineIntegrationRegistry::local_engines();
+        let snapshot = mistral5_snapshot(false, "fp8", Drafting::Off);
+        let status = STATUS
+            .replace("qwen4-35b-a3b", "fixture")
+            .replace("262144", "65536")
+            .replace("540672", "null");
+        let port = serve(&[("/v1/status", 200, &status)]).await;
+        let service = WorkloadServiceAccess::Loopback(loopback_endpoint(port));
+        let (read, evidence) =
+            read_context_report_with_evidence(&registry, &snapshot, &service, &NoOutput).await;
+        let StartedContextRead::Started {
+            context: Some(context),
+            engine_figures: Some(EngineFigures::Basalt(figures)),
+        } = read
+        else {
+            panic!("expected loaded Mistral 5, got {read:?}");
+        };
+        assert_eq!(figures.serving_slots, Some(reported_serving_slots(4)));
+        assert_eq!(context.context_tokens_per_request, Some(65_536));
+        assert_eq!(context.total_context_tokens, None);
+        assert_eq!(started_overcommit(&snapshot, &context), None);
+        let evidence = evidence.unwrap();
+        assert_eq!(evidence.context_tokens_per_request, Some(65_536));
+        assert_eq!(evidence.total_context_tokens, None);
+
+        for (from, to) in [
+            ("65536", "32768"),
+            ("65536", "131072"),
+            (r#""serving": 4"#, r#""serving": 2"#),
+        ] {
+            let port = serve(&[("/v1/status", 200, &status.replace(from, to))]).await;
+            let service = WorkloadServiceAccess::Loopback(loopback_endpoint(port));
+            assert!(
+                read_started_context(&registry, &snapshot, &service, &NoOutput)
+                    .await
+                    .is_err(),
+                "{to}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn the_candidate_requires_the_reported_serving_count_in_both_memory_modes() {
