@@ -54,7 +54,9 @@ export function ConsoleAccessGate({
         {access.kind === "unavailable" ? (
           <div className="grid w-full max-w-90 gap-3">
             <Notice role="alert" tone="destructive">
-              Could not check sign-in status.
+              {access.addressRefused
+                ? "This address isn’t allowed. Use the site’s console address or configure the reverse proxy."
+                : "Could not check sign-in status."}
             </Notice>
             <Button onClick={() => setCheckAttempt((attempt) => attempt + 1)} variant="outline">
               Try again

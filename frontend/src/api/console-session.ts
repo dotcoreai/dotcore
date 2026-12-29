@@ -6,7 +6,8 @@ import { SessionService } from "@/gen/dotcore/access/v1/sessions_pb";
 import { getBrowserStorage, type StorageLike } from "@/lib/browser-storage";
 
 type ConsoleAccess =
-  | { kind: "checking" | "unavailable" | "disabled" | "signed-in" }
+  | { kind: "checking" | "disabled" | "signed-in" }
+  | { kind: "unavailable"; addressRefused: boolean }
   | { kind: "sign-in"; ended: boolean; signOutWarning?: string };
 
 export type ConsoleSession = ReturnType<typeof createConsoleSession>;
@@ -78,8 +79,15 @@ export function createConsoleSession(managementOrigin: string, storage = getBrow
         clearCredential();
         publish({ kind: "sign-in", ended });
       }
-    } catch {
-      if (!signal.aborted) publish({ kind: "unavailable" });
+    } catch (error) {
+      if (signal.aborted) return;
+      const failure = ConnectError.from(error);
+      publish({
+        kind: "unavailable",
+        addressRefused:
+          failure.code === Code.PermissionDenied &&
+          failure.metadata.get("dotcore-address-refused") === "true",
+      });
     }
   };
 
