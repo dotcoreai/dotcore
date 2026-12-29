@@ -167,7 +167,7 @@ export type EngineParameterSchema = Message<"dotcore.catalog.v1.EngineParameterS
   contextBehavior?: ContextBehavior | undefined;
 
   /**
-   * Memory parameters the engine sets itself when it sizes its own memory, so those launches leave them unset.
+   * Memory parameters only sizing supplies; full GPU launches leave them unset.
    *
    * @generated from field: repeated string engine_sized_parameter_ids = 5;
    */

@@ -59,7 +59,7 @@ parameterSchema:
       unsignedInteger:
         minimum: "1"
         unit: "requests"
-        defaultValue: "4"
+        defaultValue: "2"
     - parameterId: "maximum-batched-tokens"
       displayName: "Maximum batched tokens"
       visibility: "PARAMETER_VISIBILITY_ADVANCED"

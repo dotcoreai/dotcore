@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file dotcore/engine/omlx/v1/model.proto.
  */
 export const file_dotcore_engine_omlx_v1_model: GenFile = /*@__PURE__*/
-  fileDesc("CiJkb3Rjb3JlL2VuZ2luZS9vbWx4L3YxL21vZGVsLnByb3RvEhZkb3Rjb3JlLmVuZ2luZS5vbWx4LnYxImAKFk9tbHhNb2RlbENvbmZpZ3VyYXRpb24SRgoOZml4ZWRfc2V0dGluZ3MYASABKAsyLi5kb3Rjb3JlLmVuZ2luZS5vbWx4LnYxLk9tbHhGaXhlZE1vZGVsU2V0dGluZ3MiYAoWT21seFJlc29sdmVkTW9kZWxTdGF0ZRJGCg5maXhlZF9zZXR0aW5ncxgBIAEoCzIuLmRvdGNvcmUuZW5naW5lLm9tbHgudjEuT21seEZpeGVkTW9kZWxTZXR0aW5ncyI/ChZPbWx4Rml4ZWRNb2RlbFNldHRpbmdzEiUKHXByb21wdF9jYWNoZV9taWJfcGFyYW1ldGVyX2lkGAEgASgJYgZwcm90bzM");
+  fileDesc("CiJkb3Rjb3JlL2VuZ2luZS9vbWx4L3YxL21vZGVsLnByb3RvEhZkb3Rjb3JlLmVuZ2luZS5vbWx4LnYxImAKFk9tbHhNb2RlbENvbmZpZ3VyYXRpb24SRgoOZml4ZWRfc2V0dGluZ3MYASABKAsyLi5kb3Rjb3JlLmVuZ2luZS5vbWx4LnYxLk9tbHhGaXhlZE1vZGVsU2V0dGluZ3MiYAoWT21seFJlc29sdmVkTW9kZWxTdGF0ZRJGCg5maXhlZF9zZXR0aW5ncxgBIAEoCzIuLmRvdGNvcmUuZW5naW5lLm9tbHgudjEuT21seEZpeGVkTW9kZWxTZXR0aW5ncyJvChZPbWx4Rml4ZWRNb2RlbFNldHRpbmdzEiUKHXByb21wdF9jYWNoZV9taWJfcGFyYW1ldGVyX2lkGAEgASgJEi4KJmJhdGNoX2NoYW5nZV9tZW1vcnlfYnl0ZXNfcGFyYW1ldGVyX2lkGAIgASgJYgZwcm90bzM");
 
 /**
  * Engine-owned oMLX configuration embedded in one catalog model
@@ -68,6 +68,13 @@ export type OmlxFixedModelSettings = Message<"dotcore.engine.omlx.v1.OmlxFixedMo
    * @generated from field: string prompt_cache_mib_parameter_id = 1;
    */
   promptCacheMibParameterId: string;
+
+  /**
+   * Generic engine parameter containing the memory in bytes oMLX briefly takes above its ceiling when requests join or leave the running batch.
+   *
+   * @generated from field: string batch_change_memory_bytes_parameter_id = 2;
+   */
+  batchChangeMemoryBytesParameterId: string;
 };
 
 /**

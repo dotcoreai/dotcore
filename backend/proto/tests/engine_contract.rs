@@ -175,7 +175,10 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
     );
     assert_eq!(
         field_layout(omlx, "OmlxFixedModelSettings"),
-        [("prompt_cache_mib_parameter_id", 1, "TYPE_STRING")]
+        [
+            ("prompt_cache_mib_parameter_id", 1, "TYPE_STRING"),
+            ("batch_change_memory_bytes_parameter_id", 2, "TYPE_STRING")
+        ]
     );
     assert_eq!(
         field_numbers(basalt, "BasaltModelConfiguration"),

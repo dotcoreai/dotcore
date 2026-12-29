@@ -102,7 +102,7 @@ configurations:
         # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
         # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
         # used memory from the start through four concurrent long requests, less the GPU memory and the
-        # filled prompt cache. The defaults (131,072, vision and MTP on): 3.46 GB, with the per-layer
+        # filled prompt cache. At 131,072 total tokens with vision and MTP on: 3.46 GB, with the per-layer
         # embeddings held on the CPU. The slope is the engine's (Qwen3.8 27B, Qwen3.5 9B); the base adds
         # 256 MiB for start-to-start spread.
         parameters:

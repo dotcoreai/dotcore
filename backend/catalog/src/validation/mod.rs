@@ -415,11 +415,11 @@ fn compile_sizing(
 }
 
 /// Checks that every launch resolves on every release a configuration can resolve to: no
-/// parameter both has an engine default and is derived, no profile defaults a parameter the engine
-/// sizes itself, and every engine parameter a profile omits without an engine default, other than
-/// the context values and secrets, is one the engine release sizes itself. Such a parameter stays
-/// unset where the engine sizes its own memory, and every binding sized on a hardware class derives
-/// it there.
+/// parameter both has an engine default and is derived, no profile defaults a parameter only sizing
+/// supplies, and every engine parameter a profile omits without an engine default, other than the
+/// context values and secrets, is one the engine release lists as supplied only by sizing. Such a
+/// parameter stays unset in full GPU, and every binding sized on a hardware class derives it
+/// there.
 fn validate_sizing_coverage(
     models: &BTreeMap<String, Model>,
     engines: EngineCatalog<'_>,
@@ -509,7 +509,7 @@ fn launch_coverage_problems(
             .filter(|value| engine_sized.contains(&value.parameter_id))
         {
             errors.push(anyhow::anyhow!(
-                "profile {:?} defaults engine parameter {:?}, which its engine release sizes itself",
+                "profile {:?} defaults engine parameter {:?}, which only sizing supplies",
                 profile.profile_id,
                 value.parameter_id
             ));
@@ -527,7 +527,7 @@ fn launch_coverage_problems(
         {
             if !engine_sized.contains(&parameter_id) {
                 errors.push(anyhow::anyhow!(
-                    "profile {:?} omits engine parameter {parameter_id:?}, which has no default and which its engine release doesn't size itself",
+                    "profile {:?} omits engine parameter {parameter_id:?}, which has no default and which sizing doesn't supply alone",
                     profile.profile_id
                 ));
                 continue;

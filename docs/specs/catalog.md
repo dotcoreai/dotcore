@@ -141,8 +141,8 @@ option effects itself.
   sizing may name only the parameters it keeps. Exclusions apply before the other checks; engine
   adapters decide which exclusions an engine path requires.
 - A configuration loads without sizing on every engine. Each engine parameter a profile omits that
-  has no engine release default must be one the release lists as sized by the engine, which must be
-  a memory size without a default that no profile defaults. A binding sized on a hardware class must
+  has no engine release default must be one the release lists as supplied only by sizing, which
+  must be a memory size without a default that no profile defaults. A binding sized on a hardware class must
   derive each such parameter there.
 - Sizing equations must be linear in the total context for any values of the other parameters, so
   the largest fitting total context follows from the estimates.
@@ -237,9 +237,10 @@ one model.
     derived total.
 - Each context behavior answer is verified against the engine at the pinned version, or against
   the wrapper and adapter where upstream isn't public.
-- May list the parameters the engine sizes itself: memory sizes with no default that no profile
-  defaults. Sizing derives them when it exists; in full GPU they stay unset, and the engine picks
-  them. Each list entry is verified like a context behavior answer.
+- May list the memory sizes only sizing supplies: integer parameters in bytes, MiB or GiB with no
+  default, which no profile defaults. Sizing derives them when it exists. In full GPU they stay
+  unset: the engine picks its own value, or the engine adapter uses a rule that needs no sizing.
+  Each list entry is verified like a context behavior answer.
 - May mark an integer parameter in bytes, MiB or GiB with the sizing estimate it feeds, accelerator
   or host (its memory pool). The mark lets clients show it as a memory size; placement doesn't rely
   on it. Where a configuration gives it, a memory parameter's declared estimate never decreases as

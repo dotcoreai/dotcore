@@ -308,9 +308,9 @@ fn validate_context_behavior(schema: &EngineParameterSchema, errors: &mut Vec<an
     }
 }
 
-/// Checks that every parameter the schema lists as sized by the engine is one of its integer
-/// parameters in a memory unit without a default, listed once, so launches where the engine sizes
-/// itself can leave it unset.
+/// Checks that every parameter the schema lists as supplied only by sizing is one of its integer
+/// parameters in a memory unit without a default, listed once, so full GPU launches can leave it
+/// unset.
 fn validate_engine_sized_parameters(
     schema: &EngineParameterSchema,
     errors: &mut Vec<anyhow::Error>,

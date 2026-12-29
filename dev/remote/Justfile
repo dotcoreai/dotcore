@@ -21,6 +21,10 @@ run host *args:
 exec host *command:
   @cd ../.. && exec node dev/remote/remote-exec.mjs exec "$@"
 
+# Open an interactive ssh session to `host` with its configured user and key, or run `command` there; ssh may prompt, such as to accept the host key once.
+ssh host *command:
+  @cd ../.. && exec node dev/remote/remote-exec.mjs ssh "$@"
+
 # Show the remote workspace, its synced commit and changes, its lock and its recorded runs on `host`.
 status host:
   @cd ../.. && exec node dev/remote/remote-exec.mjs status "$@"

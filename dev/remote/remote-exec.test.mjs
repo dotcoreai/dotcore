@@ -88,6 +88,41 @@ test("ssh and git share one option set, and a key is the only identity", () => {
   assert.deepEqual(sshOptions({}, env), ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ForwardAgent=no"]);
 });
 
+test("interactive ssh differs from the tool's own ssh only in letting it prompt", () => {
+  const env = { HOME: "/home/me" };
+  for (const host of [{}, { user: "dev" }, { user: "dev", key: "~/.ssh/spark" }]) {
+    const batch = sshOptions(host, env);
+    assert.deepEqual(batch.slice(0, 2), ["-o", "BatchMode=yes"]);
+    assert.deepEqual(sshOptions(host, env, { interactive: true }), batch.slice(2));
+  }
+});
+
+test("ssh opens a shell on the resolved host, or runs a command there, and returns its status", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dotcore-remote-ssh-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const configFile = path.join(root, "remote.json");
+  await writeFile(configFile, JSON.stringify(CONFIG));
+  const calls = [];
+  const transport = {
+    interactive: async (host, command) => {
+      calls.push([`${host.group}:${host.name}`, host.address, command]);
+      return { code: command === null ? 0 : 7 };
+    },
+  };
+  const env = { DOTCORE_REMOTE_CONFIG: configFile };
+
+  assert.equal(await main(["ssh", "apple"], collectingIo({ env, transport })), 0);
+  assert.equal(await main(["ssh", "gb10:two", "uname", "-a"], collectingIo({ env, transport })), 7);
+  assert.deepEqual(calls, [["apple:mac", "mac.example.net", null], ["gb10:two", "two.example.net", "uname -a"]]);
+
+  for (const args of [["ssh"], ["ssh", "nope"]]) {
+    const io = collectingIo({ env, transport });
+    assert.equal(await main(args, io), TOOL_FAILURE_EXIT);
+    assert.match(io.err, args.length === 1 ? /^usage:/ : /unknown host group/);
+  }
+  assert.equal(calls.length, 2);
+});
+
 test("the bootstrap command survives any login shell quoting", () => {
   const command = bootstrapCommand({ dir: "/home/dev/dotcore", sha: "a".repeat(40), payload: { args: ["it's", "a\\b"] } });
   const script = command.slice("sh -c '".length, -1);
@@ -625,7 +660,7 @@ test("an ssh level failure is reported as a tool failure, not as the command's s
   const f = await fixture(t, { transport });
   const io = f.io();
   assert.equal(await main(["run", "loop", "x"], io), TOOL_FAILURE_EXIT);
-  assert.match(io.err, /ssh does not trust the host key yet.*\(exit 255, not from the command\)/);
+  assert.match(io.err, /ssh does not trust the host key yet; run just dev::remote::ssh loop:one once and accept it \(exit 255, not from the command\)/);
 });
 
 function collectingIo({ env, transport, cwd = process.cwd() }) {

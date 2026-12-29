@@ -118,6 +118,10 @@ hosts by themselves, within the [workspace sandbox](#workspace-sandbox).
 
 - Run `just dev::remote::list` first. If no host is usable, stop and report its output; don't retry
   or edit the host configuration.
+- `just dev::remote::ssh <host>` without a command is an interactive session for people: never run
+  it. When `list` says ssh doesn't trust a host key, ask the user to run it and accept the key. With
+  a command, it may read a host's state outside the remote workspace, such as diagnosing a failing
+  `list` check.
 - Use several hosts at once: they are independent. Your workspace has one remote workspace per
   host, and a `run` holds it until it ends, so give each host one owner. The `hardware-runs` skill
   plans and splits hardware work across hosts.

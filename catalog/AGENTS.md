@@ -84,6 +84,9 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
 
 ## Parameters
 
+- Default parallel requests to two in engine releases, including releases that models pin. Keep
+  lower defaults where needed. A profile override follows the same rule. This is a default, not
+  a limit on what an operator can choose.
 - Every parameter bound (length bounds, ranges, accepted values) comes from the app, engine or
   model it describes, verified there at the pinned version. Never pick a cap: an engine with no
   limit declares no maximum. A short YAML comment states the fact in plain words (what the engine

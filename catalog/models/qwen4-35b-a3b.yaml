@@ -14,7 +14,8 @@
 # - Basalt: the engine's official pack (34.4 GB): calibrated NVFP4 experts with int8 dense
 #   projections and output head, holding the vision tower and both drafters. It needs Basalt 0.7.0
 #   or later.
-# - MLX: the standard tokenizer and bundled chat template need no model repository code.
+# - MLX: the 4-bit build uses a standard tokenizer. For oQ4e, oMLX verifies the tokenizer against
+#   pinned hashes so the model needs no permission to run remote code.
 # The vision projector is Unsloth's F16 file.
 modelId: "qwen4-35b-a3b"
 displayName: "Qwen4 35B A3B"
@@ -283,6 +284,52 @@ artifacts:
             provenanceDigest: "3c916525051d7301c1fb55589edabb7350826f5fda53501d006b97d069bc7bc0"
           - path: "vocab.json"
             provenanceDigest: "af00aa80af1c7596b813f6f4123ffc70791aeafcf903f66dc5506cf8d93b7b42"
+  # oMLX's oQ4e build: mixed 4-bit weights with the MTP layer, the n-gram table and the vision tower.
+  - artifactId: "mlx-oq4e"
+    weightQuantization: "MLX_OQ4E"
+    source:
+      repository: "mlx-community/Qwen4-35B-A3B-oQ4e-mtp"
+      revision: "b2ba2a33a33b9885ec2795ad418bcf54735499d1"
+      snapshot:
+        files:
+          - path: "config.json"
+            provenanceDigest: "bdbe3b2d72d1a5b32b0b11a5a71ab9330631c150ce9cdf7b1cbd3731efed9066"
+          - path: "encoding_qwen4.py"
+            provenanceDigest: "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7"
+          - path: "generation_config.json"
+            provenanceDigest: "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc"
+          - path: "model-00001-of-00007.safetensors"
+            provenanceDigest: "d749c002f404a445dbd02fcdd0de66b3511291c625665106d76769b2c1ed881a"
+          - path: "model-00002-of-00007.safetensors"
+            provenanceDigest: "9c2b2d23c48f885b2bb222a4fffdb5ccd239e52582b7fd2ec815a3d6c2d545ec"
+          - path: "model-00003-of-00007.safetensors"
+            provenanceDigest: "0fda9faa3bcf485eb7c676294b5b88cf83dd4e8a2385f293c377e870e6d0d001"
+          - path: "model-00004-of-00007.safetensors"
+            provenanceDigest: "6463c22d60f71386efdaefb2d4619db59d13aba891c55fa20a0ea5863f9c86e2"
+          - path: "model-00005-of-00007.safetensors"
+            provenanceDigest: "398b835c63e2382fc350f63aa31cfd74da78064909a8f0e9187ea293cffae585"
+          - path: "model-00006-of-00007.safetensors"
+            provenanceDigest: "cb1198bca2c9e9448fcef45f9d5b4efd3fc17fad81783276f65d007679830ed2"
+          - path: "model-00007-of-00007.safetensors"
+            provenanceDigest: "29afb6d6f9b8b9bef04a12fd10824026c6adbbc14014b224c8fe2f6365de112d"
+          - path: "model.safetensors.index.json"
+            provenanceDigest: "5ace46422784a7c05e4b43015ebf009035139efcc2fdd12793c74dfff4ece333"
+          - path: "preprocessor_config.json"
+            provenanceDigest: "87f21cf5bc2c54d3932ae6f9c1a7a7bae4fa08f622a78b92242ff291f1aaad3b"
+          - path: "processing_qwen4.py"
+            provenanceDigest: "8dc71255f89c3011b1b5ff58fc273b924c758a7cc08b80655a319d41b582bef8"
+          - path: "processor_config.json"
+            provenanceDigest: "7d9a7834fe6f1b1510142f99002d51cef1654761976925642f08997b4dc276af"
+          - path: "qwen4_detector.py"
+            provenanceDigest: "c2d6667ed07497bda43030ad7e5b971d5248dd36a1e95f85fa2d80c8f42c3e05"
+          - path: "tiktoken.model"
+            provenanceDigest: "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315"
+          - path: "tokenization_qwen4.py"
+            provenanceDigest: "ce4252e2cbc736892abbb28b20270c3aa72246c42699367d926de1128e6eaa18"
+          - path: "tokenizer_config.json"
+            provenanceDigest: "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15"
+          - path: "video_preprocessor_config.json"
+            provenanceDigest: "c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a"
 auxiliaryArtifacts:
   - auxiliaryArtifactId: "vision-projector"
     source:
@@ -356,8 +403,8 @@ configurations:
             ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-unified"
-        # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token, the
-        # prompt cache, the n-gram table and the engine's own host memory.
+        # The q4-xl estimate at 4 x 32,768 tokens includes 1 MTP draft token, the prompt cache, the
+        # n-gram table and the engine's own host memory.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "46690000000"
           minimumSystemMemoryBytes: "46690000000"
@@ -365,7 +412,7 @@ configurations:
         # The engine's own host memory shares the pool with the GPU, and the prompt cache moves to the
         # host estimate with it. Measured with llama.cpp b12977 (llama-cpp-2026-12-04) as the host's
         # used memory from the start through four concurrent long requests, less the GPU memory and the
-        # filled prompt cache. q4-xl at the defaults (131,072): 2.51 GB beside the n-gram table. The
+        # filled prompt cache. q4-xl at 131,072 total tokens: 2.51 GB beside the n-gram table. The
         # slope is the engine's (Qwen3.8 27B, Qwen3.5 9B); each base adds 256 MiB for start-to-start
         # spread and the binding's larger CPU-side token embeddings.
         parameters:
@@ -405,7 +452,7 @@ configurations:
               marginBytes: 67108864
               baseHostBytes: 2900000000
       - hardwareClassId: "nvidia-dedicated"
-        # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token.
+        # The q4-xl estimate at 4 x 32,768 tokens includes 1 MTP draft token.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "30630000000"
         # The prompt cache stays in host memory, and llama.cpp reads the n-gram table from disk.
@@ -439,8 +486,8 @@ configurations:
               baseHostBytes: 0
       - hardwareClassId: "apple"
         evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
-        # The q4-xl default estimate: 4 parallel requests of 32,768 tokens with 1 MTP draft token, the
-        # prompt cache and the n-gram table.
+        # The q4-xl estimate at 4 x 32,768 tokens includes 1 MTP draft token, the prompt cache and
+        # the n-gram table.
         hardwareRequirements:
           minimumSystemMemoryBytes: "46980000000"
         # Apple Silicon is always unified memory: the prompt cache and the n-gram table share its pool.
@@ -605,7 +652,7 @@ configurations:
     # fp8 is not sized: it needs a dedicated GPU above about 40 GB.
     hardwareSupport:
       - hardwareClassId: "nvidia-dedicated"
-        # The nvfp4 default estimate: 4 parallel requests of 32,768 tokens with 3 MTP draft tokens.
+        # The nvfp4 estimate at 4 x 32,768 tokens includes 3 MTP draft tokens.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "32320000000"
           minimumSystemMemoryBytes: "34000000000"
@@ -803,14 +850,13 @@ configurations:
             ${conversation-cache-mib} * MiB)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
-        # The default estimate: 4 parallel requests of 32,768 tokens, int8 KV, 3 MTP draft tokens.
-        # The system minimum adds the engine's own host memory: about 11 GB in use under load at
-        # the defaults.
+        # The estimate uses 4 x 32,768 tokens, int8 KV and 3 MTP draft tokens. The system minimum
+        # adds the engine's own host memory: about 11 GB in use under that load.
         hardwareRequirements:
           minimumMemoryBytesPerDevice: "24230000000"
           minimumSystemMemoryBytes: "16000000000"
         # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
-        # The host budget holds the prompt path's borrowed slots at the defaults (5.23 GiB logged).
+        # The host budget holds the prompt path's borrowed slots at 4 x 32,768 tokens (5.23 GiB logged).
         # The margin covers the largest under-prediction, 103,282,061 B.
         bindingSizing:
           - bindingId: "basalt-nvfp4"
@@ -1000,8 +1046,8 @@ configurations:
             ${conversation-cache-mib} * MiB)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
-        # The default estimate, accelerator and host memory together: 4 parallel requests of
-        # 32,768 tokens, int8 KV, 3 MTP draft tokens.
+        # The estimate combines accelerator and host memory at 4 x 32,768 tokens, with int8 KV and
+        # 3 MTP draft tokens.
         hardwareRequirements:
           minimumSystemMemoryBytes: "45590000000"
         # expertBytes: 10,240 expert slots of 1,769,728 bytes.
@@ -1110,6 +1156,102 @@ configurations:
       omlx:
         fixedSettings:
           promptCacheMibParameterId: "prompt-cache-memory-mib"
+          batchChangeMemoryBytesParameterId: "batch-change-memory-bytes"
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+        off: "off"
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
+  - configurationId: "omlx-oq4e-apple"
+    engineLineId: "omlx"
+    artifactBindings:
+      - bindingId: "mlx-oq4e"
+        modelArtifactId: "mlx-oq4e"
+    # The equation of the other oMLX configurations, with a measured per-token slope in place of the
+    # KV cache alone.
+    sizing:
+      bindingParameters: ["baseBytes", "bytesPerContextToken", "guardBytesPerToken", "marginBytes"]
+      parameters:
+        # Gated DeltaNet recurrent state per request, from config.json: 30 linear-attention layers x
+        # (conv 3 x 8192 + state 32 heads x 128 x 128) values, counted at 4 bytes.
+        slotStateBytes: 65863680
+        # Attention scores of one full prefill chunk at the default 32k context per request: oMLX's
+        # 2048-token chunk x 16 attention heads x 4 bytes x 32768 tokens.
+        prefillBytes: 4294967296
+        # oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves, and the
+        # adapter sets the ceiling to the estimate less the batch-change reserve, so the estimate
+        # holds 1 / 0.95 of the engine's memory: this adds 0.0526 of the per-request term,
+        # guardBytesPerToken that share of the per-token term, and marginBytes that share of the
+        # fixed terms.
+        guardBytesPerRequest: 3466510
+      derivedParameters:
+        # oMLX's footprint passes its ceiling for a fraction of a second when a request joins or
+        # leaves the running batch, by up to what the running requests hold per token: measured on
+        # 0.8.7 at 0.1 s sampling, up to 7.6 GB with two requests at 120k tokens, above their
+        # bfloat16 KV cache alone, so the reserve takes the measured per-token slope.
+        batch-change-memory-bytes: >-
+          ${bytesPerContextToken} * ${total-context}
+      estimates:
+        # What oMLX holds at full load: weights and runtime, what every request holds per token of
+        # context, their recurrent state and one prefill chunk's attention scores.
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseBytes}
+            + ${bytesPerContextToken} * ${total-context}
+            + ${parallel-requests} * ${slotStateBytes}
+            + ${prefillBytes}
+          # The memory guard's headroom, and the reserve for oMLX's peaks above its ceiling.
+          allowance: >-
+            ${marginBytes}
+            + ${guardBytesPerToken} * ${total-context}
+            + ${parallel-requests} * ${guardBytesPerRequest}
+            + ${batch-change-memory-bytes}
+        # The in-memory prompt cache, which oMLX keeps out of its prompt admission limit.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${prompt-cache-memory-mib} * MiB
+    hardwareSupport:
+      - hardwareClassId: "apple"
+        # No telemetry records: Dotcore's workload recorder reads NVIDIA memory only, so the peaks
+        # below were sampled by hand and the constants fitted from two points.
+        evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-7", date: "2026-12-18" }
+        # At 4 x 32k context, the estimate is about 55.8 GB.
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "56000000000"
+        # Measured on an M5 Ultra (256 GiB, macOS 27) at 4 parallel requests with a 2 GiB prompt
+        # cache: the oMLX process's physical footprint, sampled each second from start through four
+        # concurrent requests of about 29.3k-token prompts and 400 output tokens at 32k context per
+        # request (peak 46.19 GB), and of about 6.9k-token prompts at 8k (peak 40.52 GB); 35.58 GB
+        # at Ready, where oMLX reported 36.98 GB of model memory. Each peak less what the prompt
+        # cache held before its load, at most its size, gives the two points.
+        bindingSizing:
+          - bindingId: "mlx-oq4e"
+            parameters:
+              # Fitted at full load, so below the footprint at Ready, which holds no prefill scores.
+              baseBytes: 33300000000
+              # Fitted: 2.3 times the 20480-byte bfloat16 KV cache from config.json (10
+              # full-attention layers x 2 x 2 KV heads x 256 dimensions x 2 bytes); oMLX also holds a
+              # sparse attention indexer and per-prompt prefill reservations that grow with context.
+              bytesPerContextToken: 47171
+              guardBytesPerToken: 2483
+              # 1 GiB for allocator slack and peaks between samples, plus the guard share of the
+              # base, the prefill scores and that slack.
+              marginBytes: 3108937041
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_OMLX"
+      omlx:
+        fixedSettings:
+          promptCacheMibParameterId: "prompt-cache-memory-mib"
+          batchChangeMemoryBytesParameterId: "batch-change-memory-bytes"
     executionCapabilities:
       supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
     requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
@@ -1192,6 +1334,18 @@ profiles:
     description: "Runs the MLX 4-bit weights through oMLX on a Mac with macOS 26 or later. Text only."
     configurationIds: ["omlx-apple"]
     defaultModelArtifactBindingId: "mlx-4bit"
+    engineParameterDefaults:
+      values:
+        - parameterId: "prompt-cache-memory-mib"
+          unsignedInteger: "2048"
+    # oMLX's total context is always the parallel requests times the context per request.
+    engineParameterVisibilityOverrides:
+      - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
+  - profileId: "omlx-oq4e"
+    displayName: "MLX oQ4e on oMLX"
+    description: "Runs oMLX's 4-bit weights through oMLX on a Mac with macOS 26 or later. Text only."
+    configurationIds: ["omlx-oq4e-apple"]
+    defaultModelArtifactBindingId: "mlx-oq4e"
     engineParameterDefaults:
       values:
         - parameterId: "prompt-cache-memory-mib"

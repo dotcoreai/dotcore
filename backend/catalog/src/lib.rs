@@ -2912,7 +2912,7 @@ mod tests {
                 .to_string();
             assert!(
                 error.contains(
-                    "profile \"balanced\" omits engine parameter \"prompt-cache-memory-mib\", which has no default and which its engine release doesn't size itself"
+                    "profile \"balanced\" omits engine parameter \"prompt-cache-memory-mib\", which has no default and which sizing doesn't supply alone"
                 ),
                 "{case}: {error}"
             );
@@ -2970,7 +2970,7 @@ mod tests {
         .to_string();
         assert!(
             error.contains(
-                "profile \"balanced\" defaults engine parameter \"prompt-cache-memory-mib\", which its engine release sizes itself"
+                "profile \"balanced\" defaults engine parameter \"prompt-cache-memory-mib\", which only sizing supplies"
             ),
             "{error}"
         );

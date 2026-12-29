@@ -3,8 +3,8 @@
 //! A release must declare well-formed unsigned-integer parameters and only native Nix programs
 //! for darwin/arm64 with Apple accelerators, the one platform oMLX's release runs on. A
 //! configuration must bind pinned MLX snapshots, run text-only on one Apple accelerator, declare no
-//! options, and reference a host prompt cache memory parameter so that every release parameter it
-//! keeps reaches the launch.
+//! options, and reference a host prompt cache memory parameter and a batch-change reserve that only
+//! sizing supplies, so that every release parameter it keeps reaches the launch.
 
 use std::collections::BTreeSet;
 
@@ -37,6 +37,9 @@ const WEIGHTS_FILE_EXTENSION: &str = ".safetensors";
 
 /// Unit of the prompt cache memory parameter, which the plan converts for the launcher.
 const PROMPT_CACHE_UNIT: &str = "MiB";
+
+/// Unit of the batch-change reserve, which the plan subtracts from the estimate in bytes.
+const BATCH_CHANGE_UNIT: &str = "bytes";
 
 /// Accepts a release of non-empty unsigned-integer parameters whose artifacts are all native Nix
 /// programs selected for darwin/arm64 Apple targets. The catalog checks the shared parameters'
@@ -180,9 +183,28 @@ fn validate_parameters(
             configuration.configuration_id
         ));
     }
+    let batch_change = fixed.batch_change_memory_bytes_parameter_id.as_str();
+    let sized_only = engine.parameter_schema.as_ref().is_some_and(|schema| {
+        schema
+            .engine_sized_parameter_ids
+            .iter()
+            .any(|id| id == batch_change)
+    });
+    let valid_batch_change = !is_shared_parameter(batch_change)
+        && sized_only
+        && parameters
+            .iter()
+            .find(|definition| definition.parameter_id == batch_change)
+            .is_some_and(is_unpooled_bytes);
+    if !valid_batch_change {
+        errors.push(anyhow::anyhow!(
+            "configuration {:?} batch-change parameter must name a release parameter in {BATCH_CHANGE_UNIT}, with no memory pool, that only sizing supplies",
+            configuration.configuration_id
+        ));
+    }
 
     // Every parameter of the configuration must reach the launch plan, so none can be set without
-    // effect. The total context reaches it through the memory ceiling sizing derives from it.
+    // effect. The total context and the batch-change reserve reach it through the memory ceiling.
     let declared = parameters
         .iter()
         .map(|definition| definition.parameter_id.as_str())
@@ -192,10 +214,11 @@ fn validate_parameters(
         CONTEXT_PER_REQUEST_PARAMETER_ID,
         PARALLEL_REQUESTS_PARAMETER_ID,
         prompt_cache,
+        batch_change,
     ]);
     if declared != launched {
         errors.push(anyhow::anyhow!(
-            "configuration {:?} must keep exactly the shared context parameters and its prompt cache parameter",
+            "configuration {:?} must keep exactly the shared context parameters, its prompt cache parameter and its batch-change parameter",
             configuration.configuration_id
         ));
     }
@@ -207,6 +230,16 @@ fn is_host_memory_mib(definition: &ParameterDefinition) -> bool {
         definition.parameter_type.as_ref(),
         Some(ParameterType::UnsignedInteger(range))
             if range.unit == PROMPT_CACHE_UNIT && range.memory_pool() == MemoryPool::Host
+    )
+}
+
+/// Whether a parameter is an unsigned memory size in bytes that feeds no estimate's pool: the
+/// reserve is the engine's own peak above its ceiling, not memory a client sets aside.
+fn is_unpooled_bytes(definition: &ParameterDefinition) -> bool {
+    matches!(
+        definition.parameter_type.as_ref(),
+        Some(ParameterType::UnsignedInteger(range))
+            if range.unit == BATCH_CHANGE_UNIT && range.memory_pool.is_none()
     )
 }
 
@@ -315,7 +348,10 @@ mod tests {
 
     use super::*;
     use crate::model::engine::test_support::{
-        omlx::{PROMPT_CACHE_MIB_PARAMETER_ID, configuration, model, release},
+        omlx::{
+            BATCH_CHANGE_MEMORY_BYTES_PARAMETER_ID, PROMPT_CACHE_MIB_PARAMETER_ID, configuration,
+            model, release,
+        },
         unsigned_parameter_values,
     };
 
@@ -474,7 +510,7 @@ mod tests {
     #[test]
     fn rejects_a_prompt_cache_reference_that_is_missing_shared_or_not_host_mib() {
         let invalid = "configuration \"omlx-apple\" prompt cache parameter must name a release parameter in MiB drawn from host memory";
-        let not_kept = "configuration \"omlx-apple\" must keep exactly the shared context parameters and its prompt cache parameter";
+        let not_kept = "configuration \"omlx-apple\" must keep exactly the shared context parameters, its prompt cache parameter and its batch-change parameter";
         for reference in ["missing", TOTAL_CONTEXT_PARAMETER_ID, ""] {
             let mut configuration = configuration();
             fixed(&mut configuration).prompt_cache_mib_parameter_id = reference.to_owned();
@@ -523,6 +559,66 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_batch_change_reference_that_is_missing_shared_not_bytes_or_engine_supplied() {
+        let invalid = "configuration \"omlx-apple\" batch-change parameter must name a release parameter in bytes, with no memory pool, that only sizing supplies";
+        let not_kept = "configuration \"omlx-apple\" must keep exactly the shared context parameters, its prompt cache parameter and its batch-change parameter";
+        for reference in ["missing", TOTAL_CONTEXT_PARAMETER_ID, ""] {
+            let mut configuration = configuration();
+            fixed(&mut configuration).batch_change_memory_bytes_parameter_id = reference.to_owned();
+
+            assert_eq!(
+                messages(validate_model_configuration(
+                    &model(),
+                    &configuration,
+                    &release()
+                )),
+                [invalid, not_kept],
+                "{reference:?}"
+            );
+        }
+
+        let reserve = |unit: &str, memory_pool: Option<i32>| {
+            let mut release = release();
+            parameter(&mut release, BATCH_CHANGE_MEMORY_BYTES_PARAMETER_ID).parameter_type = Some(
+                ParameterType::UnsignedInteger(UnsignedIntegerParameterSchema {
+                    minimum: 0,
+                    maximum: None,
+                    unit: unit.to_owned(),
+                    default_value: None,
+                    memory_pool,
+                }),
+            );
+            release
+        };
+        let mut not_listed = release();
+        not_listed
+            .parameter_schema
+            .as_mut()
+            .expect("schema")
+            .engine_sized_parameter_ids
+            .clear();
+        for (case, release) in [
+            ("MiB", reserve("MiB", None)),
+            (
+                "accelerator pool",
+                reserve("bytes", Some(MemoryPool::Accelerator as i32)),
+            ),
+            ("host pool", reserve("bytes", Some(MemoryPool::Host as i32))),
+            ("not listed", not_listed),
+        ] {
+            assert_eq!(
+                messages(validate_model_configuration(
+                    &model(),
+                    &configuration(),
+                    &release
+                )),
+                [invalid],
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_release_parameters_that_would_not_reach_the_launch() {
         let mut extra = release();
         let mut kv_bits = parameter(&mut extra, PROMPT_CACHE_MIB_PARAMETER_ID).clone();
@@ -545,7 +641,7 @@ mod tests {
                 &extra
             )),
             [
-                "configuration \"omlx-apple\" must keep exactly the shared context parameters and its prompt cache parameter"
+                "configuration \"omlx-apple\" must keep exactly the shared context parameters, its prompt cache parameter and its batch-change parameter"
             ]
         );
     }

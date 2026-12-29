@@ -243,7 +243,7 @@ mod tests {
                 "--parallel-requests",
                 "2",
                 "--memory-ceiling-gb",
-                "10.573",
+                "9.313",
                 "--prompt-cache-gb",
                 "2",
             ]
@@ -352,7 +352,7 @@ mod tests {
         );
 
         let mut unsupported = plan.clone();
-        unsupported.format_version = 2;
+        unsupported.format_version = PLAN_FORMAT_VERSION + 1;
         assert_eq!(
             materialize_plan(&unsupported, &prepared([("model", "/artifacts/snapshot")]))
                 .expect_err("unsupported plan"),

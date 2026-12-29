@@ -1,24 +1,28 @@
 # Official oMLX macOS 26-27 release packaged with its package launcher in engines/omlx and exposed by
-# the repository flake as `engines.omlx-0-8-5.native`. The packaged master catalog rewrites `self`
+# the repository flake as `engines.omlx-0-8-7.native`. The packaged master catalog rewrites `self`
 # to the locked Dotcore revision with precomputed store paths, and fails unless the version equals
-# the engine package version (checked by `checks.dotcore-catalog`). Bounds come from oMLX 0.8.5 and
+# the engine package version (checked by `checks.dotcore-catalog`). Bounds come from oMLX 0.8.7 and
 # the launcher in engines/omlx.
-engineReleaseId: "omlx-0-8-5"
+engineReleaseId: "omlx-0-8-7"
 engineKind: "ENGINE_KIND_OMLX"
-version: "0.8.5"
-releasedOn: "2026-12-04"
+version: "0.8.7"
+releasedOn: "2026-12-18"
 parameterSchema:
-  # How oMLX uses the total context, at 0.8.5. It takes no total: the launcher passes a context per
+  # How oMLX uses the total context, at 0.8.7. It takes no total: the launcher passes a context per
   # request, which oMLX enforces on each request, and a cap on requests generated at once, and each
-  # request keeps its own cache, so the total is always their product.
+  # request keeps its own cache, so the total is always their product. Requests that arrive together
+  # may share their prompt prefix, which only lowers what they hold.
   contextBehavior:
     requestShares: {}
+  # Only sizing supplies the batch-change reserve: in full GPU the adapter keeps a share of the
+  # claim for the same peaks instead.
+  engineSizedParameterIds: ["batch-change-memory-bytes"]
   parameters:
     # Shared parameters: the engine adapter in backend/core/src/model/engine/ maps them to flags.
     - parameterId: "total-context"
       displayName: "Total context"
       visibility: "PARAMETER_VISIBILITY_BASIC"
-      description: "Memory the model holds for all requests at once. Each parallel request may use a full context per request, so it is always the parallel requests times the context per request; change those two instead. oMLX manages its own memory: it grows into this as requests arrive and may use somewhat more than the estimate, so leave the machine room."
+      description: "Memory the model holds for all requests at once. Each parallel request may use a full context per request, so it is always the parallel requests times the context per request; change those two instead. oMLX manages its own memory: it grows into this as requests arrive, and briefly takes more when requests start or finish, which the estimate covers. In full GPU mode those peaks can go past what the deployment claims at large contexts, so leave the machine room."
       summary: "Context memory for all requests: always context per request times parallel requests."
       # At least Dotcore's context floor. No oMLX argument: the context behavior keeps it the
       # parallel requests times the context per request, and the adapter derives oMLX's memory
@@ -46,7 +50,7 @@ parameterSchema:
       unsignedInteger:
         minimum: "1"
         unit: "requests"
-        defaultValue: "4"
+        defaultValue: "2"
     - parameterId: "prompt-cache-memory-mib"
       displayName: "Prompt cache memory"
       visibility: "PARAMETER_VISIBILITY_ADVANCED"
@@ -58,11 +62,23 @@ parameterSchema:
         minimum: "0"
         unit: "MiB"
         memoryPool: "MEMORY_POOL_HOST"
+    - parameterId: "batch-change-memory-bytes"
+      displayName: "Batch-change memory"
+      visibility: "PARAMETER_VISIBILITY_HIDDEN"
+      description: "Memory oMLX briefly takes above its memory ceiling when requests start or finish. The model's sizing sets it from the total context, so change it only to override that estimate."
+      summary: "Memory for short peaks when requests start or finish; set from the total context."
+      # No oMLX argument: the adapter sets oMLX's memory ceiling to the estimate less this
+      # reserve, since at 0.8.7 oMLX's footprint passes its ceiling for a fraction of a second by
+      # up to the running requests' KV cache when one joins or leaves the batch. Sizing supplies it
+      # by context, and full GPU leaves it unset.
+      unsignedInteger:
+        minimum: "0"
+        unit: "bytes"
 artifacts:
   - artifactId: "metal"
     nix:
       flake: "self"
-      package: "engines.omlx-0-8-5.native"
+      package: "engines.omlx-0-8-7.native"
       executable: "omlx-launcher"
     # Each selector is one set of target facts this build runs on. The launcher refuses macOS
     # older than 26, which selectors can't express.

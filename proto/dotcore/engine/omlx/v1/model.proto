@@ -20,4 +20,7 @@ message OmlxResolvedModelState {
 message OmlxFixedModelSettings {
   // Generic engine parameter containing the in-memory prompt cache size in MiB; 0 disables the cache.
   string prompt_cache_mib_parameter_id = 1;
+
+  // Generic engine parameter containing the memory in bytes oMLX briefly takes above its ceiling when requests join or leave the running batch.
+  string batch_change_memory_bytes_parameter_id = 2;
 }
