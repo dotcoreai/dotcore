@@ -141,6 +141,8 @@ sequenceDiagram
 - Creation and reset save an open site unless you request authentication. Protected setup creates
   the first administrator. Guided setup asks for a password and scripted setup reads it from standard
   input. Restarts and upgrades keep the saved policy in release and development builds.
+- When you explicitly request a protected launch, Dotcore refuses to start an existing open site.
+  It directs you to enable sign-in locally instead of changing the saved policy.
 - A protected site refuses to start if the administrator is missing or its account is broken. An
   absent or broken account never grants access or disables authentication. No account is created or
   claimed through the network.

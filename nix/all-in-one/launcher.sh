@@ -2,6 +2,7 @@ public_port=8080
 inference_port=50052
 management_port=50051
 private_addr=""
+auth_option=""
 public_port_set=false
 inference_port_set=false
 management_port_set=false
@@ -42,14 +43,62 @@ discard_share_file() {
 # Argument failures exit before the main traps are set, and still delete the share string file.
 trap discard_share_file EXIT
 
+supports_color() {
+  [[ -t "$1" && -z "${NO_COLOR:-}" && -n "${TERM:-}" && "$TERM" != dumb ]]
+}
+
 # Prints the usage on the given file descriptor.
 usage() {
   local fd="${1:-2}"
-  {
-    echo "usage: dotcore [--site-dir <dir>] [--catalog-dir <dir>] [--cache-dir <dir>] [--public-port <port>] [--inference-port <port>] [--management-port <port>] [--private-addr <host:port>] [--add-share-file <path>]"
-    echo "Each listener flag falls back to its variable: DOTCORE_PUBLIC_PORT, DOTCORE_INFERENCE_ADDR, DOTCORE_MANAGEMENT_ADDR, DOTCORE_PRIVATE_ADDR."
-    echo "--add-share-file adds the friend's model whose share string the file holds, once Dotcore runs; the file is deleted."
-  } >&"$fd"
+  local bold='' dim='' cyan='' reset=''
+  if supports_color "$fd"; then
+    bold=$'\e[1m' dim=$'\e[2m' cyan=$'\e[36m' reset=$'\e[0m'
+  fi
+  cat >&"$fd" <<EOF
+${bold}Dotcore${reset} — Run AI on your own hardware
+
+${bold}Usage:${reset} dotcore [OPTIONS]
+
+Start Dotcore with your saved settings. On first launch, a wizard sets up
+your site. By default, anyone who can reach a new site can manage it.
+
+${bold}Authentication${reset}
+  ${cyan}--auth${reset}                      Set up sign-in. Refuse to start an open site.
+  ${cyan}--no-auth${reset}                   Create an open site (default).
+
+  Neither option changes an existing site. To enable sign-in, stop Dotcore
+  and run ${cyan}dotc site administrator${reset} on the manager.
+
+${bold}Storage${reset}
+  ${cyan}--site-dir <dir>${reset}            Site configuration and state
+                              ${dim}DOTCORE_SITE_DIR${reset}
+  ${cyan}--catalog-dir <dir>${reset}         Custom catalog
+                              ${dim}DOTCORE_CATALOG_DIR${reset}
+  ${cyan}--cache-dir <dir>${reset}           Downloaded models and artifacts
+                              ${dim}DOTCORE_CACHE_DIR${reset}
+
+${bold}Network${reset}
+  ${cyan}--public-port <port>${reset}        Console and API port (8080)
+                              ${dim}DOTCORE_PUBLIC_PORT${reset}
+  ${cyan}--inference-port <port>${reset}     Direct inference port (50052)
+                              ${dim}DOTCORE_INFERENCE_ADDR${reset}
+  ${cyan}--management-port <port>${reset}    Local management port (50051)
+                              ${dim}DOTCORE_MANAGEMENT_ADDR${reset}
+  ${cyan}--private-addr <host:port>${reset}  Address for other nodes to reach the manager
+                              ${dim}DOTCORE_PRIVATE_ADDR${reset}
+
+${bold}Sharing${reset}
+  ${cyan}--add-share-file <path>${reset}     Add a friend's model. The file is deleted
+                              even if setup or sharing fails.
+
+${bold}Other${reset}
+  ${cyan}-h, --help${reset}                  Show this help
+
+${bold}Examples${reset}
+  dotcore
+  dotcore --auth
+  dotcore --public-port 8081
+EOF
 }
 
 # Prints the value as an absolute path, resolving a relative one against the working directory.
@@ -77,6 +126,15 @@ while (($# > 0)); do
     --help | -h)
       usage 1
       exit 0
+      ;;
+    --auth | --no-auth)
+      if [[ -n "$auth_option" ]]; then
+        echo "dotcore: choose --auth or --no-auth only once" >&2
+        usage
+        exit 2
+      fi
+      auth_option="$1"
+      shift
       ;;
     --add-share-file)
       if [[ -n "$share_source" ]] || (($# < 2)) || [[ -z "$2" ]]; then
@@ -344,7 +402,7 @@ print_banner() {
   if [[ -n "${HOME:-}" && "$site_dir" == "$HOME"/* ]]; then
     site_display="~${site_dir#"$HOME"}"
   fi
-  if [[ -t 2 && -z "${NO_COLOR:-}" && -n "${TERM:-}" && "$TERM" != dumb ]]; then
+  if supports_color 2; then
     bold=$'\e[1m' dim=$'\e[2m' cyan=$'\e[36m' green=$'\e[32m' yellow=$'\e[33m' reset=$'\e[0m'
   fi
 
@@ -401,6 +459,10 @@ start_joined_node() {
   local fifo="$runtime_root/backend-readiness"
   local banner private_line status
 
+  if [[ -n "$auth_option" ]]; then
+    echo "dotcore: $auth_option applies only to a site manager" >&2
+    exit 2
+  fi
   if "$private_addr_set"; then
     echo "dotcore: --private-addr applies to a manager; a joined node uses the address recorded in its node folder" >&2
     exit 2
@@ -525,7 +587,8 @@ if "$private_addr_set"; then
   export DOTCORE_PRIVATE_ADDR="$private_addr"
 fi
 
-if ! run_tracked "$dotc_command" ${path_args[@]+"${path_args[@]}"} site init --if-missing --interactive --from-launcher; then
+if ! run_tracked "$dotc_command" ${path_args[@]+"${path_args[@]}"} site init \
+  --if-missing --interactive --from-launcher ${auth_option:+"$auth_option"}; then
   echo "dotcore: site setup did not complete; services were not started" >&2
   exit 1
 fi

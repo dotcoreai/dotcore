@@ -99,6 +99,7 @@ let
       if [[ -n "''${DOTCORE_PACKAGE_INIT_ENV_FILE:-}" ]]; then
         printf '%s %s %s\n' "''${DOTCORE_PRIVATE_ADDR-unset}" "''${DOTCORE_MANAGEMENT_ADDR-unset}" \
           "''${DOTCORE_INFERENCE_ADDR-unset}" > "$DOTCORE_PACKAGE_INIT_ENV_FILE"
+        printf '%s\n' "$@" > "$DOTCORE_PACKAGE_INIT_ENV_FILE.args"
       fi
       printf '%s\n' "Site initialization cancelled"
       exit 0

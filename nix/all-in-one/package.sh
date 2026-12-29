@@ -59,6 +59,10 @@ expect_usage_failure() {
   ((status == 2)) || fail "$label exited with $status, expected 2"
   grep -Fxq "$message" "$work/flag.err" || fail "$label diagnostic: $(cat "$work/flag.err")"
 }
+for option in --auth --no-auth; do
+  expect_usage_failure "repeated $option" 'dotcore: choose --auth or --no-auth only once' "$option" "$option"
+done
+expect_usage_failure 'conflicting authentication options' 'dotcore: choose --auth or --no-auth only once' --auth --no-auth
 expect_usage_failure 'repeated site dir' \
   'dotcore: --site-dir requires one directory and may be supplied only once' \
   --site-dir "$work/a" --site-dir "$work/b"
@@ -78,6 +82,8 @@ grep -Fxq "dotcore: starting as joined node (node folder: $joined_site)" "$work/
   fail "joined role line missing: $(cat "$work/joined.err")"
 grep -Fxq 'dotcore: --catalog-dir applies to a manager; a joined node has no master catalog' "$work/joined.err" ||
   fail "joined catalog-dir diagnostic: $(cat "$work/joined.err")"
+expect_usage_failure 'joined node with --auth' 'dotcore: --auth applies only to a site manager' \
+  --site-dir "$joined_site" --auth
 
 # An unknown backend role fails closed instead of defaulting to a manager. The backend it asked
 # already saw the source the launcher was built from.
@@ -152,6 +158,10 @@ expect_init_env() {
 inherited=(DOTCORE_PRIVATE_ADDR=127.0.0.1:6003 DOTCORE_MANAGEMENT_ADDR=127.0.0.1:6001
   DOTCORE_INFERENCE_ADDR=127.0.0.1:6002)
 expect_init_env 'unset unset unset' "$init_fixture"
+for option in --auth --no-auth; do
+  expect_init_env 'unset unset unset' "$init_fixture" "$option"
+  grep -Fxq -- "$option" "$init_env.args" || fail "site init did not receive $option"
+done
 expect_init_env '127.0.0.1:6003 127.0.0.1:6001 127.0.0.1:6002' "${inherited[@]}" "$init_fixture"
 expect_init_env '0.0.0.0:50053 unset unset' "${inherited[@]}" "$init_fixture" \
   --private-addr 0.0.0.0:50053 --management-port 6101 --inference-port 6102
@@ -427,7 +437,7 @@ start_port_manager() {
           --management-port "$management") ;;
     esac
     if [[ "$access" == routes ]]; then
-      run+=(--catalog-dir "${DOTCORE_PACKAGE_SIMULATED_CATALOG:?simulated catalog is required}")
+      run+=(--auth --catalog-dir "${DOTCORE_PACKAGE_SIMULATED_CATALOG:?simulated catalog is required}")
     fi
     env -u DOTCORE_CATALOG_DIR DOTCORE_SITE_DIR="$port_site" "${run[@]}" >/dev/null 2>"$log" &
     launcher_pid=$!
@@ -524,6 +534,12 @@ start_port_manager default
 "$launcher" --help >"$work/help.out" 2>"$work/help.err" || fail 'launcher --help did not exit 0'
 grep -Fq -- '--add-share-file <path>' "$work/help.out" || fail "usage lacks --add-share-file: $(cat "$work/help.out")"
 [[ ! -s "$work/help.err" ]] || fail "--help wrote to stderr: $(cat "$work/help.err")"
+grep -Fxq 'Usage: dotcore [OPTIONS]' "$work/help.out" || fail 'missing short usage'
+grep -Fxq '  dotcore --auth' "$work/help.out" || fail 'missing protected setup example'
+grep -Fq -- '--no-auth' "$work/help.out" || fail 'missing explicit open option'
+! grep -q $'\033' "$work/help.out" || fail 'redirected help contains terminal escapes'
+"$launcher" -h >"$work/short-help.out"
+cmp "$work/help.out" "$work/short-help.out" || fail 'short and long help differ'
 
 # Polls a condition every 0.1s for up to 30s, stopping early once the launcher has exited; fails
 # with the description and the end of the log when the condition never holds.
@@ -681,6 +697,10 @@ env -u DOTCORE_PRIVATE_ADDR -u DOTCORE_MANAGEMENT_ADDR -u DOTCORE_INFERENCE_ADDR
   "$dotc" site init --non-interactive --site-dir "$port_site" --host 127.0.0.1 \
   --inference simulated:gb10 --applications simulated >"$work/open-init.out" 2>"$work/open-init.err" ||
   fail "open site init failed: $(cat "$work/open-init.err")"
+if "$launcher" --auth --site-dir "$port_site" >"$work/auth.out" 2>"$work/auth.err"; then
+  fail 'launcher accepted an open site with --auth'
+fi
+grep -Fq 'dotc site administrator' "$work/auth.err" || fail 'missing open site remedy'
 # The console uses the listener's canonical name, or the node host for a wildcard listener.
 for inference_address in 'LocalHost.' 0.0.0.0; do
   case "$inference_address" in

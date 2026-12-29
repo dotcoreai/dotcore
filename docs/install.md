@@ -29,7 +29,9 @@ You get two commands:
 
 ## First run
 
-Run `dotcore` to set up and start your site, the group of machines Dotcore manages. **By default, anyone who can reach the site can manage it and use its models.** Choose an address on a trusted network. To require sign-in from the start, run `dotc site init --auth` before `dotcore`.
+Run `dotcore` to set up and start your site, the group of machines Dotcore manages. **By default, anyone who can reach the site can manage it and use its models.** Choose an address on a trusted network.
+
+To require sign-in from the start, run `dotcore --auth` instead. The wizard asks you to create an administrator. If the site is already open, this command stops before starting it. [Enable sign-in](#security) on the stopped site first.
 
 Open the console at the address it prints. **Get started** is the quickest way to your first model.
 
