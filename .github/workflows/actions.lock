@@ -7,6 +7,10 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'cachix/install-nix-action@v32.1.1'
         - 'mic92/hestia@v3.1.0'
+    '.github/workflows/check-app-updates.yaml':
+        - 'actions/checkout@v7.0.1'
+        - 'cachix/install-nix-action@v32.1.1'
+        - 'shaftoe/pi-coding-agent-action@v2.32.0'
     '.github/workflows/check-engine-updates.yaml':
         - 'actions/checkout@v7.0.1'
         - 'shaftoe/pi-coding-agent-action@v2.32.0'
