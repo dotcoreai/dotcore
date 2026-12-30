@@ -2,6 +2,7 @@
 # another release.
 engineLineId: "vllm"
 default: "vllm-v0-35-0"
+candidate: "vllm-v0-36-0"
 pinned:
   # CHECK(https://github.com/vllm-project/vllm/pull/71659): in a stable vLLM release
   #   -> unpin Qwen4 35B A3B, re-qualify it and retire this release.
