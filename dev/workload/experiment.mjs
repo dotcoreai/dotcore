@@ -225,6 +225,7 @@ async function dispatch(context, attempt, receipt, local) {
   ];
   if (runtime === "docker") args.push("--device", "nvidia.com/gpu=0");
   if (inputs.memoryMode === "MEMORY_MODE_FULL_GPU") args.push("--full-gpu");
+  else if (inputs.memoryMode === "MEMORY_MODE_BY_CONTEXT") args.push("--by-context");
   function settings(prefix, values = []) {
     for (const v of values) args.push("--set", prefix + v.parameterId + "=" + (v.unsignedInteger ?? v.boolean ?? v.choice));
   }
