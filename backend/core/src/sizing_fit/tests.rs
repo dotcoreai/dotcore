@@ -1496,6 +1496,7 @@ fn fits_each_kv_cache_precision_group_with_its_own_intercept() {
                 choices: precision_choice("f16"),
                 default: true,
                 point_count: 3,
+                request_cap_range: None,
                 context_range: Some(ContextRange {
                     minimum: 8_192,
                     maximum: 32_768,
@@ -1528,6 +1529,7 @@ fn fits_each_kv_cache_precision_group_with_its_own_intercept() {
                 choices: precision_choice("q8_0"),
                 default: false,
                 point_count: 3,
+                request_cap_range: None,
                 context_range: Some(ContextRange {
                     minimum: 8_192,
                     maximum: 32_768,

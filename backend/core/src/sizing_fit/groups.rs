@@ -29,6 +29,10 @@ pub struct GroupReport {
     /// Total context range of the fit points, when they carry one.
     pub context_range: Option<ContextRange>,
 
+    /// Request cap range for a shared pool without an independent total.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_cap_range: Option<ContextRange>,
+
     /// Parameters whose coefficient varies across the fit points, rounded up.
     pub slopes: BTreeMap<String, u64>,
 
@@ -112,24 +116,19 @@ pub(super) fn choices_label(choices: &BTreeMap<String, String>) -> String {
         .join(", ")
 }
 
-/// The total context range of the points, when any carries one.
-pub(super) fn context_range<'a>(
-    points: impl Iterator<Item = &'a EvaluatedPoint>,
-) -> Option<ContextRange> {
-    points
-        .filter_map(|point| point.total_context)
-        .fold(None, |range, context| {
-            Some(match range {
-                None => ContextRange {
-                    minimum: context,
-                    maximum: context,
-                },
-                Some(range) => ContextRange {
-                    minimum: range.minimum.min(context),
-                    maximum: range.maximum.max(context),
-                },
-            })
+fn context_range(points: impl Iterator<Item = u64>) -> Option<ContextRange> {
+    points.fold(None, |range, context| {
+        Some(match range {
+            None => ContextRange {
+                minimum: context,
+                maximum: context,
+            },
+            Some(range) => ContextRange {
+                minimum: range.minimum.min(context),
+                maximum: range.maximum.max(context),
+            },
         })
+    })
 }
 
 fn fit_group(
@@ -147,7 +146,8 @@ fn fit_group(
         choices: choices.clone(),
         default: default_choices == Some(choices),
         point_count: fit_points.len(),
-        context_range: context_range(fit_points.iter().copied()),
+        context_range: context_range(fit_points.iter().filter_map(|p| p.total_context)),
+        request_cap_range: context_range(fit_points.iter().filter_map(|p| p.request_cap)),
         slopes: BTreeMap::new(),
         intercept_parameters: BTreeMap::new(),
         intercept: None,
@@ -243,7 +243,7 @@ fn fit_group(
 fn local_slopes(points: &[&EvaluatedPoint]) -> Vec<LocalSlope> {
     let mut by_context = BTreeMap::<u64, (f64, usize)>::new();
     for point in points {
-        if let Some(context) = point.total_context {
+        if let Some(context) = point.total_context.or(point.request_cap) {
             let entry = by_context.entry(context).or_insert((0.0, 0));
             entry.0 += point.target();
             entry.1 += 1;
@@ -264,4 +264,43 @@ fn local_slopes(points: &[&EvaluatedPoint]) -> Vec<LocalSlope> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_caps_have_their_own_range_and_slope_without_a_total() {
+        let point = |cap| EvaluatedPoint {
+            observed: 1000 + cap * 7,
+            constant: 0.0,
+            coefficients: vec![cap as f64],
+            choices: BTreeMap::new(),
+            total_context: None,
+            request_cap: Some(cap),
+        };
+        let group = fit_group(
+            &["slope".to_owned()],
+            &BTreeMap::new(),
+            &[(&point(8192), true), (&point(32768), true)],
+            None,
+        );
+        assert_eq!(group.context_range, None);
+        assert_eq!(
+            group.request_cap_range,
+            Some(ContextRange {
+                minimum: 8192,
+                maximum: 32768
+            })
+        );
+        assert_eq!(
+            group.local_slopes,
+            [LocalSlope {
+                from_context: 8192,
+                to_context: 32768,
+                per_token: 7.0
+            }]
+        );
+    }
 }

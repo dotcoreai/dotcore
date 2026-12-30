@@ -563,11 +563,29 @@ pub(crate) fn mistral5_catalog_with_sizing(
             "          expertVramMibParameterId: \"expert-vram-mib\"\n          expertHostMemoryMibParameterId: \"expert-host-memory-mib\"",
             "          mistral5Pack: true\n          expertSlotCount: \"14848\"",
         );
-    load_catalog(&engine, &model)
+    let line = format!(
+        r#"engineLineId: "{release_id}"
+default: "{release_id}"
+retired: ["basalt-previous"]
+sameSizing:
+  - release: "{release_id}"
+    as: "basalt-previous"
+    date: "2026-12-30"
+"#
+    );
+    load_catalog_with_line(&engine, &model, Some(&line))
 }
 
 /// Loads the given engine and model declarations with the shared hardware classes.
 pub(crate) fn load_catalog(engine: &str, model: &str) -> anyhow::Result<dotcore_catalog::Catalog> {
+    load_catalog_with_line(engine, model, None)
+}
+
+fn load_catalog_with_line(
+    engine: &str,
+    model: &str,
+    line: Option<&str>,
+) -> anyhow::Result<dotcore_catalog::Catalog> {
     let root = tempfile::tempdir().expect("catalog root");
     for (path, content) in [
         ("engines/basalt.yaml", engine),
@@ -578,6 +596,11 @@ pub(crate) fn load_catalog(engine: &str, model: &str) -> anyhow::Result<dotcore_
         std::fs::write(path, content).expect("declaration");
     }
     dotcore_catalog::test_support::write_hardware_classes(root.path());
+    if let Some(line) = line {
+        let lines = root.path().join("engine-lines");
+        std::fs::create_dir_all(&lines).expect("engine lines");
+        std::fs::write(lines.join("basalt.yaml"), line).expect("engine line");
+    }
     dotcore_catalog::test_support::write_single_release_lines(root.path());
 
     dotcore_catalog::Catalog::load_with_policy(

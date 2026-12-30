@@ -19,7 +19,10 @@ mod tests;
 use anyhow::bail;
 use dotcore_proto::dotcore::{
     catalog::v1::{Model, ModelProfile},
-    model::v1::{ModelCompatibilityStatus, ModelDeployment, PreviewLocalModelDeploymentRequest},
+    model::v1::{
+        DeploymentMemoryMode, ModelCompatibilityStatus, ModelDeployment,
+        PreviewLocalModelDeploymentRequest,
+    },
 };
 use tonic::Code;
 
@@ -73,8 +76,8 @@ pub(super) struct WizardDefaults {
     /// Parameter and option overrides, each answering its field.
     pub(super) settings: Vec<Setting>,
 
-    /// Whether the command line asked for full GPU; the wizard carries it without asking.
-    pub(super) full_gpu: bool,
+    /// A mode selected on the command line carries through the wizard.
+    pub(super) memory_mode: Option<DeploymentMemoryMode>,
 
     /// Engine release the command line named; the wizard carries it without asking.
     pub(super) engine_release: Option<String>,

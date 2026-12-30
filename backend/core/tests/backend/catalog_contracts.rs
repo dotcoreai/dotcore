@@ -511,10 +511,19 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
                 }
                 let (lowest, context_per_request) =
                     lowest_total_context(&catalog, &models[0], &entry.profile_id);
-                let verdict = |total_context: u64| {
-                    let scenario =
-                        SizingScenario::new(Some(total_context), context_per_request, None)
-                            .unwrap_or_else(|error| panic!("{label}: scenario: {error}"));
+                let configuration = models[0]
+                    .configurations
+                    .iter()
+                    .find(|configuration| configuration.configuration_id == entry.configuration_id)
+                    .expect("the target's configuration");
+                let shared = basalt_pack(configuration) == Some(BasaltPack::Mistral5);
+                let verdict = |tokens: u64| {
+                    let scenario = if shared {
+                        SizingScenario::new(None, Some(tokens), None)
+                    } else {
+                        SizingScenario::new(Some(tokens), context_per_request, None)
+                    }
+                    .unwrap_or_else(|error| panic!("{label}: scenario: {error}"));
                     let response = read(Some(&scenario));
                     let sizing = response
                         .profiles
@@ -533,7 +542,35 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
                     };
                     (fit.free_memory_fit(), fit.memory_fit(), reason)
                 };
-                let Some(largest) = entry.largest_total_context_tokens else {
+                let largest = if shared {
+                    use dotcore_proto::dotcore::model::v1::{
+                        ByContextMemoryMode, DeploymentMemoryMode,
+                        LocalModelDeploymentConfiguration, deployment_memory_mode::Mode,
+                    };
+                    assert_eq!(entry.largest_total_context_tokens, None, "{label}");
+                    assert_eq!(
+                        entry.all_at_once_context_tokens_per_request, None,
+                        "{label}"
+                    );
+                    let answer = dotcore::testing::estimate_on_target(
+                        &catalog,
+                        &models[0].model_id,
+                        &entry.profile_id,
+                        &LocalModelDeploymentConfiguration {
+                            memory_mode: Some(DeploymentMemoryMode {
+                                mode: Some(Mode::ByContext(ByContextMemoryMode {})),
+                            }),
+                            ..Default::default()
+                        },
+                        &targets[0],
+                        &inventory,
+                    )
+                    .unwrap_or_else(|error| panic!("{label}: {error:#}"));
+                    answer.context_per_request_bound.map(|bound| bound.tokens)
+                } else {
+                    entry.largest_total_context_tokens
+                };
+                let Some(largest) = largest else {
                     let why = match verdict(lowest) {
                         (
                             MemoryFit::Exceeds,
@@ -562,7 +599,11 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
                     ),
                     "{label}: largest fit of {largest} tokens"
                 );
-                let step = largest_fit_step(&catalog, &models[0], &entry.profile_id, STEP_TOKENS);
+                let step = if shared {
+                    1
+                } else {
+                    largest_fit_step(&catalog, &models[0], &entry.profile_id, STEP_TOKENS)
+                };
                 match verdict(largest + step) {
                     (on_free, _, SizingScenarioUnsupportedReason::Unspecified) => assert_eq!(
                         on_free,
@@ -836,7 +877,29 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                 .unwrap_or_else(|error| panic!("{label}: the defaults don't resolve: {error:#}"))
                 .memory_modes
                 .unwrap_or_else(|| panic!("{label}: no memory modes"));
-                if request_cap_only {
+                if request_cap_only && modes.by_context.is_some() {
+                    assert!(
+                        matches!(
+                            modes
+                                .default_mode
+                                .as_ref()
+                                .and_then(|mode| mode.mode.as_ref()),
+                            Some(Mode::FullGpu(_))
+                        ),
+                        "{label}"
+                    );
+                    let shared = launches(
+                        &[
+                            ("context-per-request", per_request_minimum),
+                            ("parallel-requests", 2),
+                        ],
+                        "shared pool",
+                    );
+                    assert!(shared.shared_context_contention, "{label}");
+                    assert_eq!(shared.derived_total_context_tokens, None, "{label}");
+                    assert_eq!(shared.overcommit, None, "{label}");
+                    assert!(rejects(&[("total-context", floor)]), "{label}");
+                } else if request_cap_only {
                     assert_eq!(modes.by_context, None, "{label}");
                     assert_eq!(
                         modes.by_context_unavailable_reason(),

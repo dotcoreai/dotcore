@@ -1230,6 +1230,7 @@ struct EvaluatedPoint {
     coefficients: Vec<f64>,
     choices: BTreeMap<String, String>,
     total_context: Option<u64>,
+    request_cap: Option<u64>,
 }
 
 impl EvaluatedPoint {
@@ -1283,6 +1284,18 @@ fn evaluate(
             .collect(),
         choices: model.group(&option_values).map_err(describe)?,
         total_context: total_context(reading),
+        request_cap: if matches!(reading.kind, ReadingKind::Window | ReadingKind::Active)
+            && total_context(reading).is_none()
+        {
+            reading
+                .launch
+                .startup
+                .as_ref()
+                .and_then(|s| s.started_context.as_ref())
+                .and_then(|s| s.context_tokens_per_request)
+        } else {
+            None
+        },
     })
 }
 

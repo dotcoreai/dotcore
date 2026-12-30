@@ -1561,6 +1561,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ),
             ("derived_total_context_tokens", 8, "TYPE_UINT64"),
             ("overcommit", 9, ".dotcore.model.v1.ContextOvercommit"),
+            ("shared_context_contention", 11, "TYPE_BOOL"),
             ("memory_modes", 10, ".dotcore.model.v1.MemoryModes"),
         ]
     );

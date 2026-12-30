@@ -1040,9 +1040,7 @@ mod tests {
 
     #[test]
     fn mistral5_sizes_the_request_cap_without_reserving_a_total() {
-        let catalog = crate::model::engine::test_support::basalt::mistral5_catalog_with_sizing(
-            "basalt-0-12-0",
-            r#"        evidence: { level: FITTED, engineReleaseId: "basalt-0-12-0", date: "2026-12-30" }
+        let sizing = r#"        evidence: { level: FITTED, engineReleaseId: "basalt-0-12-0", date: "2026-12-30" }
         bindingSizing:
           - bindingId: "fixture-basalt-pack"
     sizing:
@@ -1053,8 +1051,34 @@ mod tests {
         hostMemory:
           unit: bytes
           equation: "100000000 + 4096 * ${parallel-requests} + 1048576 * ${conversation-cache-mib}"
-"#,
-        ).unwrap();
+"#;
+        let load = |mark: &str| {
+            crate::model::engine::test_support::basalt::mistral5_catalog_with_sizing(
+                "basalt-0-12-0",
+                mark,
+            )
+            .unwrap()
+        };
+        let previous = load(&sizing.replace("basalt-0-12-0", "basalt-previous"));
+        assert!(!previous.shares_sizing(
+            "fixture-basalt-model",
+            "basalt-nvidia",
+            "basalt-previous",
+            "basalt-0-12-0"
+        ));
+        assert!(matches!(
+            launch(
+                &previous,
+                Some(MemoryMode::ByContext),
+                &[],
+                MemoryArchitecture::Unified
+            ),
+            Err(ModelLaunchResolutionError::ByContextUnsupported)
+        ));
+        let implicit = launch(&previous, None, &[], MemoryArchitecture::Unified).unwrap();
+        assert_eq!(implicit.memory_mode, Some(MemoryMode::FullGpu.to_proto()));
+
+        let catalog = load(sizing);
         let run = |mode, values: &[(&str, u64)]| {
             launch(&catalog, mode, values, MemoryArchitecture::Unified)
         };
