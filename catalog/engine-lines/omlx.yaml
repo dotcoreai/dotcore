@@ -1,14 +1,15 @@
 # The oMLX releases models run. Configurations name this line and run its default.
 engineLineId: "omlx"
-default: "omlx-0-8-7"
-candidate: "omlx-0-8-9"
-retired: ["omlx-0-8-4", "omlx-0-8-5"]
+default: "omlx-0-8-9"
+retired: ["omlx-0-8-4", "omlx-0-8-5", "omlx-0-8-7"]
 sameSizing:
-  - release: "omlx-0-8-7"
+  # Links don't chain. Keep a direct link to each release named by older sizing marks.
+  - release: "omlx-0-8-9"
+    as: "omlx-0-8-7"
+    date: "2026-12-29"
+  - release: "omlx-0-8-9"
     as: "omlx-0-8-5"
-    date: "2026-12-18"
-  # Same-sizing links aren't chained, and 0.8.5 held memory as 0.8.4, so marks naming 0.8.4 keep
-  # resolving.
-  - release: "omlx-0-8-7"
+    date: "2026-12-29"
+  - release: "omlx-0-8-9"
     as: "omlx-0-8-4"
-    date: "2026-12-18"
+    date: "2026-12-29"
