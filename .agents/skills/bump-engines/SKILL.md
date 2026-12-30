@@ -46,11 +46,11 @@ Once the PR is open, keep one progress comment per PR on the existing tracking i
 
 Never sample a deprecated model on hardware. When adding the candidate fails catalog validation for one, pin its configurations on the current default as [`catalog/AGENTS.md`](../../../catalog/AGENTS.md) says, instead of fixing it.
 
-Stop after smoke. Keep its controlled records. Hold a failed candidate. Leave suites, deployments and flagged feature checks for promotion. No baseline launches or refits.
+End the bump at smoke and keep its controlled records. Hold a failed candidate. Leave suites, deployments and flagged feature checks for promotion. No baseline launches or refits in the bump.
 
 ## Promote
 
-After the bump merges, work per engine in a separate change. The question is whether the candidate can safely replace the default, not how to refit each model.
+When promotion is in scope, start once the candidate passes the bump checks. Work per engine in a separate change on the tested candidate revision. If the bump hasn't merged, stack the promotion on it. The question is whether the candidate can safely replace the default, not how to refit each model.
 
 ### Sample the candidate
 
