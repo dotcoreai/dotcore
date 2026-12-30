@@ -50,6 +50,7 @@ export function useResourceEstimate(
     memoryModes: read.value?.estimate.memoryModes,
     memoryParameterSizes: read.value?.estimate.memoryParameterSizes,
     overcommit: read.value?.estimate.overcommit,
+    sharedContextContention: read.value?.estimate.sharedContextContention,
     pending: read.pending,
     placement: read.value?.placement,
     placementPreview: read.value?.estimate.placementPreview,
@@ -109,6 +110,7 @@ interface ContextAnswers {
   launchRejection?: ParameterLaunchRejection;
   /** What the engine does when requests fill the pool; present only while overcommitted. */
   overcommit?: ContextOvercommitConsequence;
+  sharedContextContention?: boolean;
   /** The total context's upper bound with the other values, and what sets it. */
   totalContextBound?: ContextFieldBound;
 }

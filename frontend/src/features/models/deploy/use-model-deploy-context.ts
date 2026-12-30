@@ -4,6 +4,7 @@ import {
   type ContextFieldBound,
   launchRejectionMessage,
   overcommitMessage,
+  sharedContextWarning,
   unusedTotalMessage,
 } from "@/features/models/runtime/context-answers";
 import { requestCount } from "@/features/models/runtime/context-slider-ends";
@@ -96,6 +97,7 @@ export function useModelDeployContext({
     /** The field that fixes it, when the profile exposes it. */
     parameter: rejectedParameter,
   };
+  const shared = answers?.sharedContextContention ? sharedContextWarning : undefined;
   const overcommit =
     answers?.overcommit === undefined
       ? undefined
@@ -191,7 +193,10 @@ export function useModelDeployContext({
     },
     /** What the step draws on each context field. */
     fields: {
-      perRequest: field(CONTEXT_PER_REQUEST_PARAMETER_ID, answers?.contextPerRequestBound),
+      perRequest: {
+        ...field(CONTEXT_PER_REQUEST_PARAMETER_ID, answers?.contextPerRequestBound),
+        message: shared,
+      },
       total:
         memoryMode === "fullGpu"
           ? { ...field(TOTAL_CONTEXT_PARAMETER_ID, undefined), message: engineDecidesTotal }
@@ -206,7 +211,7 @@ export function useModelDeployContext({
     /** Why a launch would reject the values, with the exposed field that fixes it, if any. */
     launchRejection,
     /** The context warnings that stand for the launch, for the review step. */
-    standingWarnings: [overcommit, unused].flatMap((message) => (message ? [message] : [])),
+    standingWarnings: [shared, overcommit, unused].flatMap((message) => (message ? [message] : [])),
     totalFollows: totalFollows(context),
   };
 }
