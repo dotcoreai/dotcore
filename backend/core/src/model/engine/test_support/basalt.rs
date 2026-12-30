@@ -541,8 +541,16 @@ pub(crate) fn configuration() -> ModelEngineConfiguration {
 /// Loads the synthetic Mistral 5 pack against one Basalt release.
 /// It uses a fixed expert count rather than user-selected expert budgets.
 pub(crate) fn mistral5_catalog(release_id: &str) -> anyhow::Result<dotcore_catalog::Catalog> {
+    mistral5_catalog_with_sizing(release_id, "")
+}
+
+pub(crate) fn mistral5_catalog_with_sizing(
+    release_id: &str,
+    sizing: &str,
+) -> anyhow::Result<dotcore_catalog::Catalog> {
     let engine = CATALOG_ENGINE.replace("fixture-basalt", release_id);
     let model = CATALOG_MODEL
+        .replace("    engineConfiguration:", &format!("{sizing}    engineConfiguration:"))
         .replace(
             "engineLineId: \"fixture-basalt\"",
             &format!("engineLineId: \"{release_id}\""),

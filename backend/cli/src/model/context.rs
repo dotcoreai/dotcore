@@ -92,10 +92,16 @@ pub(super) fn unused_total(
     .then(|| format!("The engine uses only {} of it", bound.tokens))
 }
 
-/// What happens once an overcommitted total context fills up, as a warning; none when the
-/// estimate isn't overcommitted or the engine copes without a word, by moving requests to host
+pub(super) const SHARED_CONTEXT_WARNING: &str =
+    "Parallel requests share context memory. Long requests may wait, slow down or fail.";
+
+/// Warn about shared memory or a numeric overcommit. Return no warning when the
+/// engine can handle a full pool transparently by moving requests to host
 /// memory.
 pub(super) fn overcommit_warning(estimate: &EstimateLocalModelResourcesResponse) -> Option<String> {
+    if estimate.shared_context_contention {
+        return Some(SHARED_CONTEXT_WARNING.to_owned());
+    }
     overcommit_label(estimate.overcommit.as_ref()?)
         .map(|label| format!("Overcommitted: once the total context is full, {label}"))
 }
@@ -201,5 +207,16 @@ mod tests {
             ..EstimateLocalModelResourcesResponse::default()
         };
         assert_eq!(overcommit_warning(&swaps), None);
+
+        let shared = EstimateLocalModelResourcesResponse {
+            shared_context_contention: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            overcommit_warning(&shared).as_deref(),
+            Some(
+                "Parallel requests share context memory. Long requests may wait, slow down or fail."
+            )
+        );
     }
 }

@@ -1111,6 +1111,8 @@ mod tests {
                 "engineParameterValues":[{"parameterId":"parallel-requests","unsignedInteger":"2"}],
                 "optionValues":[{"optionId":"vision","values":[{"parameterId":"enabled","boolean":true}]}]}
         })).unwrap();
+        assert!(!launch.matches_plan(id, &expected));
+        launch.by_context = true;
         assert!(launch.matches_plan(id, &expected));
         assert!(!launch.matches_plan(&"2".repeat(32), &expected));
         launch.custom_argument_token.push("PRIVATE_SENTINEL".into());

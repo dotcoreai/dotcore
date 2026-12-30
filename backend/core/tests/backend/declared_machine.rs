@@ -1449,6 +1449,7 @@ async fn full_gpu_serves_its_started_context(minimum: Option<u64>) {
     assert_eq!(
         deployment.started_context,
         Some(StartedContext {
+            shared_context_contention: false,
             total_context_tokens: Some(FULL_GPU_STARTED_TOKENS),
             context_tokens_per_request: Some(FULL_GPU_STARTED_TOKENS),
             overcommit: Some(ContextOvercommit {

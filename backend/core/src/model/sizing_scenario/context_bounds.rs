@@ -36,6 +36,8 @@ pub(crate) struct ContextAnswers {
 
     /// What the engine does when the pool fills, while the values are overcommitted.
     pub(crate) overcommit: Option<ContextOvercommit>,
+
+    pub(crate) shared_context_contention: bool,
 }
 
 /// Answers the context bounds, the derived total and the overcommit of `resolved`, with the
@@ -74,7 +76,7 @@ pub(super) fn values_context_answers(
     // In full GPU the engine decides the total context, which can't be set. Only an engine that
     // splits its total into request shares resolves one, by arithmetic, so only it derives one.
     let total_context_bound = unsigned_parameter_range(schema, TOTAL_CONTEXT_PARAMETER_ID)
-        .filter(|_| mode != MemoryMode::FullGpu)
+        .filter(|_| mode != MemoryMode::FullGpu && !context.request_cap_only)
         .and_then(|_| {
             smallest([
                 (
@@ -95,6 +97,7 @@ pub(super) fn values_context_answers(
         unsigned_parameter_range(schema, CONTEXT_PER_REQUEST_PARAMETER_ID).and_then(|_| {
             smallest([
                 (Some(maximum), ContextBoundReason::ModelMaximum),
+                (largest.request_cap, ContextBoundReason::LargestFit),
                 (
                     engine_maximum(CONTEXT_PER_REQUEST_PARAMETER_ID),
                     ContextBoundReason::EngineMaximum,
@@ -113,6 +116,7 @@ pub(super) fn values_context_answers(
         derived_total_context_tokens: values.total_context.and(values.context_per_request).map(
             |per_request| behavior.derived_total(per_request, values.parallel_requests, maximum),
         ),
+        shared_context_contention: context.request_cap_only && values.parallel_requests > 1,
         overcommit: behavior
             .overcommit(
                 &values,

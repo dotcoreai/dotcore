@@ -125,11 +125,19 @@ pub fn sizing_not_linear_in_total_context(catalog: &Catalog) -> Vec<String> {
                         values.values.extend(
                             moved.map(|(parameter_id, value)| unsigned_value(parameter_id, value)),
                         );
-                        values
-                            .values
-                            .push(unsigned_value(TOTAL_CONTEXT_PARAMETER_ID, total));
-                        let derived = derived_context_values(schema, &values, maximum, behavior);
-                        values.values.extend(derived);
+                        values.values.push(unsigned_value(
+                            if super::sizes_request_cap(sized.configuration) {
+                                CONTEXT_PER_REQUEST_PARAMETER_ID
+                            } else {
+                                TOTAL_CONTEXT_PARAMETER_ID
+                            },
+                            total,
+                        ));
+                        if !super::sizes_request_cap(sized.configuration) {
+                            let derived =
+                                derived_context_values(schema, &values, maximum, behavior);
+                            values.values.extend(derived);
+                        }
                         let derived = sizing.derive(&values, &options)?;
                         values.values.extend(
                             derived

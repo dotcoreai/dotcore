@@ -30,8 +30,8 @@ use dotcore_node_hardware::vram::{
 use dotcore_proto::dotcore::{
     catalog::v1::{ModelOptionValues, ParameterValue, ParameterValues},
     model::v1::{
-        DeploymentMemoryMode, FullGpuMemoryMode, LocalModelDeploymentConfiguration,
-        deployment_memory_mode,
+        ByContextMemoryMode, DeploymentMemoryMode, FullGpuMemoryMode,
+        LocalModelDeploymentConfiguration, deployment_memory_mode,
     },
     telemetry::record::v1::RecordLine,
 };
@@ -139,8 +139,11 @@ struct LaunchArgs {
     #[arg(long)]
     model_artifact_binding_id: Option<String>,
 
-    /// Let the engine size itself to the whole accelerator memory pool, with no context values.
-    /// Without it the launch is sized by context where the model is sized, and full GPU where not.
+    /// Size the workload from context settings instead of using the profile's default mode.
+    #[arg(long, conflicts_with = "full_gpu")]
+    by_context: bool,
+
+    /// Let the engine size itself to the whole accelerator memory pool.
     #[arg(long)]
     full_gpu: bool,
 
@@ -352,6 +355,7 @@ impl LaunchArgs {
             && self.model_artifact_binding_id == inputs.model_artifact_binding_id
             && self.engine_release_id.as_ref() == Some(&inputs.engine_release_id)
             && self.full_gpu == (inputs.memory_mode() == MemoryMode::FullGpu)
+            && self.by_context == (inputs.memory_mode() == MemoryMode::ByContext)
             && self.node_id == "local-node"
             && self.custom_argument_token.is_empty()
             && self.common.runtime_scope == format!("q-{id}")
@@ -380,7 +384,13 @@ async fn launch_request(
     if let Some(binding_id) = args.model_artifact_binding_id {
         configuration.model_artifact_binding_id = binding_id;
     }
-    if args.full_gpu {
+    if args.by_context {
+        configuration.memory_mode = Some(DeploymentMemoryMode {
+            mode: Some(deployment_memory_mode::Mode::ByContext(
+                ByContextMemoryMode {},
+            )),
+        });
+    } else if args.full_gpu {
         configuration.memory_mode = Some(DeploymentMemoryMode {
             mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
         });
@@ -1324,6 +1334,7 @@ mod tests {
             started: Some(StartedContext {
                 total_context_tokens: Some(90_112),
                 context_tokens_per_request: None,
+                shared_context_contention: false,
                 overcommit: None,
             }),
             failure: Some("started below the deployment".to_owned()),

@@ -428,6 +428,7 @@ mod tests {
                 started_context: Some(ModelStartedContext {
                     total_context_tokens: Some(172_480),
                     context_tokens_per_request: Some(43_120),
+                    shared_context_contention: false,
                     overcommit: None,
                 }),
                 engine_figures: Some(figures),

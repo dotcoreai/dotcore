@@ -133,7 +133,8 @@ pub(crate) fn memory_modes(
     resolved: &ResolvedLocalModelValues,
 ) -> MemoryModes {
     let available = resolved.available_modes;
-    let prefers_by_context = resolved.sizing_status != SizingStatus::NotSized;
+    let prefers_by_context = !resolved.selection.context.request_cap_only
+        && resolved.sizing_status != SizingStatus::NotSized;
     let values = configuration
         .engine_parameter_values
         .clone()
@@ -197,7 +198,7 @@ impl AvailableModes {
         let launches_without_sizing = !selection.context.by_context_needs_sizing()
             && check_complete(MemoryMode::ByContext, schema, values).is_ok();
         Self {
-            by_context_unavailable: if selection.context.request_cap_only {
+            by_context_unavailable: if selection.context.request_cap_only && !sized {
                 Some(ByContextUnavailable::Unsupported)
             } else if sized || launches_without_sizing {
                 None

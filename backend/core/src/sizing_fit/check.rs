@@ -231,7 +231,7 @@ pub fn check(
     let mut checked_readings = Vec::new();
     let mut skipped = selection.left_out.clone();
     for reading in selection.matching.iter().copied() {
-        let admitted = admit(reading);
+        let admitted = admit(reading, false);
         if admitted.is_ok()
             && let Some(mut diagnostic) = IncompleteStartPeak::from_reading(reading)
         {

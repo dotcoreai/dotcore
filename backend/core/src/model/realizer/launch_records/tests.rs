@@ -3905,6 +3905,7 @@ fn context(total: u64, per_request: u64) -> DeploymentStartedContext {
     DeploymentStartedContext {
         total_context_tokens: Some(total),
         context_tokens_per_request: Some(per_request),
+        shared_context_contention: false,
         overcommit: None,
     }
 }

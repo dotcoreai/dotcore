@@ -107,9 +107,6 @@ pub(crate) fn translate(
     let context_per_request = positive_parameter(snapshot, CONTEXT_PER_REQUEST_PARAMETER_ID)?;
     let parallel_requests = positive_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID)?;
     check_total_context(snapshot, mode, context_per_request, parallel_requests)?;
-    if fixed.mistral5_pack && !valid_mistral5_launch(snapshot, parallel_requests) {
-        return Err(BasaltPlanError::InvalidResolvedState);
-    }
     let options = selected_options(snapshot, state, fixed)?;
 
     let mut arguments = match release_id {
@@ -152,7 +149,7 @@ pub(crate) fn translate(
         Some(Drafting::Dflash2) if fixed.dense_pack => arguments.extend(literals(["--spec", "16"])),
         Some(Drafting::Dflash2) => arguments.extend(literals(["--drafter", "dflash2"])),
     }
-    if mode == MemoryMode::FullGpu
+    if (mode == MemoryMode::FullGpu || fixed.mistral5_pack)
         && uses_unified_memory(snapshot)?
         && let Some(margin) = snapshot
             .sizing
@@ -254,8 +251,15 @@ fn valid_mistral5_launch(
     let Some(parameters) = snapshot.engine_parameter_values.as_ref() else {
         return false;
     };
-    sizing.whole_pool_claim
-        && sizing.claim_while_running
+    (match MemoryMode::of_snapshot(snapshot) {
+        Ok(MemoryMode::FullGpu) => sizing.whole_pool_claim,
+        Ok(MemoryMode::ByContext) => {
+            !sizing.whole_pool_claim
+                && sizing.accelerator_memory_bytes.is_some()
+                && sizing.host_memory_bytes.is_some()
+        }
+        Err(_) => false,
+    }) && sizing.claim_while_running
         && parallel_requests <= 64
         && parameters.values.iter().all(|value| {
             matches!(
@@ -317,9 +321,13 @@ fn select_context_pool(
     mode: MemoryMode,
 ) -> Result<ContextPool, BasaltPlanError> {
     if fixed.mistral5_pack {
-        return match mode {
-            MemoryMode::FullGpu => Ok(ContextPool::RequestCapOnly),
-            MemoryMode::ByContext => Err(BasaltPlanError::InvalidResolvedState),
+        return if valid_mistral5_launch(
+            snapshot,
+            positive_parameter(snapshot, PARALLEL_REQUESTS_PARAMETER_ID)?,
+        ) {
+            Ok(ContextPool::RequestCapOnly)
+        } else {
+            Err(BasaltPlanError::InvalidResolvedState)
         };
     }
     if fixed.dense_pack {

@@ -499,7 +499,9 @@ impl Draft {
         if self.total_follows {
             words.push("follows the other two".to_owned());
         }
-        if estimate.and_then(overcommit_warning).is_some() {
+        if estimate
+            .is_some_and(|value| value.overcommit.is_some() && overcommit_warning(value).is_some())
+        {
             words.push("overcommitted".to_owned());
         }
         let total = self

@@ -118,6 +118,7 @@ impl ModelPlanner {
                 total_context_bound: answers.total_context_bound,
                 context_per_request_bound: answers.context_per_request_bound,
                 derived_total_context_tokens: answers.derived_total_context_tokens,
+                shared_context_contention: answers.shared_context_contention,
                 overcommit: answers.overcommit,
                 memory_modes: None,
             });
@@ -408,6 +409,7 @@ pub(crate) fn estimate_on_execution_target(
         total_context_bound: answers.total_context_bound,
         context_per_request_bound: answers.context_per_request_bound,
         derived_total_context_tokens: answers.derived_total_context_tokens,
+        shared_context_contention: answers.shared_context_contention,
         overcommit: answers.overcommit,
         memory_modes: Some(memory_modes),
     })

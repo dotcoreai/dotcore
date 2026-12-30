@@ -57,17 +57,24 @@ impl EngineContext {
             maximum_context_tokens: maximum_context_tokens(model, configuration),
             full_gpu_default_context_tokens_per_request: configuration
                 .full_gpu_default_context_tokens_per_request,
-            request_cap_only: definition::definition(kind).is_some_and(|engine| {
-                engine.request_cap_only(EngineSettings::Configuration(configuration))
-            }),
+            request_cap_only: Self::configuration_request_cap_only(kind, configuration),
             sizes_context_per_request: definition::definition(kind).is_none_or(|engine| {
                 engine.sizes_context_per_request(EngineSettings::Configuration(configuration))
             }),
         })
     }
 
+    pub(crate) fn configuration_request_cap_only(
+        kind: i32,
+        configuration: &ModelEngineConfiguration,
+    ) -> bool {
+        definition::definition(kind).is_some_and(|engine| {
+            engine.request_cap_only(EngineSettings::Configuration(configuration))
+        })
+    }
+
     /// Whether the context of a configuration's engine path, on the engine of raw kind `kind`,
-    /// takes more memory after it is ready. Sizing excludes its launches.
+    /// takes more memory after it is ready. A ready reading cannot size that growth.
     pub(crate) fn configuration_grows_after_ready(
         kind: i32,
         configuration: &ModelEngineConfiguration,
@@ -125,7 +132,15 @@ impl EngineContext {
     /// Context values resolution derives for values that leave them out.
     pub(crate) fn derived_context_values(&self, values: &ParameterValues) -> Vec<ParameterValue> {
         if self.request_cap_only {
-            return self.full_gpu_context_values(values);
+            // The model-local override belongs to full GPU only.
+            return shared_parameters::full_gpu_context_values(
+                &self.schema,
+                values,
+                self.maximum_context_tokens,
+                &self.behavior,
+                false,
+                None,
+            );
         }
         shared_parameters::derived_context_values(
             &self.schema,

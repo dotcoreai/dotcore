@@ -288,6 +288,7 @@ pub struct CandidateProjection {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum ProjectionOutcome {
     Bounded { total_context_tokens: u64 },
+    RequestCap { context_tokens_per_request: u64 },
     Unbounded,
     NoFit,
     Unknown { reason: String },
@@ -395,7 +396,11 @@ impl<'a> LaunchScenario<'a> {
                 "recorded auxiliary artifacts disagree with resolved options",
             ));
         }
-        let values = recorded_values(&inputs.engine_parameter_values, declarations, true)?;
+        let values = recorded_values(
+            &inputs.engine_parameter_values,
+            declarations,
+            Some(context.request_cap_only),
+        )?;
         context
             .check_launch(&values)
             .map_err(|error| CandidateError::LaunchValues(error.into()))?;
@@ -440,7 +445,7 @@ impl<'a> LaunchScenario<'a> {
                 }
                 Err(error) => return Err(CandidateError::Capacity(error.into())),
             };
-        let values = recorded_values(&scenario.engine_parameter_values, self.declarations, false)?;
+        let values = recorded_values(&scenario.engine_parameter_values, self.declarations, None)?;
         let schema = self
             .declarations
             .engine_release
@@ -458,16 +463,28 @@ impl<'a> LaunchScenario<'a> {
                 "pre-derivation values do not reproduce the launch",
             ));
         }
-        if unsigned_parameter_range(schema, TOTAL_CONTEXT_PARAMETER_ID).is_none() {
+        if !self.context.request_cap_only
+            && unsigned_parameter_range(schema, TOTAL_CONTEXT_PARAMETER_ID).is_none()
+        {
             return unknown("engine does not expose a total context bound".into());
         }
         let has_fixed_per_request = values
             .values
             .iter()
             .any(|value| value.parameter_id == CONTEXT_PER_REQUEST_PARAMETER_ID);
-        if (!has_fixed_per_request && equations.reads_parameter(CONTEXT_PER_REQUEST_PARAMETER_ID))
+        if (!self.context.request_cap_only
+            && !has_fixed_per_request
+            && equations.reads_parameter(CONTEXT_PER_REQUEST_PARAMETER_ID))
             || !equations.supports_context_projection(
-                derived.values.into_iter().map(|value| value.parameter_id),
+                derived
+                    .values
+                    .into_iter()
+                    .map(|value| value.parameter_id)
+                    .chain(
+                        self.context
+                            .request_cap_only
+                            .then(|| CONTEXT_PER_REQUEST_PARAMETER_ID.to_owned()),
+                    ),
             )
         {
             return unknown(
@@ -493,6 +510,22 @@ impl<'a> LaunchScenario<'a> {
                 .map_err(ContextProbeError::Evaluation)?;
             Ok((estimate, derived))
         };
+        if self.context.request_cap_only {
+            return match crate::model::sizing_scenario::solve_request_cap(
+                &self.context,
+                schema,
+                &values,
+                &capacity,
+                minimums,
+                fit_policy,
+                evaluate,
+            )? {
+                Some(context_tokens_per_request) => result(ProjectionOutcome::RequestCap {
+                    context_tokens_per_request,
+                }),
+                None => result(ProjectionOutcome::NoFit),
+            };
+        }
         match solve_total_context(
             &self.context,
             schema,
@@ -562,7 +595,7 @@ impl<'a> LaunchScenario<'a> {
 fn recorded_values(
     recorded: &[RecordedParameterValue],
     declarations: &CatalogLocalModelDeclarations,
-    complete: bool,
+    complete: Option<bool>,
 ) -> Result<ParameterValues, CandidateError> {
     let schema = declarations
         .engine_release
@@ -583,12 +616,27 @@ fn recorded_values(
             "engine values contain an unknown or unrecordable parameter",
         ));
     }
-    if complete {
+    if let Some(request_cap_only) = complete {
+        let optional = if request_cap_only {
+            &[TOTAL_CONTEXT_PARAMETER_ID][..]
+        } else {
+            &[]
+        };
+        if request_cap_only
+            && values
+                .values
+                .iter()
+                .any(|value| value.parameter_id == TOTAL_CONTEXT_PARAMETER_ID)
+        {
+            return Err(CandidateError::InvalidLaunch(
+                "unexpected total for shared context",
+            ));
+        }
         validate_parameter_values(
             &values,
             &declarations.engine_release,
             &declarations.profile.profile_id,
-            &[],
+            optional,
             &mut errors,
         );
     } else {

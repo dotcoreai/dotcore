@@ -1304,10 +1304,10 @@ fn predict(
 }
 
 /// Whether the reading can be compared with the launch's estimate at all.
-fn admit(reading: &LaunchReading<'_>) -> Result<(), String> {
+fn admit(reading: &LaunchReading<'_>, verified_request_cap: bool) -> Result<(), String> {
     reading.reading.as_ref().map_err(Clone::clone)?;
     if reading.kind == ReadingKind::Scenario
-        && (total_context(reading).is_none_or(|tokens| tokens == 0)
+        && ((!verified_request_cap && total_context(reading).is_none_or(|tokens| tokens == 0))
             || reading
                 .inputs()
                 .is_none_or(|inputs| inputs.memory_mode() == record::MemoryMode::Unspecified))
@@ -1328,7 +1328,7 @@ fn admit(reading: &LaunchReading<'_>) -> Result<(), String> {
 }
 
 fn fit_admission(reading: &LaunchReading<'_>, selection: &Selection<'_>) -> Result<(), String> {
-    admit(reading)?;
+    admit(reading, false)?;
     if let Some(reason) = growth_exclusion(reading, selection) {
         return Err(reason.to_owned());
     }
@@ -1342,6 +1342,18 @@ fn growth_exclusion(
     reading: &LaunchReading<'_>,
     selection: &Selection<'_>,
 ) -> Option<&'static str> {
+    // Only strict selection constructs these readings after verifying the applied cap and slots.
+    if matches!(reading.kind, ReadingKind::Active | ReadingKind::Window)
+        && !reading.is_full_gpu()
+        && EngineContext::configuration_request_cap_only(
+            selection.target.engine_kind,
+            &selection.target.configuration,
+        )
+    {
+        return (!loaded_request_window(reading)).then_some(
+            "shared context fit requires verified load within one percent of a full request window",
+        );
+    }
     if selection.grows_after_ready {
         Some(
             "record of an engine path that takes more memory after it is ready, so its memory at ready is not what its context needs",
@@ -1353,6 +1365,45 @@ fn growth_exclusion(
     } else {
         None
     }
+}
+
+/// A short prompt cannot measure the cost of backing a growing window. Allow a small
+/// gap for the final stop and prompt framing, using joint depth only inside verified activity.
+fn loaded_request_window(reading: &LaunchReading<'_>) -> bool {
+    let Some(cap) = reading
+        .launch
+        .startup
+        .as_ref()
+        .and_then(|startup| startup.started_context.as_ref())
+        .and_then(|started| started.context_tokens_per_request)
+        .filter(|cap| *cap > 0)
+    else {
+        return false;
+    };
+    let Some(scenario) = reading.scenario else {
+        return false;
+    };
+    let depth = match reading.kind {
+        ReadingKind::Active => scenario.active.as_ref().and_then(|active| {
+            active
+                .requests
+                .iter()
+                .map(|request| {
+                    request
+                        .context_tokens
+                        .filter(|tokens| *tokens <= cap)
+                        .map(u128::from)
+                })
+                .sum::<Option<u128>>()
+        }),
+        ReadingKind::Window => scenario
+            .observed
+            .as_ref()
+            .filter(|load| load.most_at_once == 1 && load.largest_context_tokens <= cap)
+            .map(|load| u128::from(load.largest_context_tokens)),
+        _ => None,
+    };
+    depth.is_some_and(|tokens| tokens * 100 >= u128::from(cap) * 99)
 }
 
 /// A reading's engine parameter values and option values, as the catalog evaluates them, completed

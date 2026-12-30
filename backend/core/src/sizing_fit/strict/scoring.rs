@@ -132,7 +132,9 @@ pub(super) fn score(
         let verdict = match (&evaluation.projection, projection_error) {
             (_, Some(error)) => Decision::insufficient(format!("{:#}", anyhow::Error::new(error))),
             (Some(projection), None) if projection.policy == policy => match &projection.outcome {
-                ProjectionOutcome::Bounded { .. } => Decision::passed(),
+                ProjectionOutcome::Bounded { .. } | ProjectionOutcome::RequestCap { .. } => {
+                    Decision::passed()
+                }
                 ProjectionOutcome::NoFit => {
                     Decision::contradicted("no context fits the recorded capacity")
                 }

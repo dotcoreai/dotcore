@@ -497,6 +497,7 @@ fn generated_bindings_preserve_minimal_generic_resource_estimates() {
     );
 
     let response = EstimateLocalModelResourcesResponse {
+        shared_context_contention: false,
         hardware_class_estimates: vec![HardwareClassResourceEstimate {
             hardware_class_id: "nvidia-dedicated".to_owned(),
             estimates: vec![
