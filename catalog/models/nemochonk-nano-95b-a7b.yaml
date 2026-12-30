@@ -37,6 +37,7 @@ artifacts:
 configurations:
   - configurationId: "basalt-nvidia-gb10"
     engineLineId: "basalt"
+    fullGpuDefaultContextTokensPerRequest: 1048576
     # Host and accelerator share one pool. The engine places experts itself and does not
     # support a positive token count for host-resident context on this pack.
     excludedEngineParameterIds: ["expert-host-memory-mib", "expert-vram-mib", "kv-resident-tokens"]
