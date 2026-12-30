@@ -1,5 +1,4 @@
-# An Apple Silicon Mac with an M3 Max and 36 GiB of unified memory: the reference Mac that
-# hardware qualification compares real readings with.
+# An Apple Silicon example with an M3 Max and 36 GiB of unified memory.
 platform: darwin/arm64
 cpuCount: 14
 hostMemory:
