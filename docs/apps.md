@@ -50,12 +50,12 @@ Upstream: [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 
 - Sign in to the dashboard with the username and password in the deployment's sidebar.
 - Link a route when you deploy to give it a default model; otherwise pick one in the dashboard before chatting.
+- Choose a model with at least 64,000 tokens of context per request. With less, Hermes can report that even a new chat is too long.
 
 **Good to know**
 
 - The agent has full tool and terminal access inside its container.
-- Its sessions, memory and settings are lost when the app is redeployed.
-- Restarting the app logs you out.
+- Pausing and resuming keeps you signed in. Renaming the linked route or redeploying the app signs you out and clears sessions, memory and settings.
 
 ## n8n
 

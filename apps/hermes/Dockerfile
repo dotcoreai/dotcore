@@ -1,7 +1,6 @@
-# Hermes Agent v0.23.1, pinned to its immutable multi-platform index.
-# Update this digest only after reviewing the selected upstream release and rerunning
-# `just apps hermes image-test` on each native platform.
-FROM nousresearch/hermes-agent@sha256:276d44685c65c0cb2a25f190b63c65c8906f9dc76486fb1c05ae71b5826bda08
+# Hermes Agent v1.1.2, pinned to its immutable multi-platform index.
+# Review the release and run `just apps::hermes::image-test` on each native platform.
+FROM nousresearch/hermes-agent@sha256:9f8dd7b15c93167a77a9fc0b72eca822d1ff35c322f5cdd0381c3bb18ca3d312
 
 # Preserve the upstream entrypoint so its volume preparation, gateway
 # supervision, and non-root execution remain in effect. The catalog arguments invoke

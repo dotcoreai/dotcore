@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   chmod,
@@ -46,7 +47,9 @@ const INVALID_STARTUPS = [
 // The login the catalog binds for the dashboard. The password stands in for the one a deployment
 // passes.
 const LOGIN_USERNAME = "admin";
-const LOGIN_PASSWORD = "test-dashboard-password";
+const LOGIN_PASSWORD_ENV = "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD";
+const LOGIN_PASSWORD = randomBytes(24).toString("base64url");
+process.env[LOGIN_PASSWORD_ENV] = LOGIN_PASSWORD;
 const BASE_IMAGE = dockerfileBaseImage(
   readFileSync(new URL("./Dockerfile", import.meta.url), "utf8"),
   /^nousresearch\/hermes-agent@sha256:[a-f0-9]{64}$/,
@@ -182,7 +185,7 @@ async function verifyGateway() {
       "--env",
       `HERMES_DASHBOARD_BASIC_AUTH_USERNAME=${LOGIN_USERNAME}`,
       "--env",
-      `HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=${LOGIN_PASSWORD}`,
+      LOGIN_PASSWORD_ENV,
       // Published on the host's loopback: the dashboard then sees a non-loopback peer, like a browser.
       "--publish",
       "127.0.0.1::9119",
@@ -194,29 +197,9 @@ async function verifyGateway() {
     ]);
     created = true;
 
-    const deadline = Date.now() + TIMEOUT_MS;
-    let readiness;
-    for (;;) {
-      readiness = runDocker(
-        ["exec", WORKLOAD, PYTHON, "-c", GATEWAY_READINESS_SCRIPT],
-        { timeout: TIMEOUT_MS },
-      );
-      if (readiness.status === 0) break;
-      if (
-        docker([
-          "inspect",
-          "--format",
-          "{{.State.Running}}",
-          WORKLOAD,
-        ]).trim() !== "true" ||
-        Date.now() >= deadline
-      ) {
-        throw new Error(
-          `Hermes gateway did not become ready: ${readiness.stderr}\n${docker(["logs", WORKLOAD])}`,
-        );
-      }
-      await sleep(POLL_MS);
-    }
+    const readiness = await waitForGateway();
+    const { chat, cookie } = await verifyLoginAndChat(publishedPort());
+    await verifyDashboardModel(cookie);
 
     const provider = JSON.parse(
       docker(["exec", WORKLOAD, PYTHON, "-c", MODEL_SELECTION_SCRIPT]),
@@ -234,11 +217,51 @@ async function verifyGateway() {
       );
     }
 
-    const port = publishedPort();
-    const chat = await verifyLoginAndChat(port);
-    return { readiness: readiness.stdout.trim(), provider, chat };
+    docker(["restart", WORKLOAD]);
+    await waitForGateway();
+    await verifyDashboardModel(cookie);
+    return { readiness, provider, chat, sessionAfterRestart: true };
   } finally {
     if (created) removeWorkload(WORKLOAD, TIMEOUT_MS);
+  }
+}
+
+/** Waits for both the live gateway process and dashboard before checking the login. */
+async function waitForGateway() {
+  const deadline = Date.now() + TIMEOUT_MS;
+  for (;;) {
+    const readiness = runDocker(
+      ["exec", WORKLOAD, PYTHON, "-c", GATEWAY_READINESS_SCRIPT],
+      { timeout: TIMEOUT_MS },
+    );
+    if (readiness.status === 0) return readiness.stdout.trim();
+    if (
+      docker(["inspect", "--format", "{{.State.Running}}", WORKLOAD]).trim() !==
+        "true" ||
+      Date.now() >= deadline
+    ) {
+      throw new Error(
+        `Hermes gateway did not become ready: ${readiness.stderr}`,
+      );
+    }
+    await sleep(POLL_MS);
+  }
+}
+
+/** Checks the signed-in dashboard's model for a new session, including after a restart. */
+async function verifyDashboardModel(cookie) {
+  const port = publishedPort();
+  const anonymous = await request(port, "GET", "/api/model/options");
+  const signedIn = await request(port, "GET", "/api/model/options", { cookie });
+  if (anonymous.status !== 401 || signedIn.status !== 200) {
+    throw new Error(
+      `Hermes model access: anonymous ${anonymous.status}, signed in ${signedIn.status}.`,
+    );
+  }
+
+  const { provider, model } = JSON.parse(signedIn.body);
+  if (provider !== "dotcore" || model !== ROUTE) {
+    throw new Error(`Hermes dashboard selected ${provider}/${model}.`);
   }
 }
 
@@ -268,7 +291,9 @@ async function verifyLoginAndChat(port) {
   const status = await request(port, "GET", "/api/status");
   const refused = await login("wrong-password");
   const accepted = await login(LOGIN_PASSWORD);
-  const cookie = (accepted.setCookie ?? []).map((c) => c.split(";")[0]).join("; ");
+  const cookie = (accepted.setCookie ?? [])
+    .map((c) => c.split(";")[0])
+    .join("; ");
   const noSessionTicket = await request(port, "POST", "/api/auth/ws-ticket");
   const ticket = await request(port, "POST", "/api/auth/ws-ticket", { cookie });
   const ticketValue = JSON.parse(ticket.body || "{}").ticket ?? "";
@@ -298,7 +323,7 @@ async function verifyLoginAndChat(port) {
       `Hermes login and chat did not behave as expected: ${JSON.stringify(result)}`,
     );
   }
-  return result;
+  return { chat: result, cookie };
 }
 
 /** Sends one HTTP request to the dashboard, or a WebSocket upgrade, and resolves with its status. */
@@ -333,6 +358,9 @@ function request(port, method, path, { body, cookie, upgrade } = {}) {
       upgraded.destroy();
       resolve({ status: response.statusCode });
     });
+    outgoing.on("timeout", () =>
+      outgoing.destroy(new Error("Dashboard request timed out.")),
+    );
     outgoing.on("error", reject);
     outgoing.end(body);
   });
@@ -372,9 +400,12 @@ const PYTHON = "/opt/hermes/.venv/bin/python3";
 const MODEL_SELECTION_SCRIPT = String.raw`
 import json
 import os
+from pathlib import Path
 from hermes_cli.config import load_config
 from hermes_cli.inventory import build_models_payload, load_picker_context
 
+if os.environ["HERMES_INFERENCE_API_KEY"] in Path("/opt/data/config.yaml").read_text():
+    raise SystemExit("Hermes wrote the inference key to its configuration.")
 if load_config()["providers"]["dotcore"]["api_key"] != os.environ["HERMES_INFERENCE_API_KEY"]:
     raise SystemExit("Hermes did not read the inference key from its environment.")
 
