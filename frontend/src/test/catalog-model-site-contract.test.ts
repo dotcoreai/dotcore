@@ -358,6 +358,7 @@ describe("separate catalog and model read contracts", () => {
       "thinking",
       "options",
       "maximum_context_tokens",
+      "full_gpu_default_context_tokens_per_request",
       "excluded_engine_parameter_ids",
     ]);
     expect(file_dotcore_catalog_v1_execution.enums.map(({ name }) => name)).toEqual([
