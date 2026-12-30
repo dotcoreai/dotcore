@@ -1,7 +1,7 @@
 # Immutable provenance for Qwen3.5 4B's public GGUF tiers.
 # Qualification tier: q4-xl on Linux NVIDIA. Sizing equations measured on a GB10 host (NVIDIA GB10,
 # unified 121.63 GiB host pool, linux/arm64) against llama-cpp-2026-10-05 cuda13, at contexts
-# 4096-131072 tokens with vision off and on; the amd64 platform inherits the arm64 measurement.
+# 4096-131072 tokens with vision off and on. Dedicated NVIDIA measurements are noted below.
 modelId: "qwen3-5-4b"
 displayName: "Qwen3.5 4B"
 version: "3.5-4b"
@@ -97,7 +97,7 @@ configurations:
         # Per-slot llama.cpp state: Gated DeltaNet recurrent state, sized from the Qwen/Qwen3.5-4B
         # config.json (revision 851bf6e): 24 linear-attention layers x (conv 3 x 8192 + state 32 heads
         # x 128 x 128) f32 values.
-        # baseAccelBytes values exclude it: each is the 4-slot measurement minus 4 x slotStateBytes.
+        # Each base excludes the state of the slots used to measure it.
         slotStateBytes: 52690944
         visionBytes: 700841984
       estimates:
@@ -159,34 +159,37 @@ configurations:
               marginBytes: 134217728
               baseHostBytes: 1650000000
       - hardwareClassId: "nvidia-dedicated"
-        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
+        hardwareRequirements:
+          minimumMemoryBytesPerDevice: "5662310400"
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
           # The engine's own host memory is outside the GPU's memory, so it is not estimated.
           hostBytesPerContextToken: 0
-          # Derived, not measured: 400 MiB, since the GB10 base terms read 319-374 MiB low on
-          # the RTX 5090 host smoke runs of the speculative decoding project (b11429).
+          # Keep the 400 MiB adjustment for Q4, whose GB10 base read low on dedicated NVIDIA.
           baseOffsetBytes: 419430400
-        # The accelerator binding parameters are the nvidia-unified (GB10) values verbatim until
-        # measured on dedicated memory, so a GB10 remeasurement updates both classes. The engine's own
-        # host memory is not estimated here.
+        # Q3 and Q5 use RTX 5090 peaks at two slots, vision off, 65,536 and 196,608 total
+        # tokens. Their bases exclude the class offset and slot state. Only Q4 still copies
+        # the GB10 binding parameters.
         bindingSizing:
           - bindingId: "q3-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-29" }
             parameters:
-              baseAccelBytes: 2707734526
+              baseAccelBytes: 2788687872
               accelBytesPerContextToken: 33792
               marginBytes: 134217728
               baseHostBytes: 0
           - bindingId: "q4-xl"
+            evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-26", date: "2026-11-30" }
             parameters:
               baseAccelBytes: 3183394813
               accelBytesPerContextToken: 33792
               marginBytes: 134217728
               baseHostBytes: 0
           - bindingId: "q5-xl"
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-29" }
             parameters:
-              baseAccelBytes: 3522150397
+              baseAccelBytes: 3600285696
               accelBytesPerContextToken: 33792
               marginBytes: 134217728
               baseHostBytes: 0
