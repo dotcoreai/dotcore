@@ -76,6 +76,9 @@ jobs:
 
             * Start with `catalog/engine-lines/`. Compare upstream with what Dotcore runs by default.
               A newer pin may serve only one model. Check what a candidate already covers.
+              If the engine line on main already names a `candidate`, report newer releases
+              in the tracking issue for maintainers to consider. Don't recommend replacing
+              or retiring that candidate, even if the issue previously suggested it.
             * Read the engine's `engines/<engine>/AGENTS.md` and use the guidance in `.agents/skills/bump-engines/SKILL.md`
               to understand the impact. Follow the evidence into the adapter, packaging, models or `CHECK`
               comments where it matters. Use upstream's actual release practices, even if they've changed.
@@ -176,12 +179,15 @@ jobs:
 
             Only propose targets recommended by a current open tracking issue.
             Read the issue and maintainer decisions with gh. Respect requests to hold.
+            Before preparing a change and again before publishing, read the engine line
+            in `catalog/engine-lines/` on current main. If `candidate` names any release,
+            skip that engine, even if the issue calls it stale or recommends replacing it.
+            Never replace or retire an existing candidate.
             Search open and closed issues and PRs by engine name and separately by
             `engine-bump`, including drafts and promotions. Verify the recommendation
             against current main, upstream sources and required artifacts on every
-            supported platform. Skip stale or dismissed targets, occupied candidate
-            slots, competing work, missing artifacts and uncertain lookups. Explain
-            skips and continue with independent engines.
+            supported platform. Skip stale or dismissed targets, competing work, missing
+            artifacts and uncertain lookups. Explain skips and continue with independent engines.
 
             Follow the Bump and issue guidance in `.agents/skills/bump-engines/SKILL.md`
             and the engine's instructions. Prepare each change independently from main.
