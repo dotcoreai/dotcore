@@ -3,7 +3,7 @@ name: Clean up CHECK workarounds
 
 on:
   schedule:
-    - cron: '17 8 * * 1'
+    - cron: '17 8 * * 1' # Mondays at 08:17 UTC
   workflow_dispatch:
 
 permissions:

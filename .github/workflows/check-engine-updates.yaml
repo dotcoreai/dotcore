@@ -1,7 +1,9 @@
-# On manual runs, maintain engine issues and propose draft upgrades unless this is a dry run.
+# Maintain engine issues and propose draft upgrades daily or on request.
 name: Check for engine updates
 
 on:
+  schedule:
+    - cron: '37 8 * * *' # Daily at 08:37 UTC
   workflow_dispatch:
     inputs:
       dry_run:
@@ -26,9 +28,12 @@ jobs:
   check:
     if: >-
       github.repository == 'dotcoreai/dotcore' && github.ref == 'refs/heads/main' &&
-      startsWith(vars.DOTBOT_MAINTAINERS, '[') &&
-      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.actor) &&
-      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.triggering_actor)
+      ((github.event_name == 'schedule' && github.run_attempt == 1) ||
+       (startsWith(vars.DOTBOT_MAINTAINERS, '[') &&
+        contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.triggering_actor) &&
+        (github.event_name == 'schedule' ||
+         (github.event_name == 'workflow_dispatch' &&
+          contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.actor)))))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -62,7 +67,7 @@ jobs:
             Check every catalog engine for upstream updates. Should Dotcore upgrade,
             why, and what would it take? Use your judgment about where to dig deeper.
 
-            Dry run: ${{ inputs.dry_run }}. If true, make no writes; only draft the changes.
+            Dry run: ${{ inputs.dry_run || false }}. If true, make no writes; only draft the changes.
             Otherwise, the only allowed writes are to Dotcore engine tracking issues as
             described below. Use the checkout and public sources only. Don't inspect credentials
             or environment variables, change files, run builds or launch engines.
@@ -71,6 +76,9 @@ jobs:
 
             * Start with `catalog/engine-lines/`. Compare upstream with what Dotcore runs by default.
               A newer pin may serve only one model. Check what a candidate already covers.
+              If the engine line on main already names a `candidate`, report newer releases
+              in the tracking issue for maintainers to consider. Don't recommend replacing
+              or retiring that candidate, even if the issue previously suggested it.
             * Read the engine's `engines/<engine>/AGENTS.md` and use the guidance in `.agents/skills/bump-engines/SKILL.md`
               to understand the impact. Follow the evidence into the adapter, packaging, models or `CHECK`
               comments where it matters. Use upstream's actual release practices, even if they've changed.
@@ -130,9 +138,12 @@ jobs:
     if: >-
       needs.check.result == 'success' && !inputs.dry_run &&
       github.repository == 'dotcoreai/dotcore' && github.ref == 'refs/heads/main' &&
-      startsWith(vars.DOTBOT_MAINTAINERS, '[') &&
-      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.actor) &&
-      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.triggering_actor)
+      ((github.event_name == 'schedule' && github.run_attempt == 1) ||
+       (startsWith(vars.DOTBOT_MAINTAINERS, '[') &&
+        contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.triggering_actor) &&
+        (github.event_name == 'schedule' ||
+         (github.event_name == 'workflow_dispatch' &&
+          contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.actor)))))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -168,12 +179,15 @@ jobs:
 
             Only propose targets recommended by a current open tracking issue.
             Read the issue and maintainer decisions with gh. Respect requests to hold.
+            Before preparing a change and again before publishing, read the engine line
+            in `catalog/engine-lines/` on current main. If `candidate` names any release,
+            skip that engine, even if the issue calls it stale or recommends replacing it.
+            Never replace or retire an existing candidate.
             Search open and closed issues and PRs by engine name and separately by
             `engine-bump`, including drafts and promotions. Verify the recommendation
             against current main, upstream sources and required artifacts on every
-            supported platform. Skip stale or dismissed targets, occupied candidate
-            slots, competing work, missing artifacts and uncertain lookups. Explain
-            skips and continue with independent engines.
+            supported platform. Skip stale or dismissed targets, competing work, missing
+            artifacts and uncertain lookups. Explain skips and continue with independent engines.
 
             Follow the Bump and issue guidance in `.agents/skills/bump-engines/SKILL.md`
             and the engine's instructions. Prepare each change independently from main.

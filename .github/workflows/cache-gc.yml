@@ -9,7 +9,7 @@ on:
     types: [completed]
     branches: [main]
   schedule:
-    - cron: "23 3 * * *"
+    - cron: "23 3 * * *" # Daily at 03:23 UTC
   workflow_dispatch:
     inputs:
       dry-run:
