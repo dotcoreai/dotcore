@@ -1,7 +1,9 @@
-# On manual runs, maintain engine issues and propose draft upgrades unless this is a dry run.
+# Maintain engine issues and propose draft upgrades daily or on request.
 name: Check for engine updates
 
 on:
+  schedule:
+    - cron: '37 8 * * *' # Daily at 08:37 UTC
   workflow_dispatch:
     inputs:
       dry_run:
@@ -26,9 +28,12 @@ jobs:
   check:
     if: >-
       github.repository == 'dotcoreai/dotcore' && github.ref == 'refs/heads/main' &&
-      startsWith(vars.DOTBOT_MAINTAINERS, '[') &&
-      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.actor) &&
-      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.triggering_actor)
+      ((github.event_name == 'schedule' && github.run_attempt == 1) ||
+       (startsWith(vars.DOTBOT_MAINTAINERS, '[') &&
+        contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.triggering_actor) &&
+        (github.event_name == 'schedule' ||
+         (github.event_name == 'workflow_dispatch' &&
+          contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.actor)))))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -62,7 +67,7 @@ jobs:
             Check every catalog engine for upstream updates. Should Dotcore upgrade,
             why, and what would it take? Use your judgment about where to dig deeper.
 
-            Dry run: ${{ inputs.dry_run }}. If true, make no writes; only draft the changes.
+            Dry run: ${{ inputs.dry_run || false }}. If true, make no writes; only draft the changes.
             Otherwise, the only allowed writes are to Dotcore engine tracking issues as
             described below. Use the checkout and public sources only. Don't inspect credentials
             or environment variables, change files, run builds or launch engines.
@@ -130,9 +135,12 @@ jobs:
     if: >-
       needs.check.result == 'success' && !inputs.dry_run &&
       github.repository == 'dotcoreai/dotcore' && github.ref == 'refs/heads/main' &&
-      startsWith(vars.DOTBOT_MAINTAINERS, '[') &&
-      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.actor) &&
-      contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.triggering_actor)
+      ((github.event_name == 'schedule' && github.run_attempt == 1) ||
+       (startsWith(vars.DOTBOT_MAINTAINERS, '[') &&
+        contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.triggering_actor) &&
+        (github.event_name == 'schedule' ||
+         (github.event_name == 'workflow_dispatch' &&
+          contains(fromJSON(vars.DOTBOT_MAINTAINERS), github.actor)))))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
