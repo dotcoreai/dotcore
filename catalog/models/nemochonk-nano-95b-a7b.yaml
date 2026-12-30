@@ -37,6 +37,8 @@ artifacts:
 configurations:
   - configurationId: "basalt-nvidia-gb10"
     engineLineId: "basalt"
+    # CHECK(https://github.com/jesdga95/basalt/pull/5419): in a stable release -> recheck
+    # how much context parallel requests can share on GB10 and measure peak memory under load.
     fullGpuDefaultContextTokensPerRequest: 1048576
     # Host and accelerator share one pool. The engine places experts itself and does not
     # support a positive token count for host-resident context on this pack.
