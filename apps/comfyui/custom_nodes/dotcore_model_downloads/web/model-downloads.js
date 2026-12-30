@@ -94,23 +94,23 @@ function showProgress(download) {
   const previous = progressToasts.get(download.id);
   if (previous && previous.step === step) return;
 
-  const message = {
-    severity: "info",
-    summary: `Downloading ${download.name} to the server`,
-    detail:
-      step === null
-        ? `${formatSize(download.received)} received`
-        : `${step}% of ${formatSize(download.total)}`,
-  };
-  if (previous) app.extensionManager.toast.remove(previous.message);
-  toast(message);
-  progressToasts.set(download.id, { step, message });
+  const toastId = app.extensionManager.toast.loading(
+    `Downloading ${download.name} to the server`,
+    {
+      id: previous?.toastId,
+      description:
+        percent === null
+          ? `${formatSize(download.received)} received`
+          : `${percent}% of ${formatSize(download.total)}`,
+    },
+  );
+  progressToasts.set(download.id, { step, toastId });
 }
 
 function clearProgress(id) {
   const previous = progressToasts.get(id);
   if (!previous) return;
-  app.extensionManager.toast.remove(previous.message);
+  app.extensionManager.toast.dismiss(previous.toastId);
   progressToasts.delete(id);
 }
 

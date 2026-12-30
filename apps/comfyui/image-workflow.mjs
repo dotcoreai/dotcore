@@ -236,7 +236,7 @@ async function verifyModelDownloads(base, storage) {
       `ComfyUI did not import the download node from ${DOWNLOAD_NODE}.`,
     );
   }
-  const extensions = await request(`${base}/extensions`);
+  const extensions = await request(`${base}/api/extensions`);
   if (!parseJson(extensions.body)?.includes(DOWNLOAD_SCRIPT)) {
     throw new Error(
       `ComfyUI does not serve the download node's editor script ${DOWNLOAD_SCRIPT}.`,
@@ -248,7 +248,8 @@ async function verifyModelDownloads(base, storage) {
     );
   }
 
-  const frontend = verifyFrontendHook();
+  const script = await request(`${base}${DOWNLOAD_SCRIPT}`);
+  const frontend = verifyFrontendHook(script.body);
 
   const downloaded = [];
   for (const { directory, name } of DOWNLOAD_TARGETS) {
@@ -315,13 +316,20 @@ async function verifyModelDownloads(base, storage) {
  * is present, and the node's editor script provides it. A frontend bump that drops the call or
  * changes the sources the dialog allows fails here rather than in the editor.
  */
-function verifyFrontendHook() {
+function verifyFrontendHook(script) {
   const probe = JSON.parse(
     docker(["exec", WORKLOAD, "python", "-c", FRONTEND_HOOK_PROBE]),
   );
   if (!probe.bridgeCall || !probe.remoteGate) {
     throw new Error(
       `ComfyUI frontend no longer hands missing-model downloads to window.__comfyDesktop2.downloadModel: ${JSON.stringify(probe)}`,
+    );
+  }
+  // A missing toast method interrupts the completion event before the model list refreshes.
+  const calls = [...script.matchAll(/app\.extensionManager\.toast\.(\w+)\(/g)];
+  if (!calls.length || calls.some(([, name]) => !probe.toast.includes(name))) {
+    throw new Error(
+      `ComfyUI download node calls toast methods ${calls.map(([, name]) => name)}, the editor provides ${probe.toast}.`,
     );
   }
   // The frontend's exact-url list also names its own development server, which the node omits.
@@ -346,7 +354,7 @@ async function readSystemStats(base) {
     return await poll("readiness", async () => {
       // A container that has not bound its port yet resets the connection.
       const stats = parseJson(
-        (await request(`${base}/system_stats`).catch(() => ({ body: "" })))
+        (await request(`${base}/api/system_stats`).catch(() => ({ body: "" })))
           .body,
       );
       if (stats?.system?.comfyui_version) return stats;
@@ -460,25 +468,38 @@ import re
 import comfyui_frontend_package
 
 assets = pathlib.Path(comfyui_frontend_package.__file__).parent / "static" / "assets"
-probe = {"bridgeCall": False, "remoteGate": False, "sources": [], "suffixes": [], "urls": []}
+probe = {"bridgeCall": False, "remoteGate": False, "sources": [], "suffixes": [], "urls": [], "toast": []}
 for script in sorted(assets.glob("*.js")):
     text = script.read_text(errors="replace")
-    if not re.search(r"\.downloadModel\?\.\((\w+)\.url,\1\.name,\1\.directory\)", text):
+    if "function workspaceStoreSetup(" in text:
+        toast = re.search(r"\b(\w+)=\{add:.*?\},(addAlert:[^}]+)\},.*?\btoast:\1\b", text)
+        if toast:
+            probe["toast"] = ["add", *re.findall(r"(?:^|,)(\w+):", toast.group(2))]
+    if "function dispatchModelDownload(" not in text:
         continue
-    probe["bridgeCall"] = True
+    # The local route binds the method, then the dispatcher calls it on that route.
     probe["remoteGate"] = bool(re.search(
-        r"=window\.__comfyDesktop2,(\w+)=\w+\?\.isRemote\?\.\(\).{0,80}?if\(\w+\?\.downloadModel&&!\1\)",
+        r"function modelDownloadRoute\(\)\{let (\w+)=window\.__comfyDesktop2,"
+        r"(\w+)=\1\?\.isRemote\?\.\(\)\?\?window\.__comfyDesktop2Remote\?\?!1;"
+        r"return \1\?\.downloadModel&&!\2\?\{host:\x60desktop2\x60,download:\1\.downloadModel\.bind\(\1\)\}",
+        text,
+    ))
+    probe["bridgeCall"] = bool(re.search(
+        r"function dispatchModelDownload\((\w+),.{0,100}?if\(!isModelDownloadable\(\1\)\)return[^;]*;"
+        r"let (\w+)=modelDownloadRoute\(\);if\(\2\.host===\x60desktop2\x60\)try\{return\{[^}]*?"
+        r"hostResult:Promise\.resolve\(\2\.download\(\1\.url,\1\.name,\1\.directory\)",
         text,
     ))
     # The bundle quotes these lists with backticks, which this template cannot hold literally.
     lists = re.search(
-        r"\[((?:\x60https://[^\x60]*\x60,?)+)\],\w+=\[((?:\x60\.\w+\x60,?)+)\],\w+=new Set\(\[((?:\x60[^\x60]*\x60,?)+)\]\)",
+        r"\[((?:\x60https://[^\x60]*\x60,?)+)\],\w+=new Set\(\[((?:\x60[^\x60]*\x60,?)+)\]\)",
         text,
     )
-    if lists:
+    suffixes = re.search(r"\[((?:\x60\.\w+\x60,?)+)\]", text)
+    if lists and suffixes:
         probe["sources"] = re.findall(r"\x60([^\x60]*)\x60", lists.group(1))
-        probe["suffixes"] = re.findall(r"\x60([^\x60]*)\x60", lists.group(2))
-        probe["urls"] = re.findall(r"\x60([^\x60]*)\x60", lists.group(3))
+        probe["urls"] = re.findall(r"\x60([^\x60]*)\x60", lists.group(2))
+        probe["suffixes"] = re.findall(r"\x60([^\x60]*)\x60", suffixes.group(1))
 print(json.dumps(probe))
 `;
 

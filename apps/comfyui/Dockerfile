@@ -1,4 +1,4 @@
-# ComfyUI v0.42.5, built here from the upstream source commit docker-image.nix
+# ComfyUI v0.50.0, built here from the upstream source commit docker-image.nix
 # passes in, on NVIDIA's CUDA 13 runtime image. The cu130 PyTorch wheels
 # below carry the kernels ComfyUI enables for RTX 20-series and newer
 # accelerators; earlier CUDA lines leave them off.
