@@ -372,6 +372,7 @@ mod tests {
             Duration::from_secs(10),
             ["localhost".parse().expect("authority")],
             [],
+            vec![],
             |_| None,
         );
         InferenceEntry::new(
@@ -434,6 +435,7 @@ mod tests {
             Duration::from_secs(10),
             [address.to_string().parse().expect("authority")],
             [],
+            vec![],
             |_| None,
         );
         let entry = InferenceEntry::new(

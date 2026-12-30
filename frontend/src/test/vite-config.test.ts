@@ -37,6 +37,26 @@ describe("Vite development server configuration", () => {
     expect(server.ws).toEqual({ clientPort: 5212 });
   });
 
+  it("serves assets and live updates from the page origin behind a proxy", () => {
+    const server = getDevServerConfig({
+      ...secondaryEnvironment,
+      DOTCORE_PROXY_ORIGINS: "https://console.test, http://another.test:8080",
+    });
+    expect(server.allowedHosts).toEqual(["console.test", "another.test"]);
+    expect(server.cors).toBe(false);
+    expect(server.origin).toBeUndefined();
+    expect(server.ws).toBeUndefined();
+  });
+
+  it.each(["https://.example.org", "https://*.example.org", "https://host/path", "http://host:0"])(
+    "rejects an invalid proxy origin %s",
+    (value) => {
+      expect(() =>
+        getDevServerConfig({ ...secondaryEnvironment, DOTCORE_PROXY_ORIGINS: value }),
+      ).toThrow();
+    },
+  );
+
   it("accepts a DNS host name", () => {
     const server = getDevServerConfig({
       DOTCORE_MACHINE_HOST: "node-1.example.ts.net",

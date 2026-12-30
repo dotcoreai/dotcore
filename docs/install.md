@@ -53,6 +53,14 @@ If the administrator account is missing or damaged, the same command recreates i
 
 **Reset creates a new site and leaves it open by default**, even if the old site required sign-in. Use `dotc site reset --auth` to protect the replacement. For scripted creation or reset, `--administrator-password-stdin` enables authentication. The saved choice survives restarts and upgrades.
 
+### Reverse proxy
+
+To reach the console and both APIs through your own proxy, set `DOTCORE_PROXY_ORIGINS=https://console.example.org` in the environment that starts Dotcore, then restart it. Separate multiple addresses with commas. Use HTTP or HTTPS, a lowercase hostname or IPv4 address, and the port if nonstandard. Leave out paths and trailing slashes.
+
+Forward the whole site to Dotcore's public port. Preserve the original `Host` and browser `Origin`. The proxy must enforce HTTPS and accept only hostnames you control.
+
+**Restrict access before a reset.** The proxy setting survives, but an ordinary reset turns off sign-in. Anyone who can reach the site can then manage it. Use `dotc site reset --auth` to keep the replacement protected.
+
 ## Update
 
 To update, run the [install command](#install) again and choose to update. If you want a clean slate, choose to reinstall instead. Until the first stable release, an update can break your saved site.

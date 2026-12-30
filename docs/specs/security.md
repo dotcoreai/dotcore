@@ -132,7 +132,10 @@ flowchart TB
   Private node interfaces and model shares keep their own trust rules. App login policy is separate
   ([apps](apps.md#apps-controller)).
 - When authentication is disabled, management and inference accept calls only for the site's own
-  hosts and origins, so a web page in another origin can't reach them.
+  hosts and origins. The manager can add exact external addresses served by a reverse proxy at
+  startup. These do not grant cross-origin browser access or become local credential destinations.
+  Where the browser origin is checked, it must match the proxy address used. Without an origin,
+  only the host and port can be checked. The proxy enforces HTTPS. Forwarded headers never grant trust.
 - The console always shows when authentication is disabled, and the server warns when it starts.
 
 ## Invariants

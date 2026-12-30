@@ -3,7 +3,8 @@
 	auto_https off
 }
 
-http://{$DOTCORE_FRONTEND_STATIC_SERVER_HOST}:{$DOTCORE_FRONTEND_STATIC_SERVER_PORT} {
+# Serve static assets for the browser's host, as the packaged console does.
+http://:{$DOTCORE_FRONTEND_STATIC_SERVER_PORT} {
 	bind {$DOTCORE_FRONTEND_STATIC_SERVER_HOST}
 	root * "{$DOTCORE_FRONTEND_STATIC_SERVER_ROOT}"
 	try_files {path} /index.html

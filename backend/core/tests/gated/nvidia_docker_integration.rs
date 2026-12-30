@@ -928,6 +928,7 @@ async fn qualify_deployment_memory_api(
             management_bind_address: "127.0.0.1:0".parse().expect("management address"),
             inference_bind_address: "127.0.0.1:0".parse().expect("inference address"),
             private_listener: dotcore::composition::ManagerPrivateListener::SiteDefault { port: 0 },
+            proxy_origins: Vec::new(),
             allowed_origins: vec!["http://127.0.0.1:5173".parse().expect("origin")],
         }),
     };

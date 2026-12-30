@@ -219,6 +219,31 @@ async fn public_policy_distinguishes_absent_and_invalid_credentials_on_open_site
     for (headers, open, status) in [
         ("Host: direct.test:50052\r\n", true, "200 OK"),
         (
+            "Host: proxy.test:443\r\nOrigin: https://proxy.test\r\n",
+            true,
+            "200 OK",
+        ),
+        (
+            "Host: proxy.test\r\nOrigin: http://proxy.test\r\n",
+            true,
+            "403 Forbidden",
+        ),
+        (
+            "Host: proxy.test\r\nOrigin: http://site.test\r\n",
+            true,
+            "403 Forbidden",
+        ),
+        (
+            "Host: proxy.test\r\nOrigin: null\r\nAuthorization: Bearer sample-inference-key\r\n",
+            false,
+            "200 OK",
+        ),
+        (
+            "Host: proxy.test\r\nAuthorization: Bearer synthetic\r\n",
+            true,
+            "401 Unauthorized",
+        ),
+        (
             "Host: site.test:080\r\nOrigin: http://SITE.test:80\r\n",
             true,
             "200 OK",
@@ -3468,6 +3493,7 @@ fn public_test_policy(
         WAIT_DEADLINE,
         ["direct.test:50052".parse().expect("direct authority")],
         ["http://site.test".parse().expect("configured ingress")],
+        vec!["https://proxy.test".parse().expect("proxy")],
         verify,
     )
 }

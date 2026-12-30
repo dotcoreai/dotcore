@@ -140,6 +140,7 @@ Each checkout, jj workspace or Git worktree is its own workspace. Each one gets 
 - direnv writes the workspace's settings to `.env.local`, which is ignored by version control. Run `direnv allow` in each new one.
 - `DOTCORE_BACKEND_RUN_MODE` in `.env.local` picks how the backend is built, `dev` by default. Use `dev-release` when the site downloads models, since it checks their weights much faster.
 - To reach a workspace from another machine, set `DOTCORE_MACHINE_HOST` in `.env.local` to this machine's address.
+- For a [reverse proxy](../install.md#reverse-proxy), set `DOTCORE_PROXY_ORIGINS` in the workspace's `.env.local`. Run `direnv reload` and restart the stack. Forward WebSockets too for live updates. Leave the generated public and frontend origins alone.
 - Workspaces take their ports from lock files in the main checkout's `.dotcore` folder. Don't delete them.
 
 ## Cleanup

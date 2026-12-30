@@ -38,10 +38,15 @@ impl ManagementAdmission {
         sign_in: SignInManager,
         management_hosts: impl IntoIterator<Item = String>,
         console_origins: &[HeaderValue],
+        proxy_origins: Vec<Uri>,
     ) -> Self {
-        let addresses = sign_in
-            .authentication_disabled()
-            .then(|| Arc::new(ManagementAddresses::new(management_hosts, console_origins)));
+        let addresses = sign_in.authentication_disabled().then(|| {
+            Arc::new(ManagementAddresses::new(
+                management_hosts,
+                console_origins,
+                proxy_origins,
+            ))
+        });
         Self { sign_in, addresses }
     }
 
@@ -95,12 +100,14 @@ pub(crate) enum Admitted {
 struct ManagementAddresses {
     hosts: Vec<String>,
     origins: Vec<String>,
+    proxy_origins: Vec<Uri>,
 }
 
 impl ManagementAddresses {
     fn new(
         management_hosts: impl IntoIterator<Item = String>,
         console_origins: &[HeaderValue],
+        proxy_origins: Vec<Uri>,
     ) -> Self {
         let management_origins = management_hosts
             .into_iter()
@@ -117,7 +124,11 @@ impl ManagementAddresses {
             .filter_map(|origin| origin.strip_prefix("http://"))
             .map(str::to_owned)
             .collect();
-        Self { hosts, origins }
+        Self {
+            hosts,
+            origins,
+            proxy_origins,
+        }
     }
 
     /// Requires a known host and, if supplied, a known origin. A null origin is never accepted.
@@ -126,6 +137,10 @@ impl ManagementAddresses {
         let host = one_header(headers, HOST)?;
         if authority.is_none() && host.is_none() {
             return Err(foreign_address());
+        }
+        let origin = one_header(headers, ORIGIN)?;
+        if crate::access::matches_proxy(&self.proxy_origins, authority, host, origin) {
+            return Ok(());
         }
         let known_host = |host: &str| {
             let host = normalize_http_authority(host);
@@ -136,7 +151,7 @@ impl ManagementAddresses {
         if !authority.into_iter().chain(host).all(known_host) {
             return Err(foreign_address());
         }
-        if let Some(origin) = one_header(headers, ORIGIN)? {
+        if let Some(origin) = origin {
             let origin = normalize_http_origin(origin);
             let known = self
                 .origins
@@ -196,9 +211,14 @@ fn not_signed_in() -> Status {
 }
 
 fn foreign_address() -> Status {
-    Status::permission_denied(
+    let mut status = Status::permission_denied(
         "This site accepts calls only from its own console and management addresses when authentication is disabled",
-    )
+    );
+    status.metadata_mut().insert(
+        "dotcore-address-refused",
+        "true".parse().expect("static metadata"),
+    );
+    status
 }
 
 #[cfg(test)]
@@ -308,6 +328,8 @@ mod tests {
 
         for (host, origin) in [
             (console_host, Some(CONSOLE)),
+            ("proxy.test:443", Some("https://proxy.test")),
+            ("second.test:8443", None),
             (MANAGEMENT, None),
             (console_host, None),
         ] {
@@ -317,6 +339,10 @@ mod tests {
         }
         for (host, origin) in [
             ("evil.example:80", None),
+            ("proxy.test:80", Some("https://proxy.test")),
+            ("proxy.test", Some("https://second.test:8443")),
+            ("proxy.test", Some(CONSOLE)),
+            (console_host, Some("https://proxy.test")),
             (console_host, Some("http://evil.example")),
             (console_host, Some("null")),
             (MANAGEMENT, Some("http://192.0.2.10:21006")),
@@ -347,6 +373,7 @@ mod tests {
         let addresses = ManagementAddresses::new(
             ["[::1]:80".to_owned()],
             &[HeaderValue::from_static("http://site.test:80")],
+            vec![],
         );
 
         for (authority, host, origin, accepted) in [
@@ -411,6 +438,7 @@ mod tests {
                 self.sign_in.clone(),
                 [MANAGEMENT.to_owned()],
                 &[HeaderValue::from_static(CONSOLE)],
+                vec![uri("https://proxy.test"), uri("https://second.test:8443")],
             )
         }
 

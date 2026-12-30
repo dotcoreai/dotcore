@@ -702,6 +702,7 @@ if "$launcher" --auth --site-dir "$port_site" >"$work/auth.out" 2>"$work/auth.er
 fi
 grep -Fq 'dotc site administrator' "$work/auth.err" || fail 'missing open site remedy'
 # The console uses the listener's canonical name, or the node host for a wildcard listener.
+export DOTCORE_PROXY_ORIGINS=https://console.example.org
 for inference_address in 'LocalHost.' 0.0.0.0; do
   case "$inference_address" in
     LocalHost.) console_host=localhost ;;
@@ -710,6 +711,21 @@ for inference_address in 'LocalHost.' 0.0.0.0; do
   start_port_manager inherited keep open "$inference_address"
   assert_banner "$work/port-inherited.err" "$console_host" "$port_public"
   console_authority="$console_host:$port_public"
+  list_models_anonymously "$port_public" https://console.example.org console.example.org >"$work/proxy-response" ||
+    fail 'proxied management request failed'
+  if [[ -n ${DOTCORE_PROXY_ORIGINS:-} ]]; then
+    tr -d '\r' <"$work/proxy-response" | grep -aqiE 'grpc-status: ?0' ||
+      fail 'configured proxy could not manage the site'
+    curl -fsS --max-time 5 -H 'Host: console.example.org' -H 'Origin: https://console.example.org' \
+      "http://127.0.0.1:$port_public/v1/models" >"$work/proxy-models" ||
+      fail 'configured proxy could not list inference routes'
+    assert_empty_model_list "$work/proxy-models"
+    # The next start uses the same site without the proxy declaration.
+    unset DOTCORE_PROXY_ORIGINS
+  else
+    tr -d '\r' <"$work/proxy-response" | grep -aqiE '^dotcore-address-refused: true$' ||
+      fail 'removing the proxy did not report an address refusal'
+  fi
   for authority in "$console_authority" "$console_host:$port_inference"; do
     curl -fsS --max-time 5 -H "Host: $authority" \
       "http://127.0.0.1:${authority##*:}/v1/models" >"$work/open-models" ||

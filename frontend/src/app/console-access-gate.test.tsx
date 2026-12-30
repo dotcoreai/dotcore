@@ -339,6 +339,20 @@ describe("the console access gate", () => {
     ]);
   });
 
+  it("clears the former session when a protected site reopens without sign-in", async () => {
+    fakeSite();
+    const protectedConsole = openConsole();
+    await signIn(protectedConsole.user);
+    protectedConsole.unmount();
+    expect(window.localStorage.length).toBe(1);
+
+    const server = fakeSite({ disabled: true });
+    openConsole();
+    expect(await screen.findByText(destination)).toBeVisible();
+    expect(server.calls[0].authorization).toBe(`Bearer ${originalToken}`);
+    expect(window.localStorage.length).toBe(0);
+  });
+
   it("opens an authentication-disabled site anonymously and leaves no sign-out item", async () => {
     const server = fakeSite({ disabled: true });
     const { user } = openConsole();
@@ -444,6 +458,28 @@ describe("the console access gate", () => {
     expect(menu).toHaveFocus();
     expect(screen.queryByRole("dialog", { name: "Insecure" })).not.toBeInTheDocument();
   });
+
+  it.each([true, false])(
+    "identifies only Dotcore address refusals and retries (marked: %s)",
+    async (marked) => {
+      fakeSite({
+        disabled: true,
+        failStatusOnce: grpcFailure(
+          Code.PermissionDenied,
+          "Denied",
+          marked ? { "dotcore-address-refused": "true" } : {},
+        ),
+      });
+      const { user } = openConsole();
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        marked
+          ? "This address isn’t allowed. Use the site’s console address or configure the reverse proxy."
+          : "Could not check sign-in status.",
+      );
+      await user.click(screen.getByRole("button", { name: "Try again" }));
+      expect(await screen.findByText(destination)).toBeVisible();
+    },
+  );
 
   it("fails closed if the status read fails, then allows retry", async () => {
     fakeSite({ failStatusOnce: true });
@@ -638,7 +674,7 @@ function fakeSite({
   managementRefusal,
 }: {
   disabled?: boolean;
-  failStatusOnce?: boolean;
+  failStatusOnce?: boolean | Response;
   throttle?: Response;
   signOutResponse?: Promise<Response>;
   managementRefusal?: Code;
@@ -655,7 +691,9 @@ function fakeSite({
     switch (name) {
       case "GetSignInStatus": {
         if (failStatusOnce) {
+          const failure = failStatusOnce;
           failStatusOnce = false;
+          if (failure instanceof Response) return failure;
           throw new TypeError("Offline");
         }
         const sendStatus = () =>
