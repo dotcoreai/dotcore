@@ -2,7 +2,7 @@
 applicationId: "open-webui"
 displayName: "Open WebUI"
 description: "Self-hosted chat interface for the models on this site."
-version: "0.11.4"
+version: "0.14.3"
 license:
   id: LicenseRef-Open-WebUI
   termsUrl: https://docs.openwebui.com/license/
@@ -39,8 +39,7 @@ graph:
       groupId: "login"
       description: "The initial password for logging in to Open WebUI as its admin. Leave it empty to generate a random one, which you can read in the deployment's sidebar. If you change the password inside Open WebUI, the one shown here is no longer valid."
       summary: "Leave empty to generate one; shown in the sidebar."
-      # The least minimum a secret accepts; Open WebUI 0.11.4 hashes with bcrypt and refuses more than
-      # 72 bytes.
+      # Dotcore requires a nonempty secret. Open WebUI rejects passwords over bcrypt's 72-byte limit.
       secret:
         generatedLength: 32
         minimumLength: 1
