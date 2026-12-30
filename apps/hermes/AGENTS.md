@@ -9,8 +9,8 @@
 * The dashboard refuses a non-loopback bind without a login, and the Chat page's WebSockets work
   only behind it. The catalog sets Hermes' `basic` login from two parameters: a username (default
   `admin`) and a secret password, generated unless supplied, bound to the environment. Hermes
-  hashes the password in memory and never writes it to its configuration. They set no session
-  secret, so a restart logs users out.
+  hashes the password in memory and never writes it to its configuration. Restarting the same
+  container preserves login. Replacing it requires signing in again.
 * The test reaches the login and chat through a published port, never from inside the container,
   which sees loopback.
 * The catalog declares no storage binding, so `/opt/data` is container-local on every platform.
