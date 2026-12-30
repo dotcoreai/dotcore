@@ -153,6 +153,9 @@ message StartedContext {
 
   // Present when the started total context is below the derived total of the started context per request and the parallel requests, with what the engine then does; set only on the deployment read.
   ContextOvercommit overcommit = 3;
+
+  // Parallel requests share memory without a guaranteed total and may wait, slow down or fail. Set on deployment reads.
+  bool shared_context_contention = 4;
 }
 
 // A by-context deployment whose engine started with less total context than its resolution.
