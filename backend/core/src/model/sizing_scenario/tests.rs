@@ -23,7 +23,8 @@ use dotcore_site::node::target_inventory::{
 
 use super::{InvalidSizingScenario, SizingDeclarations, SizingScenario, with_scenario_values};
 use crate::model::{
-    compatibility::evaluate_profile_compatibility, engine::test_support::unsigned_parameter_values,
+    compatibility::evaluate_profile_compatibility,
+    engine::test_support::{basalt::mistral5_catalog, unsigned_parameter_values},
 };
 
 const MIB: u64 = 1024 * 1024;
@@ -49,6 +50,30 @@ fn scenarios_need_a_context_per_request_within_the_total() {
             total_context_tokens: 4096,
             context_tokens_per_request: 4097
         })
+    );
+}
+
+#[test]
+fn mistral5_profile_does_not_infer_a_pool_total_from_request_limits() {
+    let catalog = mistral5_catalog("basalt-0-12-0").expect("Mistral 5 catalog");
+    let declared = &catalog.list_model_releases()[0];
+    let profile = super::size_profile(&catalog, declared, &declared.profiles[0], None).sizing;
+
+    assert_eq!(profile.derived_total_context_tokens, None);
+    let values = profile.engine_parameter_values.expect("profile parameters");
+    assert_eq!(
+        values
+            .values
+            .iter()
+            .find(|p| p.parameter_id == "context-per-request")
+            .and_then(|p| p.value.as_ref()),
+        Some(&EngineParameterValueKind::UnsignedInteger(262_144))
+    );
+    assert!(
+        values
+            .values
+            .iter()
+            .all(|p| p.parameter_id != super::TOTAL_CONTEXT_PARAMETER_ID)
     );
 }
 

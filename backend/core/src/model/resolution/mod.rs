@@ -1607,6 +1607,11 @@ pub enum ModelLaunchResolutionError {
     )]
     ByContextNeedsSizing,
 
+    #[error(
+        "this engine configuration cannot guarantee a full context for each request; deploy in full GPU mode without a total context"
+    )]
+    ByContextUnsupported,
+
     /// Full GPU claims the target's whole memory pool, but the target's memory reading doesn't
     /// say how much that is; the operator retries once the node reports its memory.
     #[error(

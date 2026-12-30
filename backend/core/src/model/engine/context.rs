@@ -32,7 +32,9 @@ pub(crate) struct EngineContext {
     behavior: ContextBehavior,
     schema: EngineParameterSchema,
     maximum_context_tokens: u32,
+    full_gpu_default_context_tokens_per_request: Option<u32>,
     sizes_context_per_request: bool,
+    pub(crate) request_cap_only: bool,
 }
 
 impl EngineContext {
@@ -53,6 +55,11 @@ impl EngineContext {
             ),
             schema: schema.clone(),
             maximum_context_tokens: maximum_context_tokens(model, configuration),
+            full_gpu_default_context_tokens_per_request: configuration
+                .full_gpu_default_context_tokens_per_request,
+            request_cap_only: definition::definition(kind).is_some_and(|engine| {
+                engine.request_cap_only(EngineSettings::Configuration(configuration))
+            }),
             sizes_context_per_request: definition::definition(kind).is_none_or(|engine| {
                 engine.sizes_context_per_request(EngineSettings::Configuration(configuration))
             }),
@@ -117,6 +124,9 @@ impl EngineContext {
 
     /// Context values resolution derives for values that leave them out.
     pub(crate) fn derived_context_values(&self, values: &ParameterValues) -> Vec<ParameterValue> {
+        if self.request_cap_only {
+            return self.full_gpu_context_values(values);
+        }
         shared_parameters::derived_context_values(
             &self.schema,
             values,
@@ -135,6 +145,7 @@ impl EngineContext {
             self.maximum_context_tokens,
             &self.behavior,
             self.sizes_context_per_request,
+            self.full_gpu_default_context_tokens_per_request,
         )
     }
 
@@ -146,6 +157,17 @@ impl EngineContext {
         definition::definition(self.kind)
             .map_or(Ok(()), |engine| engine.validate_parameter_values(values))
     }
+}
+
+/// Whether the retained engine settings give a limit for one request but no pool total.
+pub(super) fn request_cap_only(snapshot: &ResolvedLocalModelDeploymentSnapshot) -> bool {
+    snapshot
+        .resolved_engine_state
+        .as_ref()
+        .is_some_and(|state| {
+            definition::definition(state.engine_kind)
+                .is_some_and(|engine| engine.request_cap_only(EngineSettings::Resolved(state)))
+        })
 }
 
 /// Reads the context behavior a resolved snapshot retains, with the engine's glue applied from its

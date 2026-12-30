@@ -105,25 +105,26 @@ pub fn derived_context_values(
     derived
 }
 
-/// Context values resolution derives for values that leave them out in full GPU, where the engine
-/// sizes its own memory, by the engine release's context `behavior`. A context per request left out
-/// stays out for the engine to decide when the engine `sizes_context_per_request`; otherwise it
-/// starts at its engine default capped by the maximum context. The total context follows the
-/// context per request only where the behavior makes it that arithmetic; elsewhere the engine
-/// sizes it.
+/// Resolves missing full GPU context values. An engine that needs a request limit gets the
+/// configuration default or the release default capped at the maximum. Only engines that split
+/// a fixed total into request shares get a derived total.
 pub fn full_gpu_context_values(
     schema: &EngineParameterSchema,
     values: &ParameterValues,
     maximum_context_tokens: u32,
     behavior: &ContextBehavior,
     sizes_context_per_request: bool,
+    configuration_default: Option<u32>,
 ) -> Vec<ParameterValue> {
     let maximum = u64::from(maximum_context_tokens);
     let supplied_per_request = unsigned_value(values, CONTEXT_PER_REQUEST_PARAMETER_ID);
 
     let mut derived = Vec::new();
     let defaulted_per_request = if supplied_per_request.is_none() && !sizes_context_per_request {
-        engine_default(schema, CONTEXT_PER_REQUEST_PARAMETER_ID).map(|default| default.min(maximum))
+        configuration_default.map(u64::from).or_else(|| {
+            engine_default(schema, CONTEXT_PER_REQUEST_PARAMETER_ID)
+                .map(|default| default.min(maximum))
+        })
     } else {
         None
     };
@@ -703,7 +704,7 @@ mod tests {
     fn where_the_engine_sizes_itself_only_a_request_share_total_follows_the_context_per_request() {
         let schema = shared_schema();
         let derived = |supplied: &[(&str, u64)], behavior: &ContextBehavior| {
-            full_gpu_context_values(&schema, &values(supplied), 262_144, behavior, true)
+            full_gpu_context_values(&schema, &values(supplied), 262_144, behavior, true, None)
         };
         let per_request = [
             (CONTEXT_PER_REQUEST_PARAMETER_ID, 16_384),
@@ -735,7 +736,7 @@ mod tests {
     fn an_engine_that_cant_pick_its_context_per_request_starts_at_the_engine_default_in_full_gpu() {
         let schema = shared_schema();
         let derived = |supplied: &[(&str, u64)], maximum, behavior: &ContextBehavior| {
-            full_gpu_context_values(&schema, &values(supplied), maximum, behavior, false)
+            full_gpu_context_values(&schema, &values(supplied), maximum, behavior, false, None)
         };
         let parallel = [(PARALLEL_REQUESTS_PARAMETER_ID, 3)];
 

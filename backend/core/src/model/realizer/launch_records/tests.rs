@@ -2576,6 +2576,7 @@ async fn a_size_cap_that_removes_recent_days_keeps_the_running_engine_and_its_nu
     node.advance(Duration::from_millis(300));
     before.ready("deployment", None, no_figures);
     node.lines(1).await;
+    node.next_reading_scheduled().await;
     // The engine sits idle across three more days, repeating its launch line in each file.
     for day in ["2026-12-17", "2026-12-18", "2026-12-19"] {
         node.advance(Duration::from_secs(24 * 60 * 60));
@@ -2585,6 +2586,7 @@ async fn a_size_cap_that_removes_recent_days_keeps_the_running_engine_and_its_nu
             })
         })
         .await;
+        node.next_reading_scheduled().await;
     }
     drop(before);
 
@@ -3349,10 +3351,14 @@ impl Node {
         .await;
     }
 
-    /// Waits for the single recorder to schedule its next sample. Advancing the clock during
-    /// a file write would move that deadline past the reading the test expects.
     async fn completed_reading(&self, count: usize) {
         self.reading(count).await;
+        self.next_reading_scheduled().await;
+    }
+
+    /// Waits for the single recorder to schedule its next sample. Advancing the clock during
+    /// a file write would move that deadline past the reading the test expects.
+    async fn next_reading_scheduled(&self) {
         real_time::bound(Duration::from_secs(10), self.clock.next_wake())
             .await
             .expect("next memory reading scheduled");

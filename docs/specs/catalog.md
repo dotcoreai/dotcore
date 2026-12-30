@@ -109,8 +109,9 @@ option effects itself.
   and among one configuration's supported hardware classes, and among the supported hardware
   classes of all the configurations one profile names, which never share a class.
 - The configurations one profile names share their engine line and pinned release, request kinds,
-  input modalities, thinking declaration, maximum context, execution capabilities, and option
-  schemas and defaults; only how the engine realizes an option may differ. The profile's defaults
+  input modalities, thinking declaration, maximum context, full GPU context per request default,
+  execution capabilities, and option schemas and defaults. Only how the engine realizes an option
+  may differ. The profile's defaults
   over each configuration's engine defaults are identical on every parameter they share, so the
   profile reads the same on every target. One configuration may still exclude a parameter the others
   carry with a default, when that parameter makes no sense on its hardware, such as keeping context
@@ -163,6 +164,8 @@ option effects itself.
 - Declares a maximum context, a property of its weights. A model-local engine configuration may
   declare a lower one when its engine can't serve the model's. Resolution enforces the lower of the
   two at deploy time. Engine limits stay separate, as engine parameter bounds.
+- Where the engine needs a request limit in full GPU, a configuration may declare a default
+  context per request within its maximum and the release's range. It never sets a total.
 - Declares its options, each with a one-line summary for newcomers, a description with the detail
   and the same basic, advanced or hidden visibility as engine parameters.
 - May carry an intelligence score and the upstream licence with a link to its terms. Both are display

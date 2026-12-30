@@ -327,7 +327,9 @@ pub(crate) fn size_profile(
                 .unwrap_or_default(),
         );
         // Sizing is by context and machine-free here, so the total's bound holds no largest fit.
-        if let Some(schema) = engine_parameter_schema(shared) {
+        if !shared.context.request_cap_only
+            && let Some(schema) = engine_parameter_schema(shared)
+        {
             let answers = values_context_answers(
                 &shared.context,
                 schema,

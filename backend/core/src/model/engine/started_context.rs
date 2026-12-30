@@ -168,6 +168,11 @@ pub(crate) enum StartedCapacityMismatch {
     },
 
     #[error(
+        "the engine started with a request limit of {started} tokens, not the requested {requested}"
+    )]
+    RequestLimit { started: u64, requested: u64 },
+
+    #[error(
         "the engine started with a total context of {started} tokens, below the deployment's \
          context per request of {context_per_request} tokens; lower the context per request or \
          free accelerator memory"
@@ -209,6 +214,14 @@ async fn read_context(
         }
         Err(StartedContextReadError::Unavailable(error)) => Err(error),
     };
+    // Simulated providers can report a synthetic pool total. It has no meaning on a
+    // request-only path, either for serving or as evidence.
+    let reported = reported.map(|mut report| {
+        if super::context::request_cap_only(snapshot) {
+            report.total_context_tokens = None;
+        }
+        report
+    });
     let raw = reported.as_ref().ok().copied();
     let context = reported
         .and_then(|reported| started_context(snapshot, reported))
@@ -238,6 +251,12 @@ fn started_context(
 ) -> anyhow::Result<Option<StartedContext>> {
     if reported.total_context_tokens.is_none() && reported.context_tokens_per_request.is_none() {
         return Ok(None);
+    }
+    if super::context::request_cap_only(snapshot) {
+        return Ok(Some(StartedContext {
+            context_tokens_per_request: reported.context_tokens_per_request,
+            ..Default::default()
+        }));
     }
     let behavior = snapshot_context_behavior(snapshot)?;
     let parallel_requests = context_values(snapshot).parallel_requests;
@@ -319,6 +338,15 @@ pub(crate) fn check_started_context(
     let Some(context_per_request) = context_values(snapshot).context_per_request else {
         return Ok(());
     };
+    if let Some(started) = started.context_tokens_per_request
+        && super::context::request_cap_only(snapshot)
+        && started != context_per_request
+    {
+        return Err(StartedCapacityMismatch::RequestLimit {
+            started,
+            requested: context_per_request,
+        });
+    }
     if let Some(started) = started.context_tokens_per_request
         && started < context_per_request
     {

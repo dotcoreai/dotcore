@@ -52,9 +52,9 @@ use dotcore_site::node::target_inventory::{
 };
 use tonic::Request;
 
-/// Engines whose model configurations each resolve on one Linux platform only; a model's
-/// configurations of such an engine together cover all of its platforms. Every other repository model configuration
-/// that declares a Linux platform must resolve on both linux/amd64 and linux/arm64.
+/// Each configuration of these engines resolves on one Linux platform. Together each model's
+/// configurations cover the engine's platforms per pack family, with Mistral 5 on GB10 only.
+/// Other configurations that declare Linux must resolve on both linux/amd64 and linux/arm64.
 const SINGLE_PLATFORM_ENGINES: [SinglePlatformEngine; 3] = [
     SinglePlatformEngine {
         engine_kind: EngineKind::Basalt,
@@ -297,6 +297,7 @@ fn repository_catalog_profiles_resolve_their_declared_defaults() {
     }
 
     for model in &models {
+        let mut coverage = std::collections::BTreeMap::new();
         for configuration in &model.configurations {
             let platforms = configuration_platforms(
                 &catalog,
@@ -308,19 +309,37 @@ fn repository_catalog_profiles_resolve_their_declared_defaults() {
                 .filter(|platform| platform.is_linux())
                 .cloned()
                 .collect::<BTreeSet<_>>();
+            let pack = basalt_pack(configuration);
+            if pack == Some(BasaltPack::Mistral5) {
+                assert_eq!(
+                    platforms,
+                    BTreeSet::from([ExecutionPlatform::linux_arm64()]),
+                    "Mistral 5 requires Linux arm64 on GB10"
+                );
+            }
             if linux.is_empty() {
                 continue;
             }
-            match single_platform_engine(&catalog, model, &configuration.configuration_id) {
-                Some(entry) => assert!(
-                    linux.len() == 1 && linux.is_subset(&entry.platform_set()),
-                    "configuration {:?} of {:?} uses allowlisted {:?}, which must support one of {:?} only, not {linux:?} ({})",
-                    configuration.configuration_id,
-                    model.model_id,
-                    entry.engine_kind,
-                    entry.platforms,
-                    entry.reason,
-                ),
+            let kind = configuration_release(&catalog, configuration).engine_kind();
+            match SINGLE_PLATFORM_ENGINES
+                .iter()
+                .find(|entry| entry.engine_kind == kind)
+            {
+                Some(entry) => {
+                    let (_, covered) = coverage
+                        .entry((kind, pack))
+                        .or_insert_with(|| (entry, BTreeSet::new()));
+                    covered.extend(linux.iter().cloned());
+                    assert!(
+                        linux.len() == 1 && linux.is_subset(&entry.platform_set()),
+                        "configuration {:?} of {:?} uses allowlisted {:?}, which must support one of {:?} only, not {linux:?} ({})",
+                        configuration.configuration_id,
+                        model.model_id,
+                        entry.engine_kind,
+                        entry.platforms,
+                        entry.reason,
+                    );
+                }
                 None => assert_eq!(
                     linux,
                     BTreeSet::from([
@@ -334,30 +353,16 @@ fn repository_catalog_profiles_resolve_their_declared_defaults() {
             }
         }
 
-        for entry in &SINGLE_PLATFORM_ENGINES {
-            let covered = model
-                .configurations
-                .iter()
-                .filter(|configuration| {
-                    single_platform_engine(&catalog, model, &configuration.configuration_id)
-                        .is_some_and(|found| found.engine_kind == entry.engine_kind)
-                })
-                .flat_map(|configuration| {
-                    configuration_platforms(
-                        &catalog,
-                        model,
-                        std::slice::from_ref(&configuration.configuration_id),
-                    )
-                })
-                .filter(|platform| platform.is_linux())
-                .collect::<BTreeSet<_>>();
-            assert!(
-                covered.is_empty() || covered == entry.platform_set(),
-                "configurations of {:?} using allowlisted {:?} must together support {:?}, not {covered:?} ({})",
-                model.model_id,
-                entry.engine_kind,
-                entry.platforms,
-                entry.reason,
+        for ((kind, pack), (entry, covered)) in coverage {
+            let expected = if pack == Some(BasaltPack::Mistral5) {
+                BTreeSet::from([ExecutionPlatform::linux_arm64()])
+            } else {
+                entry.platform_set()
+            };
+            assert_eq!(
+                covered, expected,
+                "configurations of {:?} using {kind:?} {pack:?} must cover their platforms ({})",
+                model.model_id, entry.reason
             );
         }
     }
@@ -589,7 +594,9 @@ fn repository_largest_fits_fill_free_memory_on_every_simulated_choice() {
 /// A profile that needs sizing to run by context is checked only in full GPU.
 #[test]
 fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
-    use dotcore::testing::{by_context_needs_sizing, estimate_on_target, profile_compatibility};
+    use dotcore::testing::{
+        by_context_needs_sizing, by_context_unsupported, estimate_on_target, profile_compatibility,
+    };
     use dotcore_catalog::context_behavior::ContextValues;
     use dotcore_node_hardware::MachineDescription;
     use dotcore_proto::dotcore::engine::{
@@ -599,7 +606,7 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
     use dotcore_proto::dotcore::model::v1::{
         ByContextMemoryMode, ContextBoundReason, DeploymentMemoryMode,
         EstimateLocalModelResourcesResponse, FullGpuMemoryMode, LocalModelDeploymentConfiguration,
-        ModelCompatibilityStatus, deployment_memory_mode::Mode,
+        MemoryModeUnavailableReason, ModelCompatibilityStatus, deployment_memory_mode::Mode,
     };
 
     const STEP_TOKENS: u64 = 1024;
@@ -720,6 +727,7 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                     .as_ref()
                     .expect("the target's engine configuration");
                 let engine_kind = engine.engine_kind();
+                let request_cap_only = basalt_pack(configuration) == Some(BasaltPack::Mistral5);
                 let glimmer = matches!(
                     engine.configuration.as_ref(),
                     Some(Configuration::Strata(strata)) if strata.fixed_settings.as_ref().is_some_and(
@@ -732,6 +740,11 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                 let (per_request_minimum, per_request_default) =
                     context_per_request_range(&schema, &models[0], configuration);
                 let (derived, derived_total) = full_gpu_values(&[]);
+                if request_cap_only {
+                    assert_eq!(derived_total, None, "{label}: no aggregate capacity");
+                    assert_eq!(entry.starting_total_context_tokens, None, "{label}");
+                    assert_eq!(entry.starting_overcommit, None, "{label}");
+                }
                 if glimmer {
                     let defaults = models[0]
                         .profiles
@@ -811,8 +824,7 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                 );
                 full_gpu += 1;
 
-                // By context runs only where the memory modes offer it; elsewhere it is refused
-                // for lacking sizing.
+                // An unavailable mode must be refused for the same reason the offer reports.
                 let modes = estimate_on_target(
                     &catalog,
                     &models[0].model_id,
@@ -824,6 +836,14 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                 .unwrap_or_else(|error| panic!("{label}: the defaults don't resolve: {error:#}"))
                 .memory_modes
                 .unwrap_or_else(|| panic!("{label}: no memory modes"));
+                if request_cap_only {
+                    assert_eq!(modes.by_context, None, "{label}");
+                    assert_eq!(
+                        modes.by_context_unavailable_reason(),
+                        MemoryModeUnavailableReason::ByContextUnsupported,
+                        "{label}"
+                    );
+                }
                 if modes.by_context.is_none() {
                     let refusal = estimate_on_target(
                         &catalog,
@@ -838,11 +858,22 @@ fn repository_context_answers_launch_and_round_on_every_simulated_choice() {
                         &target,
                         &inventory,
                     );
-                    assert!(
-                        refusal.as_ref().is_err_and(by_context_needs_sizing),
-                        "{label}: by context without sizing resolves as {:?}",
-                        refusal.err()
-                    );
+                    if request_cap_only {
+                        assert!(
+                            refusal.as_ref().is_err_and(by_context_unsupported),
+                            "{label}: {refusal:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            modes.by_context_unavailable_reason(),
+                            MemoryModeUnavailableReason::NeedsSizing,
+                            "{label}"
+                        );
+                        assert!(
+                            refusal.as_ref().is_err_and(by_context_needs_sizing),
+                            "{label}: {refusal:?}"
+                        );
+                    }
                     full_gpu_only += 1;
                     continue;
                 }
@@ -1090,15 +1121,37 @@ fn repository_profiles_resolve_one_engine_build_per_platform_and_hardware_class(
                 engine_parameter_values: Some(defaults),
                 ..Default::default()
             };
+            let mistral5 = model
+                .configurations
+                .iter()
+                .filter(|configuration| {
+                    profile
+                        .configuration_ids
+                        .contains(&configuration.configuration_id)
+                        && basalt_pack(configuration) == Some(BasaltPack::Mistral5)
+                })
+                .map(|configuration| configuration.configuration_id.as_str())
+                .collect::<BTreeSet<_>>();
             for (target, inventory) in &targets {
-                let Ok(local) = resolve_local_launch_with_placeholder_identity(
+                let resolution = resolve_local_launch_with_placeholder_identity(
                     &catalog,
                     &model_id,
                     &profile.profile_id,
                     &deployment,
                     target,
                     inventory,
-                ) else {
+                );
+                if !mistral5.is_empty() {
+                    let selected = resolution
+                        .as_ref()
+                        .is_ok_and(|local| mistral5.contains(local.configuration_id.as_str()));
+                    assert_eq!(
+                        selected,
+                        is_gb10_target(target, inventory),
+                        "Mistral 5 must resolve exactly on GB10: {target:?}, {resolution:?}"
+                    );
+                }
+                let Ok(local) = resolution else {
                     continue;
                 };
                 let engine = local.engine_artifact.expect("engine artifact");
@@ -3264,7 +3317,7 @@ fn lowest_total_context(catalog: &Catalog, model: &Model, profile_id: &str) -> (
     (lowest, context_per_request)
 }
 
-/// Returns the release minimum and the default limit capped by the target configuration's maximum.
+/// Returns the release minimum and the full GPU default for this configuration.
 fn context_per_request_range(
     schema: &EngineParameterSchema,
     model: &Model,
@@ -3289,7 +3342,12 @@ fn context_per_request_range(
         .expect("the engine's context per request default");
     (
         range.minimum,
-        default.min(u64::from(maximum_context_tokens(model, configuration))),
+        configuration
+            .full_gpu_default_context_tokens_per_request
+            .map(u64::from)
+            .unwrap_or_else(|| {
+                default.min(u64::from(maximum_context_tokens(model, configuration)))
+            }),
     )
 }
 
@@ -3404,6 +3462,16 @@ fn resolution_table_targets() -> Vec<(ExecutionTarget, TargetCapabilityInventory
             Some(MemoryArchitecture::Unified),
         ));
     }
+    // Enough unified memory for a large pack, but a different NVIDIA device model.
+    targets.push(accelerator_target(
+        Adapter::DockerRuntime(Default::default()),
+        ExecutionPlatform::linux_arm64(),
+        NodeAcceleratorFacts::nvidia("580")
+            .with_device_memory("GPU-0", None, None)
+            .with_device_model("Other unified GPU")
+            .with_host_memory(128 << 30, 128 << 30),
+        Some(MemoryArchitecture::Unified),
+    ));
     targets.push(macos_native_target_capabilities());
     targets.push(accelerator_target(
         Adapter::DockerRuntime(Default::default()),
@@ -3918,6 +3986,37 @@ fn unsigned_values(values: &[(&str, u64)]) -> dotcore_proto::dotcore::catalog::v
     }
 }
 
+/// Basalt pack families have independent platform coverage even on the same model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum BasaltPack {
+    Dense,
+
+    Routed,
+
+    Mistral5,
+}
+
+fn basalt_pack(configuration: &ModelEngineConfiguration) -> Option<BasaltPack> {
+    use dotcore_proto::dotcore::engine::v1::engine_model_configuration::Configuration;
+
+    let Configuration::Basalt(pack) = configuration
+        .engine_configuration
+        .as_ref()?
+        .configuration
+        .as_ref()?
+    else {
+        return None;
+    };
+    let fixed = pack.fixed_settings.as_ref().expect("validated Basalt pack");
+    Some(if fixed.mistral5_pack {
+        BasaltPack::Mistral5
+    } else if fixed.dense_pack {
+        BasaltPack::Dense
+    } else {
+        BasaltPack::Routed
+    })
+}
+
 /// Single-platform allowlist entry: the engine, the Linux platforms its configurations approve one at
 /// a time, and why.
 struct SinglePlatformEngine {
@@ -3932,21 +4031,23 @@ impl SinglePlatformEngine {
     }
 }
 
-/// Returns the allowlist entry of the engine a model configuration runs, if any.
-fn single_platform_engine(
-    catalog: &Catalog,
-    model: &Model,
-    configuration_id: &str,
-) -> Option<&'static SinglePlatformEngine> {
-    let configuration = model
-        .configurations
-        .iter()
-        .find(|configuration| configuration.configuration_id == configuration_id)
-        .expect("profile configuration");
-    let engine_kind = configuration_release(catalog, configuration).engine_kind;
-    SINGLE_PLATFORM_ENGINES
-        .iter()
-        .find(|entry| entry.engine_kind as i32 == engine_kind)
+/// Identify the target by its reported device, independently of the catalog's selectors.
+fn is_gb10_target(target: &ExecutionTarget, inventory: &TargetCapabilityInventory) -> bool {
+    use dotcore_site::node::target_inventory::CapabilityObservation::Available;
+
+    let facts = inventory
+        .for_target(&target.execution_target_id)
+        .expect("target facts");
+    let (Available(memory), Some([id])) = (&facts.memory, facts.accelerator_device_ids.as_deref())
+    else {
+        return false;
+    };
+    facts.platform == Available(ExecutionPlatform::linux_arm64())
+        && facts.accelerator_memory == Available(MemoryArchitecture::Unified)
+        && memory
+            .devices
+            .iter()
+            .any(|device| device.device_id == *id && device.model == "NVIDIA GB10")
 }
 
 /// The engine release a configuration runs: its pin, else its engine line's default.

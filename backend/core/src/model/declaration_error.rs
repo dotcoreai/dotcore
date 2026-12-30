@@ -149,6 +149,7 @@ pub(crate) fn launch_resolution_error(
         | crate::model::resolution::ModelLaunchResolutionError::ConflictingCustomArgument(_)
         | crate::model::resolution::ModelLaunchResolutionError::LaunchRejected(_)
         | crate::model::resolution::ModelLaunchResolutionError::ByContextNeedsSizing
+        | crate::model::resolution::ModelLaunchResolutionError::ByContextUnsupported
         | crate::model::resolution::ModelLaunchResolutionError::DerivedParameterOutOfRange {
             ..
         }) => ModelDeclarationError::ConfigurationRejected(Box::new(error)),

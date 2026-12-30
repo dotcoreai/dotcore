@@ -70,4 +70,7 @@ message BasaltFixedModelSettings {
 
   // The pack has no routed experts, so it declares no expert cache settings.
   bool dense_pack = 6;
+
+  // Mistral 5 uses native drafting and a shared pool with only a per-request limit.
+  bool mistral5_pack = 7;
 }

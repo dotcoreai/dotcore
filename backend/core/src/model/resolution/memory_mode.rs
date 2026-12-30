@@ -86,14 +86,18 @@ pub(crate) fn check_supplied(
     )
 }
 
-/// Rejects a by-context launch where the `available` modes don't hold by context: the
-/// selection isn't sized, and only sizing could give a value its engine needs.
+/// Rejects a by-context launch when the configuration cannot back every slot or needs sizing.
 pub(crate) fn check_available(
     mode: MemoryMode,
     available: AvailableModes,
 ) -> Result<(), ModelLaunchResolutionError> {
-    if mode == MemoryMode::ByContext && !available.by_context {
-        return Err(ModelLaunchResolutionError::ByContextNeedsSizing);
+    if mode == MemoryMode::ByContext
+        && let Some(reason) = available.by_context_unavailable
+    {
+        return Err(match reason {
+            ByContextUnavailable::Unsupported => ModelLaunchResolutionError::ByContextUnsupported,
+            ByContextUnavailable::NeedsSizing => ModelLaunchResolutionError::ByContextNeedsSizing,
+        });
     }
     Ok(())
 }
@@ -144,10 +148,13 @@ pub(crate) fn memory_modes(
             .map(MemoryMode::to_proto),
         ..MemoryModes::default()
     };
-    if available.by_context {
-        modes.by_context = Some(ByContextMemoryModeOffer {});
+    if let Some(reason) = available.by_context_unavailable {
+        modes.set_by_context_unavailable_reason(match reason {
+            ByContextUnavailable::Unsupported => MemoryModeUnavailableReason::ByContextUnsupported,
+            ByContextUnavailable::NeedsSizing => MemoryModeUnavailableReason::NeedsSizing,
+        });
     } else {
-        modes.set_by_context_unavailable_reason(UnavailableMode::NeedsSizing.to_proto());
+        modes.by_context = Some(ByContextMemoryModeOffer {});
     }
     match claim {
         Ok(bytes) => {
@@ -168,9 +175,8 @@ pub(crate) fn memory_modes(
 /// The memory modes a selection can launch in on its target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AvailableModes {
-    /// The selection is sized, or its engine launches by context with the supplied values and no
-    /// sizing.
-    pub(crate) by_context: bool,
+    /// Why the engine cannot offer by context, absent when it can.
+    pub(crate) by_context_unavailable: Option<ByContextUnavailable>,
 
     /// The target's memory reading gives a whole-pool claim of some memory, or no target is
     /// known to judge it on.
@@ -191,7 +197,13 @@ impl AvailableModes {
         let launches_without_sizing = !selection.context.by_context_needs_sizing()
             && check_complete(MemoryMode::ByContext, schema, values).is_ok();
         Self {
-            by_context: sized || launches_without_sizing,
+            by_context_unavailable: if selection.context.request_cap_only {
+                Some(ByContextUnavailable::Unsupported)
+            } else if sized || launches_without_sizing {
+                None
+            } else {
+                Some(ByContextUnavailable::NeedsSizing)
+            },
             full_gpu: selection
                 .target_memory
                 .as_ref()
@@ -205,11 +217,11 @@ impl AvailableModes {
     fn pick(self, prefers_by_context: bool, values: &ParameterValues) -> Option<MemoryMode> {
         let prefers_by_context = prefers_by_context
             || unsigned_parameter_value(values, TOTAL_CONTEXT_PARAMETER_ID).is_some();
-        if prefers_by_context && self.by_context {
+        if prefers_by_context && self.by_context_unavailable.is_none() {
             Some(MemoryMode::ByContext)
         } else if self.full_gpu {
             Some(MemoryMode::FullGpu)
-        } else if self.by_context {
+        } else if self.by_context_unavailable.is_none() {
             Some(MemoryMode::ByContext)
         } else {
             None
@@ -217,13 +229,17 @@ impl AvailableModes {
     }
 }
 
-/// Why a selection doesn't offer a memory mode on its target.
+/// A configuration may lack a memory guarantee or just the sizing needed to launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ByContextUnavailable {
+    Unsupported,
+
+    NeedsSizing,
+}
+
+/// Why a selection doesn't offer full GPU on its target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnavailableMode {
-    /// By context: the selection isn't sized, and only sizing could give a value its engine
-    /// needs.
-    NeedsSizing,
-
     /// Full GPU: what runs on the target holds all its free memory.
     NoFreeMemory,
 
@@ -234,7 +250,6 @@ enum UnavailableMode {
 impl UnavailableMode {
     fn to_proto(self) -> MemoryModeUnavailableReason {
         match self {
-            Self::NeedsSizing => MemoryModeUnavailableReason::NeedsSizing,
             Self::NoFreeMemory => MemoryModeUnavailableReason::NoFreeMemory,
             Self::FreeMemoryUnknown => MemoryModeUnavailableReason::FreeMemoryUnknown,
         }
@@ -397,7 +412,7 @@ mod tests {
         };
         let none = ParameterValues::default();
         let both = AvailableModes {
-            by_context: true,
+            by_context_unavailable: None,
             full_gpu: true,
         };
         let by_context_only = AvailableModes {
@@ -405,11 +420,11 @@ mod tests {
             ..both
         };
         let full_gpu_only = AvailableModes {
-            by_context: false,
+            by_context_unavailable: Some(ByContextUnavailable::NeedsSizing),
             ..both
         };
         let neither = AvailableModes {
-            by_context: false,
+            by_context_unavailable: Some(ByContextUnavailable::NeedsSizing),
             full_gpu: false,
         };
         let pick =
@@ -483,12 +498,13 @@ mod tests {
 
     #[test]
     fn by_context_is_refused_only_where_it_isnt_available() {
-        let refused = |mode: MemoryMode, by_context| {
+        let refused = |mode: MemoryMode, by_context: bool| {
             matches!(
                 check_available(
                     mode,
                     AvailableModes {
-                        by_context,
+                        by_context_unavailable: (!by_context)
+                            .then_some(ByContextUnavailable::NeedsSizing),
                         full_gpu: true,
                     }
                 ),

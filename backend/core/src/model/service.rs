@@ -1778,7 +1778,9 @@ mod tests {
         let refusal = crate::model::resolution::memory_mode::check_available(
             crate::inference::memory_mode::MemoryMode::ByContext,
             crate::model::resolution::memory_mode::AvailableModes {
-                by_context: false,
+                by_context_unavailable: Some(
+                    crate::model::resolution::memory_mode::ByContextUnavailable::NeedsSizing,
+                ),
                 full_gpu: true,
             },
         )
