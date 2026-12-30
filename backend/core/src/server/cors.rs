@@ -7,8 +7,6 @@ use http::{
 };
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
-use crate::access::normalize_http_origin;
-
 pub(super) fn for_origins(allowed_origins: Vec<HeaderValue>) -> CorsLayer {
     let allowed_origins: Vec<_> = allowed_origins
         .iter()
@@ -44,4 +42,26 @@ pub(super) fn for_origins(allowed_origins: Vec<HeaderValue>) -> CorsLayer {
             RETRY_AFTER,
             HeaderName::from_static("dotcore-sign-out-persistence"),
         ])
+}
+
+// Compare default HTTP ports consistently but echo the browser's original spelling.
+fn normalize_http_origin(origin: &str) -> &str {
+    match origin.split_once("://") {
+        Some((scheme, authority)) if scheme.eq_ignore_ascii_case("http") => {
+            let normalized = normalize_http_authority(authority);
+            &origin[..scheme.len() + "://".len() + normalized.len()]
+        }
+        _ => origin,
+    }
+}
+
+fn normalize_http_authority(authority: &str) -> &str {
+    if let Some((host, port)) = authority.rsplit_once(':')
+        && port.trim_start_matches('0') == "80"
+        && !host.is_empty()
+        && !host.contains(['/', '?', '#', '@'])
+    {
+        return host;
+    }
+    authority
 }

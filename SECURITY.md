@@ -19,7 +19,7 @@ Include what you found, how to reproduce it, and the Dotcore revision you tested
 
 These are planned work, not vulnerabilities to report:
 
-- **New and reset sites are open by default.** Anyone who can reach an open site can manage it, reveal saved deployment secrets and use its models. Choose a trusted network and [enable authentication](docs/install.md#security) before exposing the site to others.
+- **New and reset sites are open by default.** Anyone who can reach an open site can manage it, reveal saved deployment secrets and use its models. A website could also reach it through your browser via DNS rebinding. Use a [restrictive proxy](docs/install.md#reverse-proxy) or [enable authentication](docs/install.md#security) before exposing the site to others.
 - **Open routes allow anonymous inference.** On a protected site, keep **Require API key** on unless you trust everyone who can reach the route. This includes access to fallback models, which can incur charges or use a friend's grant.
 - **Connections may be unencrypted.** HTTP does not protect passwords, sessions or other traffic from someone on the network. Use a trusted network or provide HTTPS through a trusted proxy.
 - **Open ports.** Console, management and inference addresses may be reachable by others on the network. Sharing a model with a friend opens no inbound port: a site that shares a model or uses a friend's model keeps an outgoing encrypted connection, direct or through public relays. A share reaches only its one model, and you can revoke it at any time.

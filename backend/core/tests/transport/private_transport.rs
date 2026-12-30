@@ -1085,7 +1085,6 @@ fn manager_role_configuration(site_paths: dotcore_domain::SitePaths) -> BackendC
             private_listener: dotcore::composition::ManagerPrivateListener::Configured(
                 "127.0.0.1:0".parse().unwrap(),
             ),
-            proxy_origins: Vec::new(),
             allowed_origins: vec!["http://127.0.0.1:5173".parse().unwrap()],
         }),
     }

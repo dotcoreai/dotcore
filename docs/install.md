@@ -55,15 +55,14 @@ If the administrator account is missing or damaged, the same command recreates i
 
 ### Reverse proxy
 
-To reach the console and management API through your own proxy, set `DOTCORE_PROXY_ORIGINS=https://console.example.org` in the environment that starts Dotcore, then restart it. Separate multiple addresses with commas. Use HTTP or HTTPS, a lowercase hostname or IPv4 address, and the port if nonstandard. Leave out paths and trailing slashes.
+Forward Dotcore's public port through your proxy. Serve the console and both APIs together.
+Point inference clients at the proxy's `/v1` URL and send POST requests with `Content-Type: application/json`.
 
-Forward the whole site to Dotcore's public port. Preserve the original `Host` and browser `Origin`. The proxy must enforce HTTPS and accept only hostnames you control.
+To restrict hostnames, enforce them at the proxy and block direct access to Dotcore's ports.
+A website could otherwise use your browser to manage an open site or call anonymous routes
+through DNS rebinding. Enable authentication and keep sensitive routes private.
 
-**Inference only:** Point your client at the proxy's `/v1` URL. No address registration is needed. Send POST requests with `Content-Type: application/json`.
-
-A website could use a browser on your network to call anonymous routes through DNS rebinding. This includes routes you open on a protected site. To restrict hostnames, enforce them at the proxy and block direct access to Dotcore's ports. Require credentials on routes where unwanted use could cost you money.
-
-**Restrict access before a reset.** The proxy setting survives, but an ordinary reset turns off sign-in. Anyone who can reach the site can then manage it. Use `dotc site reset --auth` to keep the replacement protected.
+**Restrict access before a reset.** An ordinary reset turns off sign-in. Use `dotc site reset --auth` to keep the replacement protected.
 
 ## Update
 

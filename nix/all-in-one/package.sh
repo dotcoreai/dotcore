@@ -702,7 +702,6 @@ if "$launcher" --auth --site-dir "$port_site" >"$work/auth.out" 2>"$work/auth.er
 fi
 grep -Fq 'dotc site administrator' "$work/auth.err" || fail 'missing open site remedy'
 # The console uses the listener's canonical name, or the node host for a wildcard listener.
-export DOTCORE_PROXY_ORIGINS=https://console.example.org
 for inference_address in 'LocalHost.' 0.0.0.0; do
   case "$inference_address" in
     LocalHost.) console_host=localhost ;;
@@ -713,18 +712,11 @@ for inference_address in 'LocalHost.' 0.0.0.0; do
   console_authority="$console_host:$port_public"
   list_models_anonymously "$port_public" https://console.example.org console.example.org >"$work/proxy-response" ||
     fail 'proxied management request failed'
-  if [[ -n ${DOTCORE_PROXY_ORIGINS:-} ]]; then
-    tr -d '\r' <"$work/proxy-response" | grep -aqiE 'grpc-status: ?0' ||
-      fail 'configured proxy could not manage the site'
-    # The next start uses the same site without the proxy declaration.
-    unset DOTCORE_PROXY_ORIGINS
-  else
-    tr -d '\r' <"$work/proxy-response" | grep -aqiE '^dotcore-address-refused: true$' ||
-      fail 'removing the proxy did not report an address refusal'
-  fi
+  tr -d '\r' <"$work/proxy-response" | grep -aqiE 'grpc-status: ?0' ||
+    fail 'unregistered proxy could not manage the open site'
   curl -fsS --max-time 5 -H 'Host: console.example.org' -H 'Origin: https://other.example.org' \
     "http://127.0.0.1:$port_public/v1/models" >"$work/proxy-models" ||
-    fail 'inference must work independently of the console proxy setting'
+    fail 'unregistered proxy could not list inference routes'
   assert_empty_model_list "$work/proxy-models"
   for authority in "$console_authority" "$console_host:$port_inference"; do
     curl -fsS --max-time 5 -H "Host: $authority" \
@@ -745,8 +737,8 @@ for inference_address in 'LocalHost.' 0.0.0.0; do
     fail "open management refused the packaged console origin http://$console_authority"
   list_models_anonymously "$port_public" 'http://foreign.example:1234' "$console_authority" >"$work/foreign-response" ||
     fail 'foreign-origin management request failed'
-  tr -d '\r' <"$work/foreign-response" | grep -aqiE '^grpc-status: ?7$' ||
-    fail 'open management accepted a foreign browser origin'
+  tr -d '\r' <"$work/foreign-response" | grep -aqiE 'grpc-status: ?0' ||
+    fail 'open management refused an unrelated origin'
   kill -TERM "$launcher_pid"
   wait "$launcher_pid" || fail 'open manager did not stop normally'
   launcher_pid=''

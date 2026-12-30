@@ -345,7 +345,6 @@ async fn backend_preparation_fails_when_the_inference_listener_cannot_bind() {
                     private_listener: dotcore::composition::ManagerPrivateListener::SiteDefault {
                         port: 0,
                     },
-                    proxy_origins: Vec::new(),
                     allowed_origins: vec!["http://127.0.0.1:5173".parse().unwrap()],
                 },
             ),

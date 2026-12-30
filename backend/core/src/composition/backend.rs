@@ -335,17 +335,6 @@ impl Backend {
                 error,
             )
         })?;
-        let management_hosts = addresses
-            .management
-            .into_iter()
-            .flat_map(|address| {
-                let configured = server
-                    .management_bind_address
-                    .host()
-                    .map(|host| format!("{host}:{}", address.port()));
-                std::iter::once(address.to_string()).chain(configured)
-            })
-            .chain(credential_addresses.iter().map(ToString::to_string));
         let inference_policy = {
             let site = &capabilities.manager.site_repository;
             let user_keys = crate::access::UserApiKeyAdmission::new(
@@ -378,12 +367,8 @@ impl Backend {
             sign_in: capabilities.manager.sign_in.clone(),
             custody,
         };
-        let admission = crate::access::ManagementAdmission::new(
-            capabilities.manager.sign_in.clone(),
-            management_hosts,
-            &server.allowed_origins,
-            server.proxy_origins,
-        );
+        let admission =
+            crate::access::ManagementAdmission::new(capabilities.manager.sign_in.clone());
         let local_credential =
             publish_local_credential(&session_writes, credential_addresses, inference_addresses)
                 .await?;

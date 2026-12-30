@@ -2,14 +2,9 @@
 //!
 //! With authentication enabled, management calls require a session or local credential, except
 //! for sign-in and status. With authentication disabled, anonymous calls can manage the site,
-//! but a supplied invalid credential, a foreign host, or a foreign browser origin is refused.
+//! but a supplied invalid credential is refused.
 
-use std::sync::Arc;
-
-use http::{
-    HeaderMap, HeaderValue, Uri,
-    header::{AUTHORIZATION, HOST, ORIGIN},
-};
+use http::{HeaderMap, Uri, header::AUTHORIZATION};
 use tonic::Status;
 
 use super::manager::{Caller, SignInManager};
@@ -27,35 +22,16 @@ const ISSUE_CODING_AGENT_CREDENTIAL: &str =
 #[derive(Clone)]
 pub(crate) struct ManagementAdmission {
     sign_in: SignInManager,
-
-    /// The allowed hosts and origins, checked only when authentication is disabled.
-    addresses: Option<Arc<ManagementAddresses>>,
 }
 
 impl ManagementAdmission {
-    /// Admits management calls to the site's listener and approved console origins.
-    pub(crate) fn new(
-        sign_in: SignInManager,
-        management_hosts: impl IntoIterator<Item = String>,
-        console_origins: &[HeaderValue],
-        proxy_origins: Vec<Uri>,
-    ) -> Self {
-        let addresses = sign_in.authentication_disabled().then(|| {
-            Arc::new(ManagementAddresses::new(
-                management_hosts,
-                console_origins,
-                proxy_origins,
-            ))
-        });
-        Self { sign_in, addresses }
+    pub(crate) fn new(sign_in: SignInManager) -> Self {
+        Self { sign_in }
     }
 
-    /// Checks the request's address when authentication is disabled, then admits public methods
-    /// or resolves the caller. An invalid presented credential never grants management access.
+    /// Admits public methods or resolves the caller. An invalid presented credential
+    /// never grants management access.
     pub(crate) fn admit(&self, uri: &Uri, headers: &HeaderMap) -> Result<Admitted, Status> {
-        if let Some(addresses) = &self.addresses {
-            addresses.check(uri, headers)?;
-        }
         if PUBLIC_METHODS.contains(&uri.path()) {
             return Ok(Admitted::Public);
         }
@@ -96,97 +72,6 @@ pub(crate) enum Admitted {
     Caller(Caller),
 }
 
-/// The hosts and origins calls may name when authentication is disabled.
-struct ManagementAddresses {
-    hosts: Vec<String>,
-    origins: Vec<String>,
-    proxy_origins: Vec<Uri>,
-}
-
-impl ManagementAddresses {
-    fn new(
-        management_hosts: impl IntoIterator<Item = String>,
-        console_origins: &[HeaderValue],
-        proxy_origins: Vec<Uri>,
-    ) -> Self {
-        let management_origins = management_hosts
-            .into_iter()
-            .map(|host| format!("http://{}", normalize_http_authority(&host)));
-        let origins: Vec<String> = console_origins
-            .iter()
-            .filter_map(|origin| origin.to_str().ok())
-            .map(normalize_http_origin)
-            .map(str::to_owned)
-            .chain(management_origins)
-            .collect();
-        let hosts = origins
-            .iter()
-            .filter_map(|origin| origin.strip_prefix("http://"))
-            .map(str::to_owned)
-            .collect();
-        Self {
-            hosts,
-            origins,
-            proxy_origins,
-        }
-    }
-
-    /// Requires a known host and, if supplied, a known origin. A null origin is never accepted.
-    fn check(&self, uri: &Uri, headers: &HeaderMap) -> Result<(), Status> {
-        let authority = uri.authority().map(|authority| authority.as_str());
-        let host = one_header(headers, HOST)?;
-        if authority.is_none() && host.is_none() {
-            return Err(foreign_address());
-        }
-        let origin = one_header(headers, ORIGIN)?;
-        if crate::access::matches_proxy(&self.proxy_origins, authority, host, origin) {
-            return Ok(());
-        }
-        let known_host = |host: &str| {
-            let host = normalize_http_authority(host);
-            self.hosts
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(host))
-        };
-        if !authority.into_iter().chain(host).all(known_host) {
-            return Err(foreign_address());
-        }
-        if let Some(origin) = origin {
-            let origin = normalize_http_origin(origin);
-            let known = self
-                .origins
-                .iter()
-                .any(|known| known.eq_ignore_ascii_case(origin));
-            if !known {
-                return Err(foreign_address());
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Omits the default HTTP port for comparisons without changing the origin's other components.
-pub(crate) fn normalize_http_origin(origin: &str) -> &str {
-    match origin.split_once("://") {
-        Some((scheme, authority)) if scheme.eq_ignore_ascii_case("http") => {
-            let normalized = normalize_http_authority(authority);
-            &origin[..scheme.len() + "://".len() + normalized.len()]
-        }
-        _ => origin,
-    }
-}
-
-fn normalize_http_authority(authority: &str) -> &str {
-    if let Some((host, port)) = authority.rsplit_once(':')
-        && port.trim_start_matches('0') == "80"
-        && !host.is_empty()
-        && !host.contains(['/', '?', '#', '@'])
-    {
-        return host;
-    }
-    authority
-}
-
 /// The bearer token in an authorization header value, if it carries one.
 pub(super) fn bearer_token(authorization: &str) -> Option<&str> {
     let (scheme, token) = authorization.split_once(' ')?;
@@ -194,31 +79,8 @@ pub(super) fn bearer_token(authorization: &str) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-fn one_header(headers: &HeaderMap, name: http::HeaderName) -> Result<Option<&str>, Status> {
-    let values = headers.get_all(name);
-    let mut values = values.iter();
-    let first = values.next();
-    if values.next().is_some() {
-        return Err(foreign_address());
-    }
-    first
-        .map(|value| value.to_str().map_err(|_| foreign_address()))
-        .transpose()
-}
-
 fn not_signed_in() -> Status {
     Status::unauthenticated("Sign in to manage this site")
-}
-
-fn foreign_address() -> Status {
-    let mut status = Status::permission_denied(
-        "This site accepts calls only from its own console and management addresses when authentication is disabled",
-    );
-    status.metadata_mut().insert(
-        "dotcore-address-refused",
-        "true".parse().expect("static metadata"),
-    );
-    status
 }
 
 #[cfg(test)]
@@ -226,6 +88,7 @@ mod tests {
     use std::{fs, net::SocketAddr, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
 
     use dotcore_domain::{clock::VirtualClock, deployment::secret::SecretValue, timing::Timing};
+    use http::HeaderValue;
     use tonic::Code;
 
     use super::*;
@@ -235,7 +98,6 @@ mod tests {
     };
 
     const MANAGEMENT: &str = "192.0.2.10:50051";
-    const CONSOLE: &str = "http://192.0.2.10:21005";
     const SITE_SERVICE: &str = "/dotcore.site.v1.SiteService/GetSite";
     const PASSWORD: &str = "correct horse battery staple";
 
@@ -313,87 +175,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn opting_out_admits_only_the_site_s_own_hosts_and_origins() {
+    async fn open_management_and_status_accept_unregistered_addresses() {
         let fixture = Fixture::new(true);
         let admission = fixture.admission();
-        let console_host = CONSOLE.trim_start_matches("http://");
-        let browser = |host: &str, origin: Option<&str>| {
-            let mut headers = HeaderMap::new();
-            headers.insert(HOST, host.parse().expect("host"));
-            if let Some(origin) = origin {
-                headers.insert(ORIGIN, origin.parse().expect("origin"));
-            }
-            headers
-        };
-
-        for (host, origin) in [
-            (console_host, Some(CONSOLE)),
-            ("proxy.test:443", Some("https://proxy.test")),
-            ("second.test:8443", None),
-            (MANAGEMENT, None),
-            (console_host, None),
-        ] {
+        let headers = HeaderMap::from_iter([
+            (http::header::HOST, HeaderValue::from_static("lab.test")),
+            (
+                http::header::ORIGIN,
+                HeaderValue::from_static("https://other.test"),
+            ),
+        ]);
+        for path in [SITE_SERVICE, PUBLIC_METHODS[0]] {
             admission
-                .admit(&uri(SITE_SERVICE), &browser(host, origin))
-                .unwrap_or_else(|status| panic!("{host} {origin:?} refused: {status:?}"));
-        }
-        for (host, origin) in [
-            ("evil.example:80", None),
-            ("proxy.test:80", Some("https://proxy.test")),
-            ("proxy.test", Some("https://second.test:8443")),
-            ("proxy.test", Some(CONSOLE)),
-            (console_host, Some("https://proxy.test")),
-            (console_host, Some("http://evil.example")),
-            (console_host, Some("null")),
-            (MANAGEMENT, Some("http://192.0.2.10:21006")),
-        ] {
-            for path in [SITE_SERVICE, PUBLIC_METHODS[0]] {
-                let status = refusal(&admission, &uri(path), &browser(host, origin));
-                assert_eq!(
-                    status.code(),
-                    Code::PermissionDenied,
-                    "{host} {origin:?} {path}"
-                );
-            }
-        }
-        let foreign_authority = refusal(
-            &admission,
-            &"http://evil.example:50051/dotcore.site.v1.SiteService/GetSite"
-                .parse()
-                .expect("uri"),
-            &HeaderMap::new(),
-        );
-        assert_eq!(foreign_authority.code(), Code::PermissionDenied);
-        let no_host = refusal(&admission, &uri(SITE_SERVICE), &HeaderMap::new());
-        assert_eq!(no_host.code(), Code::PermissionDenied);
-    }
-
-    #[test]
-    fn opting_out_treats_only_the_default_http_port_as_optional() {
-        let addresses = ManagementAddresses::new(
-            ["[::1]:80".to_owned()],
-            &[HeaderValue::from_static("http://site.test:80")],
-            vec![],
-        );
-
-        for (authority, host, origin, accepted) in [
-            ("[::1]", "site.test:80", "http://site.test", true),
-            ("[::1]:80", "SITE.test", "http://site.test:80", true),
-            ("[::1]:81", "site.test", "http://site.test", false),
-            ("[::1]", "site.test:81", "http://site.test", false),
-            ("[::1]", "site.test", "http://site.test:81", false),
-        ] {
-            let request_uri = uri(&format!("http://{authority}{SITE_SERVICE}"));
-            let headers = HeaderMap::from_iter([
-                (HOST, host.parse().expect("host")),
-                (ORIGIN, origin.parse().expect("origin")),
-            ]);
-            let result = addresses.check(&request_uri, &headers);
-            if accepted {
-                result.unwrap_or_else(|status| panic!("{authority} {host} {origin}: {status}"));
-            } else {
-                assert_eq!(result.expect_err(origin).code(), Code::PermissionDenied);
-            }
+                .admit(&uri(&format!("https://lab.test{path}")), &headers)
+                .expect("unregistered address");
         }
     }
 
@@ -434,12 +229,7 @@ mod tests {
         }
 
         fn admission(&self) -> ManagementAdmission {
-            ManagementAdmission::new(
-                self.sign_in.clone(),
-                [MANAGEMENT.to_owned()],
-                &[HeaderValue::from_static(CONSOLE)],
-                vec![uri("https://proxy.test"), uri("https://second.test:8443")],
-            )
+            ManagementAdmission::new(self.sign_in.clone())
         }
 
         fn local_credential(&self) -> String {

@@ -134,12 +134,6 @@ impl BackendConfiguration {
                     .allowed_origins
                     .push(origin_header(&public_origin, PUBLIC_ORIGIN_ENV)?);
             }
-            if let Some(value) = read(PROXY_ORIGINS_ENV)? {
-                server.proxy_origins = value
-                    .split(',')
-                    .map(|entry| proxy_origin(entry.trim()))
-                    .collect::<Result<_, _>>()?;
-            }
         }
         Ok(configuration)
     }
@@ -184,7 +178,6 @@ impl BackendConfiguration {
                     port: DEFAULT_PRIVATE_PORT,
                 },
                 allowed_origins,
-                proxy_origins: Vec::new(),
             }),
         })
     }
@@ -213,8 +206,6 @@ pub struct ServerConfiguration {
     pub inference_bind_address: BindAddress,
     pub private_listener: ManagerPrivateListener,
     pub allowed_origins: Vec<HeaderValue>,
-    /// External addresses served by same-origin reverse proxies, not cross-origin clients.
-    pub proxy_origins: Vec<http::Uri>,
 }
 
 /// Where the manager's private listener, the one joined nodes dial, binds. Composition resolves
@@ -307,7 +298,6 @@ pub const DEV_SOURCE_FLAKE_ENV: &str = "DOTCORE_DEV_SOURCE_FLAKE";
 
 /// The ingress origin allowed to send management requests.
 pub const PUBLIC_ORIGIN_ENV: &str = "DOTCORE_PUBLIC_ORIGIN";
-pub(super) const PROXY_ORIGINS_ENV: &str = "DOTCORE_PROXY_ORIGINS";
 pub const PACKAGED_SOURCE_FLAKE_ENV: &str = "DOTCORE_PACKAGED_SOURCE_FLAKE";
 
 /// Role a node folder plays, derived from its contents.
@@ -357,32 +347,6 @@ fn specific_bind_address(
         )));
     }
     Ok(address)
-}
-
-fn proxy_origin(value: &str) -> Result<http::Uri, BackendConfigurationError> {
-    let invalid = || {
-        configuration_error(format!(
-            "{PROXY_ORIGINS_ENV} requires comma-separated HTTP or HTTPS origins with a lowercase host and optional port"
-        ))
-    };
-    let authority = value
-        .strip_prefix("https://")
-        .or_else(|| value.strip_prefix("http://"))
-        .ok_or_else(invalid)?;
-    let host = match authority.split_once(':') {
-        Some((host, port)) => {
-            if port.starts_with('0')
-                || !port.bytes().all(|byte| byte.is_ascii_digit())
-                || port.parse::<u16>().unwrap_or(0) == 0
-            {
-                return Err(invalid());
-            }
-            host
-        }
-        None => authority,
-    };
-    SiteNodeHost::parse(host).map_err(|_| invalid())?;
-    value.parse().map_err(|_| invalid())
 }
 
 /// Converts a configured console origin to its canonical HTTP header.
@@ -700,10 +664,6 @@ mod tests {
             (INFERENCE_ADDR_ENV, "0.0.0.0:50052"),
             (FRONTEND_ORIGIN_ENV, "http://manager.example:5173"),
             (PUBLIC_ORIGIN_ENV, "http://manager.example:8080"),
-            (
-                "DOTCORE_PROXY_ORIGINS",
-                "https://proxy.test:443,http://192.0.2.1:8080",
-            ),
         ];
 
         let configuration = from_environment(&manager, &variables).expect("manager configuration");
@@ -718,32 +678,6 @@ mod tests {
             ]
         );
 
-        assert_eq!(
-            server.proxy_origins,
-            [
-                "https://proxy.test:443".parse::<http::Uri>().unwrap(),
-                "http://192.0.2.1:8080".parse::<http::Uri>().unwrap()
-            ]
-        );
-        for invalid in [
-            "",
-            "null",
-            "http://*",
-            "https://bad.test/",
-            "https://user@example.org",
-            "https://host:0",
-            "https://host:65536",
-            "https://host?",
-            "https://host#fragment",
-            "http://host,",
-            "ftp://host",
-        ] {
-            let proxy = [("DOTCORE_PROXY_ORIGINS", invalid)];
-            let malformed = [&variables[..5], &proxy].concat();
-            let error = from_environment(&manager, &malformed).unwrap_err();
-            assert!(error.to_string().contains("DOTCORE_PROXY_ORIGINS"));
-            from_environment(&joined, &proxy).expect("worker ignores proxy settings");
-        }
         let invalid_origin = [(PUBLIC_ORIGIN_ENV, "null")];
         let malformed = [&variables[..4], &invalid_origin].concat();
         assert!(from_environment(&manager, &malformed).is_err());
