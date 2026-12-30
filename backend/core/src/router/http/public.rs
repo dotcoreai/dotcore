@@ -1,8 +1,8 @@
-//! Credential and address checks for the public inference request head.
+//! Credential and HTTP checks for ordinary inference requests.
 
 use std::time::Duration;
 
-use http::{HeaderMap, HeaderName, Uri, header, uri::Authority};
+use http::{HeaderName, Uri, header, uri::Authority};
 
 use super::{
     policy::{CredentialEnded, RequestAccess, RequestHeadPolicy},
@@ -10,103 +10,31 @@ use super::{
     response::authentication_required,
     share::bearer_token,
 };
-use crate::{
-    access::{normalize_http_origin, omit_default_port},
-    router::openai::{self, OpenAiResponse},
-};
+use crate::router::openai::{self, OpenAiResponse};
 
 type Verify = dyn Fn(&str) -> Option<CredentialEnded> + Send + Sync;
 
-/// Admits only calls to the site's inference addresses. On a protected site it requires an
-/// inference credential; an explicitly open site may admit an anonymous same-origin request.
+/// Determines which routes a caller may use. A supplied credential must be valid even
+/// on an open site, and its lifetime bounds the request.
 pub(crate) struct PublicInferencePolicy {
     open: bool,
-    hosts: Vec<(Authority, u16)>,
-    origins: Vec<String>,
-    proxy_origins: Vec<Uri>,
     verify: Box<Verify>,
     header_deadline: Duration,
 }
 
 impl PublicInferencePolicy {
-    /// Takes the configured direct authorities and ingress origins, not forwarded headers.
-    /// The verifier grants access only with the lifetime of an admitted credential, and
-    /// `header_deadline` bounds how long a request's head may take.
+    /// Sets the site access policy and the deadline for receiving request headers.
+    /// The verifier returns the lifetime of each accepted credential.
     pub(crate) fn new(
         open: bool,
         header_deadline: Duration,
-        direct: impl IntoIterator<Item = Authority>,
-        ingress: impl IntoIterator<Item = Uri>,
-        proxy_origins: Vec<Uri>,
         verify: impl Fn(&str) -> Option<CredentialEnded> + Send + Sync + 'static,
     ) -> Self {
-        let mut hosts = Vec::new();
-        let mut origins = Vec::new();
-        for authority in direct {
-            origins.push(format!("http://{authority}"));
-            hosts.push((authority, 80));
-        }
-        for origin in ingress {
-            let (Some(scheme), Some(authority)) = (origin.scheme_str(), origin.authority()) else {
-                continue;
-            };
-            let default_port = match scheme {
-                "http" => 80,
-                "https" => 443,
-                _ => continue,
-            };
-            if origin.path() != "/" || origin.query().is_some() || authority.as_str().contains('@')
-            {
-                continue;
-            }
-            origins.push(format!("{scheme}://{authority}"));
-            hosts.push((authority.clone(), default_port));
-        }
         Self {
             open,
-            hosts,
-            origins,
-            proxy_origins,
             verify: Box::new(verify),
             header_deadline,
         }
-    }
-
-    fn check_addresses(&self, head: &OpenAiRequestHead) -> Result<(), OpenAiResponse> {
-        let host = one_header(&head.addresses, header::HOST)?;
-        let target = head.path.parse::<Uri>().ok();
-        let authority = target
-            .as_ref()
-            .and_then(Uri::authority)
-            .map(Authority::as_str);
-        let host = host.ok_or_else(foreign_address)?;
-        let origin = if self.open || head.authorization().is_none() {
-            one_header(&head.addresses, header::ORIGIN)?
-        } else {
-            None
-        };
-        if crate::access::matches_proxy(&self.proxy_origins, authority, Some(host), origin) {
-            return Ok(());
-        }
-        let known_host = |host: &str| {
-            !host.contains('@')
-                && self.hosts.iter().any(|(known, default)| {
-                    omit_default_port(known.as_str(), *default)
-                        .eq_ignore_ascii_case(omit_default_port(host, *default))
-                })
-        };
-        if !known_host(host) || authority.is_some_and(|host| !known_host(host)) {
-            return Err(foreign_address());
-        }
-        if let Some(origin) = origin
-            && !self
-                .origins
-                .iter()
-                .any(|known| normalize_origin(known).eq_ignore_ascii_case(normalize_origin(origin)))
-        {
-            return Err(foreign_address());
-        }
-        Ok(())
     }
 }
 
@@ -120,29 +48,26 @@ impl RequestHeadPolicy for PublicInferencePolicy {
         head: &OpenAiRequestHead,
         open_routes: bool,
     ) -> Result<RequestAccess, OpenAiResponse> {
-        if head.malformed_authorization().is_some()
-            || (!self.open && !open_routes && head.authorization().is_none())
-        {
-            return Err(authentication_required());
-        }
-        self.check_addresses(head)?;
-        let Some(value) = head.authorization() else {
-            return Ok(if self.open {
-                RequestAccess::AnyRoute(None)
-            } else {
-                RequestAccess::Anonymous
-            });
+        let access = match head.authorization() {
+            _ if head.malformed_authorization().is_some() => return Err(authentication_required()),
+            Some(value) => {
+                let ended = bearer_token(value.expose())
+                    .filter(|token| {
+                        !token.is_empty()
+                            && !token
+                                .bytes()
+                                .any(|byte| byte.is_ascii_whitespace() || byte == b',')
+                    })
+                    .and_then(&self.verify)
+                    .ok_or_else(authentication_required)?;
+                RequestAccess::AnyRoute(Some(ended))
+            }
+            None if self.open => RequestAccess::AnyRoute(None),
+            None if open_routes => RequestAccess::Anonymous,
+            None => return Err(authentication_required()),
         };
-        let ended = bearer_token(value.expose())
-            .filter(|token| {
-                !token.is_empty()
-                    && !token
-                        .bytes()
-                        .any(|byte| byte.is_ascii_whitespace() || byte == b',')
-            })
-            .and_then(&self.verify)
-            .ok_or_else(authentication_required)?;
-        Ok(RequestAccess::AnyRoute(Some(ended)))
+        check_http(head)?;
+        Ok(access)
     }
 
     fn malformed_authorization(&self, _message: &'static str) -> OpenAiResponse {
@@ -150,31 +75,46 @@ impl RequestHeadPolicy for PublicInferencePolicy {
     }
 }
 
-fn one_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, OpenAiResponse> {
-    let mut values = headers.get_all(name).into_iter();
-    let first = values.next();
-    if values.next().is_some() {
-        return Err(foreign_address());
-    }
-    first
-        .map(|value| value.to_str().map_err(|_| foreign_address()))
-        .transpose()
-}
-
-fn normalize_origin(origin: &str) -> &str {
-    if let Some((scheme, authority)) = origin.split_once("://")
-        && scheme.eq_ignore_ascii_case("https")
+fn check_http(head: &OpenAiRequestHead) -> Result<(), OpenAiResponse> {
+    let invalid_target = || {
+        openai::error(
+            400,
+            "invalid_request_error",
+            "Invalid HTTP host or request target.",
+        )
+    };
+    let host = single_header(head, header::HOST)
+        .filter(|host| !host.contains(['@', ',']))
+        .and_then(|host| host.parse::<Authority>().ok())
+        .ok_or_else(invalid_target)?;
+    let target = head.path.parse::<Uri>().map_err(|_| invalid_target())?;
+    if host.host().is_empty()
+        || (host.as_str() != host.host() && host.port_u16().is_none())
+        || target
+            .authority()
+            .is_some_and(|authority| authority != &host)
     {
-        let host = omit_default_port(authority, 443);
-        return &origin[..scheme.len() + "://".len() + host.len()];
+        return Err(invalid_target());
     }
-    normalize_http_origin(origin)
+
+    // A cross-origin browser must preflight JSON instead of sending a simple POST.
+    if head.method == "POST"
+        && !single_header(head, header::CONTENT_TYPE).is_some_and(|value| {
+            let media = value.split_once(';').map_or(value, |(media, _)| media);
+            !value.contains(',') && media.trim().eq_ignore_ascii_case("application/json")
+        })
+    {
+        return Err(openai::error(
+            415,
+            "invalid_request_error",
+            "Inference requests require Content-Type: application/json.",
+        ));
+    }
+    Ok(())
 }
 
-fn foreign_address() -> OpenAiResponse {
-    openai::error(
-        403,
-        "permission_error",
-        "This is not an allowed inference address.",
-    )
+fn single_header(head: &OpenAiRequestHead, name: HeaderName) -> Option<&str> {
+    let mut values = head.headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
 }

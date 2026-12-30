@@ -80,6 +80,8 @@ sequenceDiagram
   never manages the site. When authentication is disabled, ordinary management calls may omit a
   credential ([security](security.md#running-without-authentication)). Issuing a local coding agent's
   credential always requires the local management credential.
+- Management access depends on the site's policy and the caller's credentials, not the hostname
+  or browser origin. A proxy does not establish the caller's identity.
 - The sign-in status says whether you are signed in and whether authentication is disabled. It never
   reveals a username or reports development mode or a missing administrator.
 - A wrong username and a wrong password get the same answer, with the same work behind it.
@@ -182,7 +184,8 @@ sequenceDiagram
 - On a protected site, every inference address requires an API key or console session unless you
   explicitly open the route. Without credentials, discovery lists only open routes. With no open
   routes, even discovery requires credentials. [Open sites](security.md#running-without-authentication)
-  allow anonymous calls to every route.
+  allow anonymous calls to every route. The same rules apply at every reachable address,
+  whether clients connect directly or through a proxy.
 - Reject invalid credentials before reading the body. Where anonymous calls are possible, limit
   their time, size and concurrency while reading the requested model. Check access to the resolved
   route before waiting, waking models or contacting another site. Closing anonymous access ends

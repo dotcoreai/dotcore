@@ -367,14 +367,7 @@ mod tests {
     }
 
     fn entry_with_one_place_per_stage(open: bool) -> InferenceEntry {
-        let policy = PublicInferencePolicy::new(
-            open,
-            Duration::from_secs(10),
-            ["localhost".parse().expect("authority")],
-            [],
-            vec![],
-            |_| None,
-        );
+        let policy = PublicInferencePolicy::new(open, Duration::from_secs(10), |_| None);
         InferenceEntry::new(
             RoutingFixture::empty().router.clone(),
             policy,
@@ -400,7 +393,7 @@ mod tests {
             b"GET /v1/models HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec()
         } else {
             format!(
-                "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
                 upload.len() + 1
             )
             .into_bytes()
@@ -430,14 +423,7 @@ mod tests {
         let routing = RoutingFixture::empty();
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
         let address = listener.local_addr().expect("address");
-        let policy = PublicInferencePolicy::new(
-            true,
-            Duration::from_secs(10),
-            [address.to_string().parse().expect("authority")],
-            [],
-            vec![],
-            |_| None,
-        );
+        let policy = PublicInferencePolicy::new(true, Duration::from_secs(10), |_| None);
         let entry = InferenceEntry::new(
             routing.router.clone(),
             policy,

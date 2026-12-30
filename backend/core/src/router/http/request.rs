@@ -13,13 +13,13 @@ use super::{errors::OpenAiBodyReadError, watchers::wait_for_request_cancellation
 use crate::inference::MAX_OPENAI_REQUEST_BODY_BYTES;
 
 /// A parsed inference request head. Credentials stay redacted and separate from the public
-/// request metadata used for address checks and routing.
+/// request metadata used for HTTP validation and routing.
 #[derive(Debug)]
 pub(crate) struct OpenAiRequestHead {
     pub(super) method: String,
     pub(super) path: String,
     authorization: Authorization,
-    pub(super) addresses: HeaderMap,
+    pub(super) headers: HeaderMap,
     share_version: Option<String>,
     share_intent: Option<String>,
     content_length: usize,
@@ -178,7 +178,7 @@ pub(super) fn parse_openai_request_head(
     }
     let mut content_length = None;
     let mut authorization = Authorization::Absent;
-    let mut addresses = HeaderMap::new();
+    let mut headers = HeaderMap::new();
     let mut share_version = None;
     let mut share_intent = None;
     while let Some(line) = lines.next() {
@@ -206,8 +206,8 @@ pub(super) fn parse_openai_request_head(
             continue;
         }
         let value = value.map_err(|_| invalid_header())?;
-        if name == header::HOST || name == header::ORIGIN {
-            addresses.append(name, value);
+        if name == header::HOST || name == header::CONTENT_TYPE {
+            headers.append(name, value);
             continue;
         }
         let value = ascii_value(&value).ok_or_else(invalid_header)?;
@@ -241,7 +241,7 @@ pub(super) fn parse_openai_request_head(
         method,
         path,
         authorization,
-        addresses,
+        headers,
         share_version,
         share_intent,
         content_length: content_length.unwrap_or(0),

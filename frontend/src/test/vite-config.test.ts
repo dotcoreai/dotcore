@@ -17,10 +17,10 @@ describe("Vite development server configuration", () => {
     expect(server).toMatchObject({
       host: "127.0.0.1",
       port: 5173,
-      origin: "http://127.0.0.1:5173",
       strictPort: true,
+      allowedHosts: true,
+      cors: false,
     });
-    expect(server.ws).toEqual({ clientPort: 5173 });
   });
 
   it("listens on the frontend port and serves assets and HMR through the public ingress", () => {
@@ -29,33 +29,13 @@ describe("Vite development server configuration", () => {
     expect(server).toMatchObject({
       host: "100.64.0.7",
       port: 5207,
-      origin: "http://100.64.0.7:5212",
       strictPort: true,
-      allowedHosts: [],
+      allowedHosts: true,
     });
-    // The HMR websocket shares the Vite server; the browser dials it through the ingress port.
-    expect(server.ws).toEqual({ clientPort: 5212 });
-  });
-
-  it("serves assets and live updates from the page origin behind a proxy", () => {
-    const server = getDevServerConfig({
-      ...secondaryEnvironment,
-      DOTCORE_PROXY_ORIGINS: "https://console.test, http://another.test:8080",
-    });
-    expect(server.allowedHosts).toEqual(["console.test", "another.test"]);
     expect(server.cors).toBe(false);
     expect(server.origin).toBeUndefined();
     expect(server.ws).toBeUndefined();
   });
-
-  it.each(["https://.example.org", "https://*.example.org", "https://host/path", "http://host:0"])(
-    "rejects an invalid proxy origin %s",
-    (value) => {
-      expect(() =>
-        getDevServerConfig({ ...secondaryEnvironment, DOTCORE_PROXY_ORIGINS: value }),
-      ).toThrow();
-    },
-  );
 
   it("accepts a DNS host name", () => {
     const server = getDevServerConfig({
@@ -69,9 +49,7 @@ describe("Vite development server configuration", () => {
     expect(server).toMatchObject({
       host: "node-1.example.ts.net",
       port: 5207,
-      origin: "http://node-1.example.ts.net:5212",
-      ws: { clientPort: 5212 },
-      allowedHosts: ["node-1.example.ts.net"],
+      allowedHosts: true,
     });
   });
 
@@ -146,14 +124,5 @@ describe("Vite development server configuration", () => {
     ],
   ])("rejects %s", (_, environment) => {
     expect(() => getDevServerConfig(environment)).toThrow("Invalid Dotcore development endpoint");
-  });
-
-  it("does not opt into wildcard hosts or permissive CORS", () => {
-    const server = getDevServerConfig({});
-
-    expect(server.host).not.toBe(true);
-    expect(server.allowedHosts).not.toBe(true);
-    expect(server.cors).toBe(false);
-    expect(server.allowedHosts ?? []).not.toContain("*");
   });
 });

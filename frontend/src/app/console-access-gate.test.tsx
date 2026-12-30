@@ -459,28 +459,6 @@ describe("the console access gate", () => {
     expect(screen.queryByRole("dialog", { name: "Insecure" })).not.toBeInTheDocument();
   });
 
-  it.each([true, false])(
-    "identifies only Dotcore address refusals and retries (marked: %s)",
-    async (marked) => {
-      fakeSite({
-        disabled: true,
-        failStatusOnce: grpcFailure(
-          Code.PermissionDenied,
-          "Denied",
-          marked ? { "dotcore-address-refused": "true" } : {},
-        ),
-      });
-      const { user } = openConsole();
-      expect(await screen.findByRole("alert")).toHaveTextContent(
-        marked
-          ? "This address isn’t allowed. Use the site’s console address or configure the reverse proxy."
-          : "Could not check sign-in status.",
-      );
-      await user.click(screen.getByRole("button", { name: "Try again" }));
-      expect(await screen.findByText(destination)).toBeVisible();
-    },
-  );
-
   it("fails closed if the status read fails, then allows retry", async () => {
     fakeSite({ failStatusOnce: true });
     const { user } = openConsole();
@@ -674,7 +652,7 @@ function fakeSite({
   managementRefusal,
 }: {
   disabled?: boolean;
-  failStatusOnce?: boolean | Response;
+  failStatusOnce?: boolean;
   throttle?: Response;
   signOutResponse?: Promise<Response>;
   managementRefusal?: Code;
@@ -691,9 +669,7 @@ function fakeSite({
     switch (name) {
       case "GetSignInStatus": {
         if (failStatusOnce) {
-          const failure = failStatusOnce;
           failStatusOnce = false;
-          if (failure instanceof Response) return failure;
           throw new TypeError("Offline");
         }
         const sendStatus = () =>

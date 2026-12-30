@@ -46,8 +46,8 @@ What Dotcore protects, and from whom:
 
 - **A caller on the network** needs a site-issued credential on a protected site, except for
   [routes you open](access.md#calling-a-model). On an open site anyone can manage it and use models.
-- **A website open in your browser** can't act with your console session, can't show the console
-  inside its own page, and can't reach management or inference on a site without authentication.
+- **A website open in your browser** can't use your console session or embed the console.
+  Through DNS rebinding it may manage an open site or use anonymous inference routes.
 - **Code in an app** holds at most its deployment's own key, which reaches inference and nothing
   else.
 - **Other containers on a Linux machine**, engines included, can't call an engine running in Docker
@@ -115,9 +115,8 @@ flowchart LR
 flowchart TB
   SETUP["Site creation or reset"] -->|"default"| OPEN["Authentication disabled"]
   SETUP -->|"administrator"| PROTECTED["Authentication enabled"]
-  OPEN --> CALL{"Ordinary management or inference call"}
-  CALL -->|"no credential"| ALLOW["Allowed"]
-  CALL -->|"invalid credential or foreign host or origin"| REFUSE["Refused"]
+  OPEN -->|"ordinary call without credentials"| ALLOW["Allowed"]
+  OPEN -->|"invalid credential"| REFUSE["Refused"]
   PROTECTED --> START{"Administrator usable?"}
   START -->|"no"| REFUSE
   START -->|"yes"| RUN["Start protected"]
@@ -131,11 +130,11 @@ flowchart TB
   requires the [local management credential](access.md#managing-from-the-site-managers-machine).
   Private node interfaces and model shares keep their own trust rules. App login policy is separate
   ([apps](apps.md#apps-controller)).
-- When authentication is disabled, management and inference accept calls only for the site's own
-  hosts and origins. The manager can add exact external addresses served by a reverse proxy at
-  startup. These do not grant cross-origin browser access or become local credential destinations.
-  Where the browser origin is checked, it must match the proxy address used. Without an origin,
-  only the host and port can be checked. The proxy enforces HTTPS. Forwarded headers never grant trust.
+- The console, management and inference accept any hostname without registration. Browser origin
+  does not authorize or deny a call. Cross-origin browser reads remain restricted to explicitly
+  permitted origins. Inference POSTs require JSON.
+- Operators can restrict hostnames at a reverse proxy if they also prevent direct access.
+  A proxy address never becomes a destination for the local management credential.
 - The console always shows when authentication is disabled, and the server warns when it starts.
 
 ## Invariants

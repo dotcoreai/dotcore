@@ -626,7 +626,7 @@ async fn a_stalled_or_oversized_sign_in_and_an_idle_connection_end_while_a_strea
 }
 
 #[tokio::test]
-async fn opting_out_keeps_host_and_origin_checks_on_browser_management_requests() {
+async fn open_management_accepts_any_address_without_granting_cross_origin_reads() {
     let root = support::temporary_fast_fixture();
     support::management::opt_out_site(&root);
     let backend = Running::start_with_origins(
@@ -639,21 +639,16 @@ async fn opting_out_keeps_host_and_origin_checks_on_browser_management_requests(
         "http://{}/dotcore.access.v1.ModelShareService/ListModelShares",
         backend.address,
     );
-    for (host, origin, allowed_origin, accepted) in [
-        ("site.test", "http://site.test", true, true),
-        ("site.test:80", "http://site.test:80", true, true),
-        ("front.test:80", "http://front.test:80", true, true),
-        ("front.test", "http://front.test", true, true),
-        ("site.test:81", "http://site.test", true, false),
-        ("site.test", "http://site.test:81", false, false),
-        ("site.test", "http://site.test/", false, false),
-        ("site.test", "https://site.test", false, false),
-        ("127.0.0.1:5173", CONSOLE_ORIGIN, true, true),
-        ("127.0.0.1", CONSOLE_ORIGIN, true, false),
-        ("127.0.0.1:5173", "http://127.0.0.1", false, false),
-        ("foreign.example", CONSOLE_ORIGIN, true, false),
-        ("127.0.0.1:5173", "http://foreign.example", false, false),
-        ("127.0.0.1:5173", "null", false, false),
+    for (host, origin, allowed_origin) in [
+        ("site.test", "http://site.test", true),
+        ("front.test:80", "http://front.test:80", true),
+        ("site.test:81", "http://site.test", true),
+        ("site.test", "http://site.test:81", false),
+        ("site.test", "http://site.test/", false),
+        ("site.test", "https://site.test", false),
+        ("foreign.example", CONSOLE_ORIGIN, true),
+        ("foreign.example", "http://foreign.example", false),
+        ("foreign.example", "null", false),
     ] {
         let preflight = http
             .request(reqwest::Method::OPTIONS, &url)
@@ -691,12 +686,11 @@ async fn opting_out_keeps_host_and_origin_checks_on_browser_management_requests(
             expected_origin,
             "gRPC-Web response for {host}, {origin}",
         );
-        if accepted {
-            let body = response.bytes().await.expect("gRPC-Web body");
-            assert!(String::from_utf8_lossy(&body).contains("grpc-status:0"));
-        } else {
-            assert_eq!(header(&response, "grpc-status"), "7", "{host}, {origin}");
-        }
+        let body = response.bytes().await.expect("gRPC-Web body");
+        assert!(
+            String::from_utf8_lossy(&body).contains("grpc-status:0"),
+            "{host}, {origin}"
+        );
     }
     backend.stop().await;
 }
@@ -781,7 +775,6 @@ impl Running {
                     management_bind_address: "127.0.0.1:0".parse().expect("management address"),
                     inference_bind_address: "127.0.0.1:0".parse().expect("inference address"),
                     private_listener: ManagerPrivateListener::SiteDefault { port: 0 },
-                    proxy_origins: Vec::new(),
                     allowed_origins: origins
                         .into_iter()
                         .map(|origin| origin.parse().expect("console origin"))

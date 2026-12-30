@@ -30,43 +30,5 @@ pub(crate) use share::{
 pub use sign_in::{AccessStoreError, LocalCredential, PasswordError, StoppedSiteAccess};
 pub(crate) use sign_in::{
     Admitted, CodingAgentCredentials, LocalCredentialFile, ManagementAdmission, SessionService,
-    SignInManager, normalize_http_origin,
+    SignInManager,
 };
-
-/// Matches every supplied authority and browser origin against a single proxy declaration.
-/// Without a browser origin only the authority is observable after TLS termination.
-pub(crate) fn matches_proxy(
-    proxies: &[http::Uri],
-    authority: Option<&str>,
-    host: Option<&str>,
-    origin: Option<&str>,
-) -> bool {
-    proxies.iter().any(|proxy| {
-        let (Some(scheme), Some(address)) = (proxy.scheme_str(), proxy.authority()) else {
-            return false;
-        };
-        let default = if scheme == "https" { 443 } else { 80 };
-        let expected = omit_default_port(address.as_str(), default);
-        let matches =
-            |value: &str| omit_default_port(value, default).eq_ignore_ascii_case(expected);
-        authority.or(host).is_some()
-            && authority.into_iter().chain(host).all(matches)
-            && origin.is_none_or(|origin| {
-                origin.split_once("://").is_some_and(|(protocol, address)| {
-                    protocol.eq_ignore_ascii_case(scheme) && matches(address)
-                })
-            })
-    })
-}
-
-pub(crate) fn omit_default_port(authority: &str, default_port: u16) -> &str {
-    if let Some((host, port)) = authority.rsplit_once(':')
-        && !host.is_empty()
-        && !host.contains(['/', '?', '#', '@'])
-        && port.bytes().all(|byte| byte.is_ascii_digit())
-        && port.parse::<u16>() == Ok(default_port)
-    {
-        return host;
-    }
-    authority
-}

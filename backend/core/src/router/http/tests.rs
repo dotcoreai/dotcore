@@ -219,37 +219,13 @@ async fn public_policy_distinguishes_absent_and_invalid_credentials_on_open_site
     for (headers, open, status) in [
         ("Host: direct.test:50052\r\n", true, "200 OK"),
         (
-            "Host: proxy.test:443\r\nOrigin: https://proxy.test\r\n",
+            "Host: proxy.test\r\nOrigin: https://other.test\r\n",
             true,
             "200 OK",
         ),
+        ("Host: proxy.test\r\nOrigin: null\r\n", true, "200 OK"),
         (
-            "Host: proxy.test\r\nOrigin: http://proxy.test\r\n",
-            true,
-            "403 Forbidden",
-        ),
-        (
-            "Host: proxy.test\r\nOrigin: http://site.test\r\n",
-            true,
-            "403 Forbidden",
-        ),
-        (
-            "Host: proxy.test\r\nOrigin: null\r\nAuthorization: Bearer sample-inference-key\r\n",
-            false,
-            "200 OK",
-        ),
-        (
-            "Host: proxy.test\r\nAuthorization: Bearer synthetic\r\n",
-            true,
-            "401 Unauthorized",
-        ),
-        (
-            "Host: site.test:080\r\nOrigin: http://SITE.test:80\r\n",
-            true,
-            "200 OK",
-        ),
-        (
-            "Host: site.test\r\nAuthorization: Bearer sample-inference-key\r\n",
+            "Host: proxy.test\r\nOrigin: https://other.test\r\nAuthorization: Bearer sample-inference-key\r\n",
             false,
             "200 OK",
         ),
@@ -268,29 +244,16 @@ async fn public_policy_distinguishes_absent_and_invalid_credentials_on_open_site
             true,
             "401 Unauthorized",
         ),
-        ("Host: foreign.test\r\n", true, "403 Forbidden"),
-        (
-            "Host: foreign.test\r\nAuthorization: Bearer sample-inference-key\r\n",
-            false,
-            "403 Forbidden",
-        ),
-        ("Host: site.test\r\nOrigin: null\r\n", true, "403 Forbidden"),
-        (
-            "Host: site.test\r\nOrigin: https://site.test\r\n",
-            true,
-            "403 Forbidden",
-        ),
         (
             "Host: site.test\r\nHost: site.test\r\n",
             true,
-            "403 Forbidden",
+            "400 Bad Request",
         ),
-        (
-            "Host: site.test\r\nOrigin: http://site.test\r\nOrigin: http://site.test\r\n",
-            true,
-            "403 Forbidden",
-        ),
-        ("", true, "403 Forbidden"),
+        ("Host: [::1]:9000\r\n", true, "200 OK"),
+        ("Host: bad host\r\n", true, "400 Bad Request"),
+        ("Host: site.test:invalid\r\n", true, "400 Bad Request"),
+        ("Host: user@site.test\r\n", true, "400 Bad Request"),
+        ("", true, "400 Bad Request"),
     ] {
         let policy: PublicInferencePolicy = public_test_policy(open, |token| {
             (token == "sample-inference-key").then(|| Box::pin(std::future::pending()) as _)
@@ -311,6 +274,49 @@ async fn public_policy_distinguishes_absent_and_invalid_credentials_on_open_site
 }
 
 #[tokio::test]
+async fn public_policy_checks_http_before_reading_a_post_body() {
+    let router = MeteredRouter::start().await;
+    for path in ["/v1/chat/completions", "/v1/responses", "/v1/systemone"] {
+        for headers in [
+            "",
+            "Content-Type: text/plain\r\n",
+            "Content-Type: application/json\r\nContent-Type: text/plain\r\n",
+        ] {
+            let (mut client, handler) = serve_public_test(
+                &router,
+                public_test_policy(true, |_| None),
+                &format!(
+                    "POST {path} HTTP/1.1\r\nHost: proxy.test\r\n{headers}Content-Length: 128\r\n\r\n"
+                ),
+            )
+            .await;
+            assert_public_refusal(
+                &mut client,
+                handler,
+                "415 Unsupported Media Type",
+                "invalid_request_error",
+            )
+            .await;
+        }
+    }
+    let (mut client, handler) = serve_public_test(
+        &router,
+        public_test_policy(true, |_| None),
+        "GET http://other.test/v1/models HTTP/1.1\r\nHost: proxy.test\r\n\r\n",
+    )
+    .await;
+    assert_public_refusal(
+        &mut client,
+        handler,
+        "400 Bad Request",
+        "invalid_request_error",
+    )
+    .await;
+    assert!(router.published.rows().is_empty());
+    assert!(router.node.invoker.invoked_models().is_empty());
+}
+
+#[tokio::test]
 async fn ending_a_public_credential_cancels_an_admitted_request_waiting_for_its_body() {
     let router = MeteredRouter::start().await;
     let admitted = Arc::new(tokio::sync::Notify::new());
@@ -327,7 +333,7 @@ async fn ending_a_public_credential_cancels_an_admitted_request_waiting_for_its_
     let (mut client, handler) = serve_public_test(
         &router,
         policy,
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: site.test\r\nAuthorization: Bearer sample-inference-key\r\nContent-Length: 128\r\n\r\n",
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: lab.test:8080\r\nOrigin: https://other.test\r\nContent-Type: application/json; charset=utf-8\r\nAuthorization: Bearer sample-inference-key\r\nContent-Length: 128\r\n\r\n",
     )
     .await;
     tokio::time::timeout(Duration::from_secs(5), admitted.notified())
@@ -354,7 +360,7 @@ async fn ending_a_public_credential_cancels_a_target_before_its_response_starts(
     });
     let body = r#"{"model":"fallback","messages":[{"role":"user","content":"Hello"}]}"#;
     let request = format!(
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: site.test\r\nAuthorization: Bearer sample-inference-key\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: lab.test:8080\r\nOrigin: https://other.test\r\nContent-Type: application/json; charset=utf-8\r\nAuthorization: Bearer sample-inference-key\r\nContent-Length: {}\r\n\r\n{body}",
         body.len(),
     );
     let (mut client, handler) = serve_public_test(&router, policy, &request).await;
@@ -410,7 +416,7 @@ async fn ending_a_public_credential_cuts_both_sse_formats_off_before_buffered_fr
             move |_| Some(Box::pin(ended.clone().cancelled_owned()))
         });
         let request = format!(
-            "POST {path} HTTP/1.1\r\nHost: site.test\r\nAuthorization: Bearer sample-inference-key\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: lab.test:8080\r\nOrigin: https://other.test\r\nContent-Type: application/json; charset=utf-8\r\nAuthorization: Bearer sample-inference-key\r\nContent-Length: {}\r\n\r\n{body}",
             body.len(),
         );
         let (mut client, handler) = serve_public_test(&router, policy, &request).await;
@@ -3488,14 +3494,7 @@ fn public_test_policy(
     open: bool,
     verify: impl Fn(&str) -> Option<super::policy::CredentialEnded> + Send + Sync + 'static,
 ) -> super::public::PublicInferencePolicy {
-    super::public::PublicInferencePolicy::new(
-        open,
-        WAIT_DEADLINE,
-        ["direct.test:50052".parse().expect("direct authority")],
-        ["http://site.test".parse().expect("configured ingress")],
-        vec!["https://proxy.test".parse().expect("proxy")],
-        verify,
-    )
+    super::public::PublicInferencePolicy::new(open, WAIT_DEADLINE, verify)
 }
 
 async fn serve_public_test(
