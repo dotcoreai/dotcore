@@ -72,12 +72,11 @@ async fn anonymous_access_is_scoped_to_the_open_route_not_its_deployment() {
     assert_eq!(models.body["data"].as_array().unwrap().len(), 1);
     assert_eq!(models.body["data"][0]["id"], "public");
     assert_eq!(
-        models_at(address, &host, "Origin: http://foreign.test\r\n")
+        models_at(address, "lab.test:8080", "Origin: http://foreign.test\r\n")
             .await
-            .status,
-        403
+            .body,
+        models.body
     );
-    assert_eq!(models_at(address, "foreign.test", "").await.status, 403);
     let session = sign_in(&route.backend).await;
     let authenticated = models_at(address, &host, &bearer(&session)).await;
     assert_eq!(authenticated.body["data"].as_array().unwrap().len(), 2);
@@ -404,7 +403,7 @@ async fn key_revocation_expiry_and_console_sign_out_end_actual_public_streams() 
 }
 
 #[tokio::test]
-async fn an_open_listener_requires_its_own_addresses_and_rejects_invalid_supplied_credentials() {
+async fn an_open_listener_accepts_any_address_but_rejects_invalid_supplied_credentials() {
     let root = support::temporary_fast_fixture();
     support::management::opt_out_site(&root);
     let backend = RunningBackend::start(support::configuration(&root)).await;
@@ -414,25 +413,12 @@ async fn an_open_listener_requires_its_own_addresses_and_rejects_invalid_supplie
         models_at(address, &host, "").await.body,
         serde_json::json!({"object": "list", "data": []})
     );
-    assert_eq!(
-        models_at(
-            address,
-            "127.0.0.1:5173",
-            "Origin: http://127.0.0.1:5173\r\n"
-        )
-        .await
-        .status,
-        200
-    );
-    for headers in [
-        "Origin: null\r\n",
-        "Origin: http://foreign.test\r\n",
-        "Origin: http://127.0.0.1:5174\r\n",
-        "Host: foreign.test\r\n",
-    ] {
-        assert_eq!(models_at(address, &host, headers).await.status, 403);
+    for headers in ["", "Origin: null\r\n", "Origin: http://foreign.test\r\n"] {
+        assert_eq!(
+            models_at(address, "lab.test:8080", headers).await.body,
+            serde_json::json!({"object": "list", "data": []})
+        );
     }
-    assert_eq!(models_at(address, "foreign.test", "").await.status, 403);
     for headers in [
         "Authorization: Bearer synthetic\r\n",
         "Authorization: Basic synthetic\r\n",
@@ -1033,7 +1019,7 @@ async fn send(
     let mut stream = TcpStream::connect(address)
         .await
         .expect("inference connection");
-    stream.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {length}\r\n{headers}\r\n").as_bytes()).await.expect("request head");
+    stream.write_all(format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n{headers}\r\n").as_bytes()).await.expect("request head");
     stream.write_all(body).await.expect("request body");
     stream
 }

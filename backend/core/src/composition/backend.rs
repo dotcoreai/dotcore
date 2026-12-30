@@ -347,44 +347,6 @@ impl Backend {
             })
             .chain(credential_addresses.iter().map(ToString::to_string));
         let inference_policy = {
-            let direct_authorities = inference_addresses
-                .iter()
-                .map(ToString::to_string)
-                .chain(
-                    server
-                        .inference_bind_address
-                        .host()
-                        .map(|host| format!("{host}:{inference_port}")),
-                )
-                .chain(
-                    site.nodes
-                        .iter()
-                        .filter(|node| node.site_manager.is_some())
-                        .map(|node| format!("{}:{inference_port}", node.host)),
-                )
-                .map(|host| host.parse::<http::uri::Authority>())
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|source| {
-                    super::CompositionError::composition_with_source(
-                        "validate inference listener authorities",
-                        source,
-                    )
-                })?;
-            let origins = server
-                .allowed_origins
-                .iter()
-                .map(|origin| {
-                    origin
-                        .to_str()
-                        .ok()
-                        .and_then(|origin| origin.parse::<http::Uri>().ok())
-                        .ok_or_else(|| {
-                            super::CompositionError::composition(
-                                "invalid configured inference ingress origin",
-                            )
-                        })
-                })
-                .collect::<CompositionResult<Vec<_>>>()?;
             let site = &capabilities.manager.site_repository;
             let user_keys = crate::access::UserApiKeyAdmission::new(
                 site.clone(),
@@ -398,9 +360,6 @@ impl Backend {
             crate::router::http::PublicInferencePolicy::new(
                 sign_in.authentication_disabled(),
                 timing.inference_entry.header_deadline,
-                direct_authorities,
-                origins,
-                server.proxy_origins.clone(),
                 move |presented| -> Option<futures_util::future::BoxFuture<'static, ()>> {
                     if let Some(ended) = sign_in.admit_inference_session(presented) {
                         return Some(Box::pin(ended));

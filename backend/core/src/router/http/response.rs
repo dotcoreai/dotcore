@@ -133,6 +133,7 @@ pub(super) fn openai_response_bytes(
         401 => "401 Unauthorized".to_owned(),
         403 => "403 Forbidden".to_owned(),
         413 => "413 Payload Too Large".to_owned(),
+        415 => "415 Unsupported Media Type".to_owned(),
         404 => "404 Not Found".to_owned(),
         499 => "499 Client Closed Request".to_owned(),
         502 => "502 Bad Gateway".to_owned(),

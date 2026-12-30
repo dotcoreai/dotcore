@@ -716,16 +716,16 @@ for inference_address in 'LocalHost.' 0.0.0.0; do
   if [[ -n ${DOTCORE_PROXY_ORIGINS:-} ]]; then
     tr -d '\r' <"$work/proxy-response" | grep -aqiE 'grpc-status: ?0' ||
       fail 'configured proxy could not manage the site'
-    curl -fsS --max-time 5 -H 'Host: console.example.org' -H 'Origin: https://console.example.org' \
-      "http://127.0.0.1:$port_public/v1/models" >"$work/proxy-models" ||
-      fail 'configured proxy could not list inference routes'
-    assert_empty_model_list "$work/proxy-models"
     # The next start uses the same site without the proxy declaration.
     unset DOTCORE_PROXY_ORIGINS
   else
     tr -d '\r' <"$work/proxy-response" | grep -aqiE '^dotcore-address-refused: true$' ||
       fail 'removing the proxy did not report an address refusal'
   fi
+  curl -fsS --max-time 5 -H 'Host: console.example.org' -H 'Origin: https://other.example.org' \
+    "http://127.0.0.1:$port_public/v1/models" >"$work/proxy-models" ||
+    fail 'inference must work independently of the console proxy setting'
+  assert_empty_model_list "$work/proxy-models"
   for authority in "$console_authority" "$console_host:$port_inference"; do
     curl -fsS --max-time 5 -H "Host: $authority" \
       "http://127.0.0.1:${authority##*:}/v1/models" >"$work/open-models" ||
@@ -782,6 +782,11 @@ for port in "$port_public" "$port_inference"; do
       "http://127.0.0.1:$port/v1/chat/completions")
     [[ "$status" == "$expected" ]] || fail "$route on $port returned $status instead of $expected"
   done
+  curl -fsS --max-time 10 -H 'Host: lab.example.org:8080' -H 'Origin: https://other.example.org' \
+    --json '{"model":"public","stream":true,"messages":[{"role":"user","content":"hello"}]}' \
+    "http://127.0.0.1:$port/v1/chat/completions" >"$work/stream" ||
+    fail "streaming through an unregistered address failed on $port"
+  grep -Fqx 'data: [DONE]' "$work/stream" || fail "incomplete inference stream on $port"
 done
 kill -TERM "$launcher_pid"
 wait "$launcher_pid" || fail 'protected manager did not stop normally'

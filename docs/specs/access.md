@@ -182,7 +182,8 @@ sequenceDiagram
 - On a protected site, every inference address requires an API key or console session unless you
   explicitly open the route. Without credentials, discovery lists only open routes. With no open
   routes, even discovery requires credentials. [Open sites](security.md#running-without-authentication)
-  allow anonymous calls to every route.
+  allow anonymous calls to every route. The same rules apply at every reachable address,
+  independently of the console's proxy settings.
 - Reject invalid credentials before reading the body. Where anonymous calls are possible, limit
   their time, size and concurrency while reading the requested model. Check access to the resolved
   route before waiting, waking models or contacting another site. Closing anonymous access ends

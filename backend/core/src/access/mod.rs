@@ -59,7 +59,7 @@ pub(crate) fn matches_proxy(
     })
 }
 
-pub(crate) fn omit_default_port(authority: &str, default_port: u16) -> &str {
+fn omit_default_port(authority: &str, default_port: u16) -> &str {
     if let Some((host, port)) = authority.rsplit_once(':')
         && !host.is_empty()
         && !host.contains(['/', '?', '#', '@'])
