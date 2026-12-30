@@ -1,11 +1,11 @@
 # Strata's CUDA 13 build plus Dotcore's keyless start wrapper, built by
 # `engines/strata/docker-image.nix` from the pins in its release folder,
-# `engines/strata/releases/0-2-38/`, loaded from its stored image or built locally on the hosting
+# `engines/strata/releases/0-2-47/`, loaded from its stored image or built locally on the hosting
 # node.
-engineReleaseId: "strata-0-2-38"
+engineReleaseId: "strata-0-2-47"
 engineKind: "ENGINE_KIND_STRATA"
-version: "0.2.38"
-releasedOn: "2026-12-22"
+version: "0.2.47"
+releasedOn: "2026-12-30"
 parameterSchema:
   # Each parallel request has its own context window. These launch paths don't use a shared
   # context pool or move requests to a separate host cache when all slots are busy.
@@ -111,7 +111,7 @@ artifacts:
   - artifactId: "linux-amd64-cuda"
     nix:
       flake: "self"
-      package: "engines.strata-0-2-38.docker"
+      package: "engines.strata-0-2-47.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:
@@ -123,7 +123,7 @@ artifacts:
   - artifactId: "linux-arm64-cuda"
     nix:
       flake: "self"
-      package: "engines.strata-0-2-38.docker"
+      package: "engines.strata-0-2-47.docker"
       dockerImage: {}
     # Each selector is one set of target facts this build runs on.
     selectors:

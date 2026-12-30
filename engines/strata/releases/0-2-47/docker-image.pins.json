@@ -1,0 +1,17 @@
+{
+  "AMD64_IMAGE": "ghcr.io/niko1221/strata@sha256:3e046a99994c3cf5f7d198845f3abec5b8e49ff4e9f2b2a56cb74f3dcd533f69",
+  "CONTROL_URL": "https://github.com/Niko1221/Strata/releases/download/v0.2.47/strata-control-0.1.99-linux-aarch64.tar.gz",
+  "CONTROL_CHECKSUM": "sha256:bb39ac1e9170f24060f8883bf4231ec86a9f33189f3b4dbd12472029bb0b4695",
+  "ENGINE_URL": "https://github.com/Niko1221/Strata/releases/download/v0.2.45/strata-engine-0.1.97-linux-aarch64-cuda-cuda13.tar.gz",
+  "ENGINE_CHECKSUM": "sha256:395cf255099aba66175e49ea75599b5ded6ab8b8d1164a94ad804e4fa64a61d1",
+  "ENGINE_VERSION": "0.1.97",
+  "INKLING_URL": "https://github.com/Niko1221/Strata/releases/download/v0.2.47/strata-inkling-0.1.99-linux-aarch64-cuda-cuda13.tar.gz",
+  "INKLING_CHECKSUM": "sha256:8944f2c0ceb37a732b097677e235b0cbc538dbcb39c7bb700b53a7ea29a80113",
+  "INKLING_VERSION": "0.1.99",
+  "NEMOCHONK_URL": "https://github.com/Niko1221/Strata/releases/download/v0.2.47/strata-nemochonk-0.1.99-linux-aarch64-cuda-cuda13.tar.gz",
+  "NEMOCHONK_CHECKSUM": "sha256:14d62d761661d743dfbd823cba542e20626e7071ff692dc5a84a64a0920175a8",
+  "NEMOCHONK_VERSION": "0.1.99",
+  "GLIMMER_URL": "https://github.com/Niko1221/Strata/releases/download/v0.2.47/strata-glimmer-0.1.99-linux-aarch64-cuda-cuda13.tar.gz",
+  "GLIMMER_CHECKSUM": "sha256:eb7031be5633fdf7114235c2ac72588e2b6da496a82c033abbd7f35479fcb0af",
+  "GLIMMER_VERSION": "0.1.99"
+}

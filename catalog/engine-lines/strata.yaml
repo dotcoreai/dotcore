@@ -1,9 +1,9 @@
 # The Strata releases models run. Configurations name this line and run its default.
 engineLineId: "strata"
 default: "strata-0-2-31"
-candidate: "strata-0-2-38"
+candidate: "strata-0-2-47"
 pinned: ["strata-0-2-41"]
-retired: ["strata-0-2-13", "strata-0-2-21", "strata-0-2-23"]
+retired: ["strata-0-2-13", "strata-0-2-21", "strata-0-2-23", "strata-0-2-38"]
 sameSizing:
   - release: "strata-0-2-31"
     as: "strata-0-2-23"
