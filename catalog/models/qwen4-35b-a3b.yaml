@@ -857,20 +857,22 @@ configurations:
         # The estimate uses 2 x 32,768 tokens, int8 KV and 3 MTP draft tokens. The system minimum
         # adds the engine's own host memory: about 11 GB in use under that load.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "23330000000"
+          minimumMemoryBytesPerDevice: "23360000000"
           minimumSystemMemoryBytes: "16000000000"
         # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
         # The host budget holds the prompt path's borrowed slots at 4 x 32,768 tokens (5.23 GiB logged).
-        # A tool request at four slots on 0.12.0 used 162.5 MB above the equation. Allow 192 MiB.
+        # Allow 224 MiB for tool requests. With four slots, 0.7.3 peaked 212,784,589 bytes above
+        # the equation, more than 0.12.0. When free memory is tight, Basalt borrows expert cache
+        # slots for prompt buffers instead of allocating them separately.
         bindingSizing:
           - bindingId: "basalt-nvfp4"
-            evidence: { level: FITTED, engineReleaseId: "basalt-0-7-2", date: "2026-12-29" }
+            evidence: { level: FITTED, engineReleaseId: "basalt-0-7-2", date: "2026-12-30" }
             parameters:
               baseAccelBytes: 3762608064
               expertBytes: 18122014720
               expertVramMib: 17283
               expertHostMib: 8192
-              marginBytes: 201326592
+              marginBytes: 234881024
     engineConfiguration:
       engineKind: "ENGINE_KIND_BASALT"
       basalt:
@@ -958,11 +960,8 @@ configurations:
               string: "int8"
   # Basalt's arm64 build holds sm_121 kernels only, so it runs the GB10 class.
   - configurationId: "basalt-nvidia-gb10"
-    # The GPU's expert cache already sits in host memory, so no expert budget is offered: a host
-    # copy would hold the experts twice, and Basalt also copies the experts a smaller cache leaves
-    # out. The cache holds every expert, and Basalt sizes its own RAM copy of borrowed experts,
-    # which the sizing counts. KV resident would move context between the same memory, so it isn't
-    # offered either.
+    # The GPU and host share memory. By context, the GPU cache holds every expert, so a separate
+    # host budget would duplicate them. Moving KV between GPU and host would not free memory either.
     excludedEngineParameterIds: ["expert-host-memory-mib", "expert-vram-mib", "kv-resident-tokens"]
     engineLineId: "basalt"
     artifactBindings:
@@ -1000,10 +999,9 @@ configurations:
         # The image encoder pinned in host memory and its working memory: host memory used went up
         # 1.7 GB at the peak with vision.
         visionHostBytes: 1780000000
-        # On Basalt 0.7.2, RAM copies of borrowed experts grew with context per request: 2.55 GiB
-        # at 8,192 tokens, 6.72 GiB at 32,768 and 12 GiB from 65,536. The estimate counts the
-        # largest. With all experts on the GPU, Basalt 0.12.0 can instead keep the 10.7 GiB
-        # n-gram table in RAM without duplicating the experts.
+        # Earlier releases kept up to 12 GiB of borrowed experts in RAM. With all experts cached,
+        # Basalt 0.12.0 skips that copy. It keeps one 10.7 GiB n-gram table in RAM when space
+        # permits and otherwise reads rows from disk. The same allowance covers either release.
         promptExpertBytes: 12884901888
         # The engine's own host memory beyond the terms here: host memory used rose 0.46 GB past
         # them at 4 x 262,144.
