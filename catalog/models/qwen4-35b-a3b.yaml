@@ -752,8 +752,8 @@ configurations:
     # MTP 3 4 x 32,768 and MTP 0 4 x 131,072 and 1 x 262,144, and DFlash 2 1.5 GB lower, so the base
     # and the DFlash 2 term moved by that; the other terms are 0.7.1's. A prompt read takes about
     # 2.7 GiB of buffers and scratch of its own only from memory that is free; short of it, it
-    # borrows expert cache slots (reads of 114K and 228K tokens added nothing), so it is not
-    # counted with KV resident off. Full GPU starts grow their pool after Ready, so none is fitted.
+    # borrows expert cache slots (reads of 114K and 228K tokens added nothing). With KV resident
+    # off only vision reserves extra prompt memory. Full GPU starts grow their pool after Ready.
     sizing:
       bindingParameters: ["baseAccelBytes", "expertBytes", "expertVramMib", "expertHostMib", "marginBytes"]
       parameters:
@@ -768,8 +768,11 @@ configurations:
         mtpBytesPerContextToken: 818
         # The DFlash 2 draft head and its buffers.
         dflashBytes: 650559288
-        # Images borrow expert cache slots while they are read, so vision adds little on the GPU.
+        # The tower stays loaded. A 4000 x 4000 image also needs temporary prompt buffers.
+        # On 0.12.0, two and four slots peaked about 2 GB above the estimate, with brief
+        # spikes up to 2.32 GB. Reserve 2.25 GiB unless the resident KV allowance covers it.
         visionBytes: 235402637
+        visionReadBytes: 2415919104
         # One recurrent-state checkpoint (63.1 MiB logged). The pool pins 13 plus 3 per parallel
         # request, up to 64 in its 4 GiB.
         checkpointBytes: 66200000
@@ -826,7 +829,8 @@ configurations:
             + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
           allowance: >-
             ${marginBytes}
-            + if(${kv-resident-tokens} > 0, ${kvResidentReadBytes} + ${kvResidentReadBytesPerToken} * ${context-per-request}, 0)
+            + if(${kv-resident-tokens} > 0, ${kvResidentReadBytes} + ${kvResidentReadBytesPerToken} * ${context-per-request},
+            if(${options.vision.enabled}, ${visionReadBytes}, 0))
         # Basalt pins expert copies up to the host budget even when the GPU holds every expert:
         # they back the slots prompts borrow. KV resident adds the pinned copy of every request's
         # whole context. Parked conversations fill host memory as requests finish, so they sit in
@@ -850,23 +854,23 @@ configurations:
             ${conversation-cache-mib} * MiB)
     hardwareSupport:
       - hardwareClassId: "nvidia-gb202"
-        # The estimate uses 4 x 32,768 tokens, int8 KV and 3 MTP draft tokens. The system minimum
+        # The estimate uses 2 x 32,768 tokens, int8 KV and 3 MTP draft tokens. The system minimum
         # adds the engine's own host memory: about 11 GB in use under that load.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "24230000000"
+          minimumMemoryBytesPerDevice: "23330000000"
           minimumSystemMemoryBytes: "16000000000"
         # expertBytes: 10,240 expert slots of 1,769,728 bytes; the default budget holds them all.
         # The host budget holds the prompt path's borrowed slots at 4 x 32,768 tokens (5.23 GiB logged).
-        # The margin covers the largest under-prediction, 103,282,061 B.
+        # A tool request at four slots on 0.12.0 used 162.5 MB above the equation. Allow 192 MiB.
         bindingSizing:
           - bindingId: "basalt-nvfp4"
-            evidence: { level: FITTED, engineReleaseId: "basalt-0-7-2", date: "2026-12-16" }
+            evidence: { level: FITTED, engineReleaseId: "basalt-0-7-2", date: "2026-12-29" }
             parameters:
               baseAccelBytes: 3762608064
               expertBytes: 18122014720
               expertVramMib: 17283
               expertHostMib: 8192
-              marginBytes: 134217728
+              marginBytes: 201326592
     engineConfiguration:
       engineKind: "ENGINE_KIND_BASALT"
       basalt:
