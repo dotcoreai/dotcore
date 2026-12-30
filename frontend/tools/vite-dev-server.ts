@@ -11,7 +11,6 @@ type Environment = Partial<
     | "DOTCORE_FRONTEND_ORIGIN"
     | "DOTCORE_DEV_PUBLIC_PORT"
     | "DOTCORE_PUBLIC_ORIGIN"
-    | "DOTCORE_PROXY_ORIGINS"
   >
 >;
 
@@ -24,36 +23,20 @@ export function getDevServerConfig(
   environment: Environment = process.env,
 ): NonNullable<UserConfig["server"]> {
   const endpoint = validateEnvironment(environment);
-  const proxies = environment.DOTCORE_PROXY_ORIGINS?.split(",").map(proxyHost) ?? [];
-  const allowedHosts = isIpv4(endpoint.host) ? [] : [endpoint.host];
 
   return {
     host: endpoint.host,
     port: endpoint.frontendPort,
     strictPort: true,
-    // Behind a proxy, let assets and the live update socket follow the browser's origin.
-    origin: proxies.length ? undefined : endpoint.publicOrigin,
+    // Assets and live updates follow the page address, including behind a proxy.
+    allowedHosts: true,
     cors: false,
-    // Vite allows IP and localhost Host headers by default; a DNS name must be listed explicitly.
-    allowedHosts: [...allowedHosts, ...proxies],
-    ws: proxies.length ? undefined : { clientPort: endpoint.publicPort },
   };
-}
-
-function proxyHost(entry: string): string {
-  const match = /^https?:\/\/([a-z0-9.-]+)(?::(\d+))?$/.exec(entry.trim());
-  if (!match || (!isDnsName(match[1]) && !isIpv4(match[1])) || match[1] === "0.0.0.0") {
-    throw invalidEndpoint("DOTCORE_PROXY_ORIGINS must list exact HTTP or HTTPS origins.");
-  }
-  if (match[2]) parsePort(match[2], "DOTCORE_PROXY_ORIGINS");
-  return match[1];
 }
 
 type ValidatedEnvironment = {
   host: string;
   frontendPort: number;
-  publicPort: number;
-  publicOrigin: string;
 };
 
 const environmentVariables = [
@@ -73,8 +56,6 @@ function validateEnvironment(environment: Environment): ValidatedEnvironment {
     return {
       host: canonicalDevHost,
       frontendPort: fallbackFrontendPort,
-      publicPort: fallbackFrontendPort,
-      publicOrigin: `http://${canonicalDevHost}:${fallbackFrontendPort}`,
     };
   }
 
@@ -96,7 +77,7 @@ function validateEnvironment(environment: Environment): ValidatedEnvironment {
     throw invalidEndpoint(`DOTCORE_PUBLIC_ORIGIN must equal '${publicOrigin}'.`);
   }
 
-  return { host, frontendPort, publicPort, publicOrigin };
+  return { host, frontendPort };
 }
 
 function requiredEnvironmentValue(environment: Environment, variable: keyof Environment): string {
