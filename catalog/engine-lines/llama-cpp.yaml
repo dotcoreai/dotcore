@@ -2,6 +2,7 @@
 # pin another release.
 engineLineId: "llama-cpp"
 default: "llama-cpp-2026-12-04"
+candidate: "llama-cpp-2026-12-16"
 pinned:
   # CHECK(https://github.com/ggml-org/llama.cpp/pull/32754): a llama.cpp release sizes clef's decision
   #   head by its spans again, not the micro-batch maximum -> unpin Clef Flash, re-check its sizing and
