@@ -212,7 +212,7 @@ async fn public_policy_refuses_every_route_before_reading_the_body() {
 }
 
 #[tokio::test]
-async fn public_policy_distinguishes_absent_and_invalid_credentials_on_open_sites() {
+async fn public_policy_allows_placeholder_bearers_but_rejects_ambiguous_requests() {
     use super::public::PublicInferencePolicy;
 
     let router = MeteredRouter::start().await;
@@ -237,7 +237,7 @@ async fn public_policy_distinguishes_absent_and_invalid_credentials_on_open_site
         (
             "Host: site.test\r\nAuthorization: Bearer synthetic\r\n",
             true,
-            "401 Unauthorized",
+            "200 OK",
         ),
         (
             "Host: site.test\r\nAuthorization: Bearer sample-inference-key\r\nAuthorization: Bearer sample-inference-key\r\n",

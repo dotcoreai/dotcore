@@ -38,6 +38,13 @@ use crate::support::{
     sleeping_route::{HttpAnswer, SLEEPING_ROUTE, SleepingRoute},
 };
 
+const ANONYMOUS_HEADERS: [&str; 4] = [
+    "",
+    "Authorization: \r\n",
+    "Authorization: Bearer \r\n",
+    "Authorization: Bearer placeholder\r\n",
+];
+
 #[tokio::test]
 async fn anonymous_access_is_scoped_to_the_open_route_not_its_deployment() {
     use dotcore_proto::dotcore::inference::v1::{
@@ -98,37 +105,21 @@ async fn anonymous_access_is_scoped_to_the_open_route_not_its_deployment() {
     );
     let path = "/v1/chat/completions";
     let body = chat(false);
-    assert_unauthorized(
-        SleepingRoute::answer(
-            send(
-                address,
-                "POST",
-                path,
-                &host,
-                "",
-                body.len(),
-                body.as_bytes(),
-            )
-            .await,
+    for headers in ANONYMOUS_HEADERS {
+        assert_eq!(models_at(address, &host, headers).await.body, models.body);
+        let stream = send(
+            address,
+            "POST",
+            path,
+            &host,
+            headers,
+            body.len(),
+            body.as_bytes(),
         )
-        .await,
-    );
+        .await;
+        assert_unauthorized(SleepingRoute::answer(stream).await);
+    }
     let body = body.replace(SLEEPING_ROUTE, "public");
-    assert_unauthorized(
-        SleepingRoute::answer(
-            send(
-                address,
-                "POST",
-                path,
-                &host,
-                &bearer("invalid"),
-                body.len(),
-                body.as_bytes(),
-            )
-            .await,
-        )
-        .await,
-    );
     for (endpoint, payload) in [
         (
             "/v1/responses",
@@ -158,21 +149,21 @@ async fn anonymous_access_is_scoped_to_the_open_route_not_its_deployment() {
     }
     assert_eq!(route.lifecycle_generation(deployment), generation);
     route.runtime.release_readiness_gate();
-    let response = SleepingRoute::answer(
-        send(
+    for headers in ANONYMOUS_HEADERS {
+        let stream = send(
             address,
             "POST",
             path,
             &host,
-            "",
+            headers,
             body.len(),
             body.as_bytes(),
         )
-        .await,
-    )
-    .await;
-    assert_eq!(response.status, 200, "{:?}", response.body);
-    assert_eq!(response.body["model"], "public");
+        .await;
+        let response = SleepingRoute::answer(stream).await;
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        assert_eq!(response.body["model"], "public");
+    }
     route.backend.stop().await;
 }
 
@@ -403,30 +394,45 @@ async fn key_revocation_expiry_and_console_sign_out_end_actual_public_streams() 
 }
 
 #[tokio::test]
-async fn an_open_listener_accepts_any_address_but_rejects_invalid_supplied_credentials() {
-    let root = support::temporary_fast_fixture();
-    support::management::opt_out_site(&root);
-    let backend = RunningBackend::start(support::configuration(&root)).await;
-    let address = backend.inference_address();
+async fn an_open_listener_accepts_anonymous_clients_but_rejects_malformed_authorization() {
+    let route = SleepingRoute::start_open().await;
+    route.route(SLEEPING_ROUTE, &[route.deployment_id(0)]).await;
+    let address = route.backend.inference_address();
     let host = address.to_string();
-    assert_eq!(
-        models_at(address, &host, "").await.body,
-        serde_json::json!({"object": "list", "data": []})
-    );
+    let body = chat(false);
+    let models = models_at(address, &host, "").await;
+    assert_eq!(models.status, 200);
+    assert_eq!(models.body["data"][0]["id"], SLEEPING_ROUTE);
+    for headers in ANONYMOUS_HEADERS {
+        assert_eq!(models_at(address, &host, headers).await.body, models.body);
+        let stream = send(
+            address,
+            "POST",
+            "/v1/chat/completions",
+            &host,
+            headers,
+            body.len(),
+            body.as_bytes(),
+        )
+        .await;
+        let response = SleepingRoute::answer(stream).await;
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        assert_eq!(response.body["model"], SLEEPING_ROUTE);
+    }
     for headers in ["", "Origin: null\r\n", "Origin: http://foreign.test\r\n"] {
         assert_eq!(
             models_at(address, "lab.test:8080", headers).await.body,
-            serde_json::json!({"object": "list", "data": []})
+            models.body
         );
     }
     for headers in [
-        "Authorization: Bearer synthetic\r\n",
+        "Authorization: Bearer one,two\r\n",
         "Authorization: Basic synthetic\r\n",
-        "Authorization: \r\n",
+        "Authorization: \r\nAuthorization: Bearer \r\n",
     ] {
         assert_unauthorized(models_at(address, &host, headers).await);
     }
-    backend.stop().await;
+    route.backend.stop().await;
 }
 
 #[tokio::test]

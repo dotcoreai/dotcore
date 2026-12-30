@@ -14,8 +14,8 @@ use crate::router::openai::{self, OpenAiResponse};
 
 type Verify = dyn Fn(&str) -> Option<CredentialEnded> + Send + Sync;
 
-/// Determines which routes a caller may use. A supplied credential must be valid even
-/// on an open site, and its lifetime bounds the request.
+/// Determines which routes a caller may use. Only a verified credential grants
+/// authenticated access and ties the request to the credential's lifetime.
 pub(crate) struct PublicInferencePolicy {
     open: bool,
     verify: Box<Verify>,
@@ -48,20 +48,29 @@ impl RequestHeadPolicy for PublicInferencePolicy {
         head: &OpenAiRequestHead,
         open_routes: bool,
     ) -> Result<RequestAccess, OpenAiResponse> {
-        let access = match head.authorization() {
+        // HTTP parsing strips surrounding whitespace, so an empty bearer is just its scheme.
+        let credential = head
+            .authorization()
+            .map(|value| value.expose())
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("Bearer"));
+        let verified = match credential {
             _ if head.malformed_authorization().is_some() => return Err(authentication_required()),
             Some(value) => {
-                let ended = bearer_token(value.expose())
+                let token = bearer_token(value)
                     .filter(|token| {
-                        !token.is_empty()
-                            && !token
-                                .bytes()
-                                .any(|byte| byte.is_ascii_whitespace() || byte == b',')
+                        !token
+                            .bytes()
+                            .any(|byte| byte.is_ascii_whitespace() || byte == b',')
                     })
-                    .and_then(&self.verify)
                     .ok_or_else(authentication_required)?;
-                RequestAccess::AnyRoute(Some(ended))
+                (self.verify)(token)
             }
+            None => None,
+        };
+
+        // Some clients require a placeholder key even for anonymous requests.
+        let access = match verified {
+            Some(ended) => RequestAccess::AnyRoute(Some(ended)),
             None if self.open => RequestAccess::AnyRoute(None),
             None if open_routes => RequestAccess::Anonymous,
             None => return Err(authentication_required()),

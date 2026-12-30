@@ -116,7 +116,8 @@ flowchart TB
   SETUP["Site creation or reset"] -->|"default"| OPEN["Authentication disabled"]
   SETUP -->|"administrator"| PROTECTED["Authentication enabled"]
   OPEN -->|"ordinary call without credentials"| ALLOW["Allowed"]
-  OPEN -->|"invalid credential"| REFUSE["Refused"]
+  OPEN -->|"unverified inference token"| ALLOW
+  OPEN -->|"invalid management credential"| REFUSE["Refused"]
   PROTECTED --> START{"Administrator usable?"}
   START -->|"no"| REFUSE
   START -->|"yes"| RUN["Start protected"]
@@ -126,7 +127,8 @@ flowchart TB
 - Only a saved open policy permits anonymous access. A missing or broken account never grants it
   ([access](access.md#setting-up-the-administrator)).
 - Ordinary management and inference calls may omit credentials when authentication is disabled.
-  A supplied invalid credential is still refused. Issuing a local coding agent's credential still
+  Management still refuses invalid credentials. [Inference](access.md#calling-a-model) treats
+  unverified Bearer tokens as anonymous. Issuing a local coding agent's credential still
   requires the [local management credential](access.md#managing-from-the-site-managers-machine).
   Private node interfaces and model shares keep their own trust rules. App login policy is separate
   ([apps](apps.md#apps-controller)).

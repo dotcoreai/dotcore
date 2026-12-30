@@ -73,6 +73,13 @@ pub struct HttpAnswer {
 }
 
 impl SleepingRoute {
+    /// Starts an open site with one ready simulated deployment.
+    pub async fn start_open() -> Self {
+        let fixture = temporary_fast_fixture();
+        super::management::opt_out_site(&fixture);
+        Self::start_in(fixture, None, &[32_768], |_| {}, false, None).await
+    }
+
     /// Starts a backend with `count` ready deployments, on the test timing as `adjust` changes
     /// it. `stop_gate` holds stopping workloads until the test releases them.
     pub async fn start(count: usize, adjust: impl FnOnce(&mut Timing), stop_gate: bool) -> Self {
