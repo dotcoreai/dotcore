@@ -53,15 +53,13 @@ configurations:
       - bindingId: "q2"
         modelArtifactId: "q2"
     # The equation is qwen3-8-27b's, which has the same architecture (48 Gated DeltaNet and 16 full
-    # attention layers). The NVIDIA GB10 slopes and base are measured; the MTP and Apple terms are derived.
+    # attention layers). The GB10 and dedicated NVIDIA bases and f16 slopes are measured.
     sizing:
-      classParameters: ["promptCacheOnAccelerator", "baseOffsetBytes", "hostBytesPerContextToken"]
+      classParameters: ["promptCacheOnAccelerator", "hostBytesPerContextToken", "mtpBytesPerContextToken", "mtpSlotBytesPerToken"]
       bindingParameters: ["baseAccelBytes", "accelBytesPerContextToken", "accelBytesPerContextTokenQ8", "marginBytes", "baseHostBytes"]
       parameters:
         # qwen3-8-27b's term with its 351,008,768 B head replaced by this file's 238,984,096 B head.
         mtpBaseBytes: 415660714
-        # One draft KV layer: 4 KV heads x 256 x 2 (K and V) x f16.
-        mtpBytesPerContextToken: 4096
         # Per-slot Gated DeltaNet state of the same 48-layer recurrent stack as qwen3-8-27b.
         slotStateBytes: 156893184
         # The larger of the two hosts: the intercept delta of a launch with the projector and one 448 x 448
@@ -76,14 +74,13 @@ configurations:
           unit: bytes
           equation: >-
             ${baseAccelBytes}
-            + ${baseOffsetBytes}
             + if(${options.kv-cache.precision} == "q8_0", 0, 1) * ${accelBytesPerContextToken} * ${total-context}
             + if(${options.kv-cache.precision} == "q8_0", 1, 0) * ${accelBytesPerContextTokenQ8} * ${total-context}
             + ${parallel-requests} * ${slotStateBytes}
             + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
             + if(${options.mtp.token-count} > 0, 1, 0)
             * (${mtpBaseBytes} + ${mtpBytesPerContextToken} * ${total-context})
-            + ${options.mtp.token-count} * ${parallel-requests} * ${slotStateBytes}
+            + ${options.mtp.token-count} * ${parallel-requests} * ${mtpSlotBytesPerToken}
           allowance: >-
             ${promptCacheOnAccelerator} * ${prompt-cache-memory-mib} * MiB
             + ${marginBytes}
@@ -112,7 +109,9 @@ configurations:
         parameters:
           promptCacheOnAccelerator: 0
           hostBytesPerContextToken: 1536
-          baseOffsetBytes: 0
+          # One draft KV layer: 4 KV heads x 256 x 2 (K and V) x f16.
+          mtpBytesPerContextToken: 4096
+          mtpSlotBytesPerToken: 156893184
         # Measured on an NVIDIA GB10 host (linux/arm64) with llama.cpp b12359, 4 slots, MTP off, vision off:
         # f16 KV at total contexts 4096-262144 and q8_0 KV at 32768-131072. The margin covers the 3-draft-token
         # MTP launch, which the MTP terms under-predict by 40,371,955 B.
@@ -125,23 +124,26 @@ configurations:
               marginBytes: 41943040
               baseHostBytes: 1450000000
       - hardwareClassId: "nvidia-dedicated"
-        evidence: { level: ROUGH, engineReleaseId: "llama-cpp-2026-11-13", date: "2026-11-25" }
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-29" }
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "10000000000"
+          minimumMemoryBytesPerDevice: "13678049962"
           minimumSystemMemoryBytes: "16000000000"
         # The prompt cache stays in host memory, outside the GPU's own memory.
         parameters:
           promptCacheOnAccelerator: 0
           # The engine's own host memory is outside the GPU's memory, so it is not estimated.
           hostBytesPerContextToken: 0
-          baseOffsetBytes: 419430400
-        # The binding parameters, q8_0 slope included, are the nvidia-unified (GB10) values verbatim
-        # until measured on dedicated memory, so a GB10 remeasurement updates both classes.
+          # At two slots, MTP adds 5,120 bytes per context token over the f16 slope.
+          # Raising the draft count from three to eight added 38 MiB. Allow 4 MiB per slot per token.
+          mtpBytesPerContextToken: 5120
+          mtpSlotBytesPerToken: 4194304
+        # RTX 5090, two slots, vision off: f16 at 65,536 and 196,608 total tokens with
+        # drafting off and with three draft tokens. The q8_0 slope still copies the GB10.
         bindingSizing:
           - bindingId: "q2"
             parameters:
-              baseAccelBytes: 7796448825
-              accelBytesPerContextToken: 66533
+              baseAccelBytes: 8183873536
+              accelBytesPerContextToken: 66560
               accelBytesPerContextTokenQ8: 39952
               marginBytes: 41943040
               baseHostBytes: 0
@@ -152,7 +154,9 @@ configurations:
           promptCacheOnAccelerator: 1
           # The measured footprint already holds the engine's host memory.
           hostBytesPerContextToken: 0
-          baseOffsetBytes: 0
+          # One draft KV layer: 4 KV heads x 256 x 2 (K and V) x f16.
+          mtpBytesPerContextToken: 4096
+          mtpSlotBytesPerToken: 156893184
         # Measured on an Apple M3 Max with llama.cpp b12359 as the llama-server process footprint after one
         # warm request, 1 slot, MTP off, vision off, f16 KV at total contexts 4096 (9,598,147,952 B) and 20480
         # (10,669,498,528 B). The q8_0 slope is unmeasured: the GB10 q8_0 slope (39,952) scaled by the same
@@ -223,7 +227,7 @@ configurations:
           - parameterId: "token-count"
             displayName: "Token count"
             # 0 to 8: the draft token counts the memory sizing of qwen3-8-27b was measured over; the sizing
-            # here was measured at 0 and 3.
+            # here was measured at 0, 3 and 8 on dedicated NVIDIA.
             unsignedInteger: { minimum: "0", maximum: "8", unit: "tokens" }
         defaultValues:
           optionId: "mtp"
