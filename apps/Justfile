@@ -14,7 +14,8 @@ image-load:
   just n8n image-load
   just open-webui image-load
 
-# Run the image workflow tests of the applications that have one (comfyui, hermes); loader tests are `just dev::docker-images-check`.
+# Run application image workflows. Test loaders separately with `just dev::docker-images-check`.
 test:
   just comfyui image-test
   just hermes image-test
+  just n8n image-test

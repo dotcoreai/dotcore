@@ -3,3 +3,12 @@ import '../../nix/docker-images/registry.just'
 # List n8n app recipes.
 help:
     @just --list
+
+# Load the pinned n8n image and test credential setup and recovery with isolated storage.
+[group('image')]
+image-test:
+    reference=$(just image-load | jq -er .reference) && \
+      docker run --rm --pull=never --network=none --log-driver=none -i \
+        --tmpfs /home/node/.n8n:uid=1000,gid=1000,mode=0700,size=256m \
+        -v "{{image_root}}/catalog/applications/n8n.yaml:/app.yaml:ro" \
+        --entrypoint tini "$reference" -- node --input-type=module < image-workflow.mjs

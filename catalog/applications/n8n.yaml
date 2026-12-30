@@ -8,7 +8,7 @@ description: "Workflow automation with an Inference endpoint credential already 
 notes: |-
   A Dotcore Inference credential points at this Site's Inference endpoint; pick it in OpenAI nodes.
   OpenAI node "Message a model": under Options, add Store and turn it off. Dotcore does not keep responses.
-version: "2.43.5"
+version: "3.7.8"
 license:
   id: SUL-1.0
   termsUrl: https://docs.n8n.io/sustainable-use-license/
@@ -38,8 +38,7 @@ graph:
       groupId: "owner-account"
       description: "The password for logging in to n8n as its owner. Leave it empty to generate a random one, which you can read in the deployment's sidebar."
       summary: "Leave empty to generate one; shown in the sidebar."
-      # The least minimum a secret accepts; n8n 2.43.5 hashes with bcryptjs 2.4.3, which reads only
-      # the first 72 bytes.
+      # Secrets must be nonempty. n8n hashes only the first 72 bytes with bcrypt.
       secret:
         generatedLength: 32
         minimumLength: 1
@@ -62,9 +61,12 @@ graph:
         - "--"
         - "/bin/sh"
         - "-c"
-        # One line: Docker Runtime rejects control characters in command values. A stable credential
-        # ID makes every start overwrite the credential with this deployment's inference connection.
-        # n8n reads the import from stdin, leaving no plaintext credentials file.
+        # Keep this on one line: the Docker runtime rejects control characters.
+        # Only a main server seeds the active encryption key. Start one on loopback for an
+        # empty database, marking it first so interrupted setup resumes without replaying
+        # workflows on established databases. Allow 120 seconds for readiness plus 45 for exit.
+        # Import from stdin by stable ID on every start. A policy skip can exit successfully,
+        # so require a confirmed import without printing potentially sensitive CLI output.
         - >-
           set -eu;
           url=${DOTCORE_INFERENCE_BASE_URL:-};
@@ -74,8 +76,28 @@ graph:
           echo 'DOTCORE_INFERENCE_BASE_URL contains unsupported characters.' >&2; exit 64 ;; esac;
           case ${DOTCORE_INFERENCE_API_KEY:-} in ''|*[!A-Za-z0-9_-]*)
           echo 'DOTCORE_INFERENCE_API_KEY is missing or invalid.' >&2; exit 64 ;; esac;
-          printf '[{"id":"dotcoreInference","name":"Dotcore Inference","type":"openAiApi","data":{"apiKey":"%s","url":"%s"}}]' "$DOTCORE_INFERENCE_API_KEY" "$url" | n8n import:credentials --input=/dev/stdin;
+          key=$DOTCORE_INFERENCE_API_KEY;
           unset DOTCORE_INFERENCE_API_KEY;
+          data=/home/node/.n8n;
+          marker=$data/.dotcore-initializing;
+          if [ ! -e "$data/database.sqlite" ] || [ -e "$marker" ]; then
+          touch "$marker";
+          N8N_LISTEN_ADDRESS=127.0.0.1 N8N_PORT=15678 timeout -s KILL 165 n8n start &
+          pid=$!;
+          if ! timeout 120 sh -c "until wget -q -T 2 -O /dev/null http://127.0.0.1:15678/healthz/readiness;
+          do kill -0 $pid || exit 1; sleep 0.2; done"; then
+          kill -TERM "$pid" 2>/dev/null || true;
+          echo 'n8n initialization failed before readiness.' >&2; exit 1; fi;
+          if ! kill -TERM "$pid" || ! wait "$pid"; then
+          echo 'n8n initialization did not stop cleanly.' >&2; exit 1; fi;
+          rm "$marker";
+          fi;
+          if ! result=$(printf '[{"id":"dotcoreInference","name":"Dotcore Inference","type":"openAiApi","data":{"apiKey":"%s","url":"%s"}}]' "$key" "$url" |
+          n8n import:credentials --input=/dev/stdin 2>&1); then
+          echo 'n8n credential import failed. Check database access and encryption settings.' >&2; exit 1; fi;
+          case $result in *'Successfully imported 1 credential.'*) ;;
+          *) echo 'n8n did not confirm importing one credential. Check credential policies.' >&2; exit 1 ;; esac;
+          unset key result;
           exec n8n start
       ports:
         - portName: "http"
@@ -141,7 +163,7 @@ graph:
       readiness:
         httpGet:
           portName: "http"
-          path: "/healthz"
+          path: "/healthz/readiness"
   primaryEndpoint:
     serviceName: "web"
     portName: "http"
