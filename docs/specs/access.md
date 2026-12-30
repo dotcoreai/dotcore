@@ -186,10 +186,11 @@ sequenceDiagram
   routes, even discovery requires credentials. [Open sites](security.md#running-without-authentication)
   allow anonymous calls to every route. The same rules apply at every reachable address,
   whether clients connect directly or through a proxy.
-- Reject invalid credentials before reading the body. Where anonymous calls are possible, limit
-  their time, size and concurrency while reading the requested model. Check access to the resolved
-  route before waiting, waking models or contacting another site. Closing anonymous access ends
-  anonymous waits and streams.
+- An empty authorization header, an empty Bearer token or a Bearer token that doesn't verify
+  gives only the same access as no credential. Reject ambiguous headers and unsupported schemes.
+  Where anonymous calls are possible, limit their time, size and concurrency while reading the
+  requested model. Check access to the resolved route before waiting, waking models or contacting
+  another site. Closing anonymous access ends anonymous waits and streams.
 - An API key works only at the inference API, and a share token only at the share entry point.
 - You create, name, list and revoke API keys from the console or `dotc`. A key is shown once, when
   it's created.
