@@ -61,7 +61,7 @@ Upstream: [Strata](https://github.com/Niko1221/Strata).
 
 Upstream: [Basalt](https://github.com/jesdga95/basalt), a fork of Strata.
 
-- NemoChonk Nano runs in **Full GPU** on GB10. Parallel requests share context memory. If long requests compete for space, lower **Parallel requests**.
+- NemoChonk Nano defaults to **Full GPU** on GB10. Parallel requests share context memory. Long requests may wait, slow down or fail. Lower **Parallel requests** to reduce contention.
 - NVIDIA driver 615 before 615.71.09 makes replies loop; use another version.
 - It reads the model pack from disk as it runs, so keep model files on a fast local disk.
 

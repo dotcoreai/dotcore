@@ -133,6 +133,8 @@ flowchart LR
   a message about memory shows with the memory preview. Launch rejections show in the field's
   units.
 - Show an overcommitted start on Get started with its consequence.
+- Show the server's shared context warning on context per request, at review and in the
+  deployment inspector. It never blocks deployment or implies a known total.
 - Show a deployment's memory mode, its claim or estimate and the context its engine started with
   on its inspector, all from the server's answers. A started total context below the resolved total
   shows as a warning icon on the total context, with its sentence on hover, focus and tap. A ready

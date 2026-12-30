@@ -156,6 +156,9 @@ flowchart LR
 - For a planned set of measurements, the sizing tools compare the caller's expected attempts and
   checks with the records. They report missing or conflicting evidence, not just the surviving
   results. Whether a check passed is separate from whether the measurement can support a fit.
+- For shared context without a reported total, judge by-context estimates against loaded peaks
+  at verified request limits and parallel counts. Startup alone cannot establish the cost of a
+  growing pool. Keep the reported total absent; a full GPU forecast cannot replace a fit.
 - For a planned experiment, the maintainer keeps the frozen plan, receipts and original records
   privately. Each launch and scenario identifies its planned attempt even after a partial write.
   A receipt links the attempt to the publication and cleanup acknowledgements. Finding a record

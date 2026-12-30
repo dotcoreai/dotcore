@@ -51,7 +51,7 @@ Before validating a new configuration or a behavior-changing update:
 5. Validate the declaration and any changed recommendation lists with `just dev::catalog-check`, the catalog tests and the area gates.
 
 6. Smoke-test one representative tier per declared engine and class. Follow `hardware-runs` **One launch** with `--full-gpu --model-artifact-binding-id <binding>`. For a new tier, explicitly select its binding and verify the returned artifact, configuration and release. Don't accidentally retest the profile's default weights.
-   * Leave both contexts unset. ninfer, oMLX and Basalt then use the release's default context per request. Check the started context where reported.
+   * Leave both contexts unset. Where the engine needs a request limit, check the configuration's full GPU default before the release default. Check the started context where reported.
    * For a chat model, check a short plain reply, a reasoning request and a tool call where supported. Verify parsing and the tool name and arguments, not just HTTP success. For a decision model exercise its typed request instead.
    * For image input, run the [vision checks](../../../catalog/AGENTS.md#vision) with vision enabled even if it defaults off. Include their evidence in step 7.
    * Keep the plan and controlled records on every platform. Stop at smoke: use the sizing tools to determine eligibility, never assume a full GPU smoke is a fit point.

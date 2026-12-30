@@ -145,8 +145,9 @@ option effects itself.
   has no engine release default must be one the release lists as supplied only by sizing, which
   must be a memory size without a default that no profile defaults. A binding sized on a hardware class must
   derive each such parameter there.
-- Sizing equations must be linear in the total context for any values of the other parameters, so
-  the largest fitting total context follows from the estimates.
+- Sizing equations must be linear in the context setting used for fit, with other inputs fixed.
+  For packs with no total context this is the request limit. Their loaded peak estimate applies
+  only to the release measured, not automatically to a new default or another linked release.
 - Repository checks reject a non-empty literal bound to a credential-like variable name in the
   master catalog; such values come from secret parameters.
 - Repository checks keep the master catalog pointing only at Dotcore's own repository. The backend
@@ -290,8 +291,9 @@ one model.
 - A configuration with a mark is **sized on a release** that shares sizing with the one it runs by
   default or with the mark's. It has the mark's level there and is not sized on any other release,
   where the constants still estimate. This one answer holds for operators, maintainers and the
-  sizing work alike. The mark's release and date are provenance: they never change the answer, and
-  only the catalog support read gives them.
+  sizing work alike. Only the catalog support read gives the mark's release and date.
+- For a shared pool controlled only by a request cap, the mark must name the exact release.
+  Neither a new default nor a same-sizing link establishes how that release backs the pool.
 - Maintainers see sizing per profile on a hardware class: the sizing of the profile's default
   binding on its configuration there. Profiles are the only source of these rows, so a binding no
   profile defaults to has none.
@@ -300,11 +302,10 @@ one model.
   ([models](models.md#advisory-reads)).
 - A deprecated model's profiles keep their sizing status but are never sizing work.
 - Sizing work follows one order, which the server computes: not sized, then rough. Fitted is no
-  work, whatever release the mark names. Within a step: the best recommendation position, then the
+  work on a qualified release. Within a step: the best recommendation position, then the
   model's intelligence, a model with no score first, then the model, profile and class identifiers.
-- An engine bump creates no sizing work. A release a sample passes on becomes the default and the
-  line links it to the old one, so every configuration stays sized at its level; a configuration
-  the sample flags stays pinned on the old release, sized there.
+- A promotion carries sizing forward through same-sizing links. Pin configurations that fail
+  the sample or need exact-release qualification until their new release is qualified.
 - The catalog support read lists, for each live release, the profiles on a hardware class that run
   it: those pinned to it, or not pinned elsewhere when it is the default. A candidate lists none
   until it is promoted or pinned.
