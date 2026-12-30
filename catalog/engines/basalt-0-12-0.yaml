@@ -45,7 +45,7 @@ parameterSchema:
     - parameterId: "context-per-request"
       displayName: "Context per request"
       visibility: "PARAMETER_VISIBILITY_BASIC"
-      description: "Largest context one request may use. By context, every parallel request holds this much from the start. In full GPU, Basalt always keeps room for one conversation this long, and other requests draw from the rest of the total context as they grow. Keep it as small as your longest request needs."
+      description: "Largest context one request may use. Mistral 5 requests share memory as they grow. Other packs in By context mode reserve this much for each request at startup."
       summary: "Longest conversation one request can hold."
       # Dotcore's routed context floor leaves room for the growing pool in full GPU. Basalt takes up
       # to 2^31 - 8 tokens inclusive, and the model's maximum context bounds it further.
@@ -57,7 +57,7 @@ parameterSchema:
     - parameterId: "parallel-requests"
       displayName: "Parallel requests"
       visibility: "PARAMETER_VISIBILITY_BASIC"
-      description: "Requests generated at once; more wait. By context, each holds its full context per request from the start, so raising it multiplies the memory used. In full GPU, requests draw from the same pool as they grow, but each slot still uses memory for its state. Raise it when several callers use the model together."
+      description: "Requests generated at once; more wait. Each request needs its own state. With shared context, long requests compete for space."
       summary: "How many requests run at the same time."
       # Basalt accepts 1 to 64 requests. Dotcore requires it to start with the requested count.
       unsignedInteger:
