@@ -7,7 +7,7 @@ Goal: Agree on the most valuable work for the night, then deliver as much of it 
 
 ## State
 
-Check the user's priorities and limits, the current workspace and base, work already underway and any project notes or previous handoff. For an interrupted run, reconcile its state under **Keep working** before taking action.
+Check the user's priorities and limits, the target branch's current catalog, active workspaces and any relevant project notes. For an interrupted run, reconcile its state under **Keep working** before taking action.
 
 ## Instructions
 
@@ -17,8 +17,15 @@ Use local records, public sources and permitted read-only queries. Don't dispatc
 
 * **Engine updates:** Compare each default, candidate and special pin in `catalog/engine-lines/` with upstream releases and available packages on each supported platform. Read the engine's `AGENTS.md` and relevant `CHECK` conditions. A tag alone doesn't mean the artifacts are ready. Use the investigation criteria in `.github/workflows/check-engine-updates.yaml`.
 * **Promotions:** Look for candidates already merged but not yet qualified. Check prior holds and what changed. Don't replace a pending candidate or propose promoting an unmerged bump.
-* **Sizing:** Follow the repository's `dotc` guidance and `model-sizing`. Start with `dotc dev sizing list`. Check prior shortfalls separately with `--all`: fitted rows disappear from the usual list. Group equivalent profiles by configuration, resolved release, binding, actual hardware class and settings. Exclude deprecated models. Distinguish rough estimates from fitted work.
-* **Other opportunities:** Check outstanding requests and earlier findings, including new models or tiers. Require a specific outcome and a way to verify it. Adding a model and sizing it are separate jobs.
+* **Sizing accuracy:** Survey missing, rough **and fitted** estimates on the target catalog with `dotc dev sizing list --all`. Follow the repository's `dotc` guidance and `model-sizing`. Exclude deprecated models. Group equivalent profiles by configuration, resolved release, binding, actual hardware class and settings.
+  * Check existing evidence even when nobody reported a problem. Use `dotc dev telemetry check` on accessible, comparable records per `model-sizing`. Cross-check qualification reports. Compare peaks with the full estimate including allowances, not just the equation. Flag overruns, errors that grow with context or concurrency, and repeated excess headroom that may limit usable context.
+  * Look for copied or extrapolated constants, untested options or loads and engine changes that affect memory. A fitted label doesn't prove accuracy, and a rough label, old date or single low peak doesn't prove an error.
+  * Report what you checked, measured gaps and what remains unverified. If the CLI or records are unavailable, use catalog declarations and prior reports and name the limitation. Rank concrete sizing work alongside engine updates, prioritizing overruns and recommended profiles. Propose the smallest measurement that would settle each uncertainty. Leave launches and refits for approved work.
+* **New models and quantizations:** Search recent upstream releases and model cards for weights missing from `catalog/models/`. Use `add-model` to check provenance, license, format and likely hardware fit. Explain which use case or memory tier benefits. Keep additions separate from sizing.
+* **Engine coverage:** Compare existing models with the architectures and weight formats each shipped engine supports. For each missing pairing, name the hardware or capability it would enable and what still needs testing.
+* **Features:** Check whether a model and its engine support capabilities Dotcore doesn't expose, such as vision, speculative decoding, reasoning or tool calls. Distinguish catalog omissions from adapter gaps and intentional exclusions. Name a request that would prove the feature works.
+* **Pins and workarounds:** Check model pins and `CHECK` conditions against the exact releases in use. A merged upstream fix may not have shipped. Follow `bump-engines` for qualification before unpinning. Leave deprecated models pinned.
+* **Other opportunities:** Include outstanding requests with a specific outcome. For every proposal, name the evidence and how to verify the result.
 
 Check local work, open and closed issues and PRs (including drafts) by name and, for engines, by `engine-bump` too. Cite sources. Separate actionable work from duplicates, holds and unknowns. A failed lookup isn't an empty list. If nothing is actionable, report coverage and gaps and stop.
 
@@ -51,9 +58,11 @@ Before ending, sweep every approved ID for remaining work, including validation,
 
 ### 4. Isolate and deliver each item
 
-* Before edits, follow the driver's implementation and version-control rules. Verify workspace authority. Start from a verified public base in uniquely named run-owned workspaces and feature branches as needed. Follow `dev/AGENTS.md` for setup and cleanup. Leave other work and the default stack alone. Keep independent outcomes separately reviewable and identify dependencies.
+* Before edits, follow the driver's implementation and version-control rules. Verify workspace authority. Start from a verified public base in uniquely named run-owned workspaces and feature branches as needed. Follow `dev/AGENTS.md` for setup and cleanup. Leave other work and the default stack alone.
+* **One PR per engine bump.** Promote each engine in a separate PR only after its bump merges. Give each independently mergeable model addition or sizing improvement its own PR. Never bundle unrelated work into a nightly PR.
+* Target the agreed base directly. Stack a PR only when it needs an unmerged change: target the prerequisite branch and link its PR so reviewers can see the merge order.
 * Run the specialist and area checks, then `just check` on the finished stack. Inspect outgoing history and diff for scope, conflicts, private ancestors, sensitive data and run notes. Don't publish unsafe history.
-* Within approval, push only the intended feature branch and create or update only its matching run-owned draft. Check for existing work first. Verify the repository, base, head revision, draft status and URL afterward. Never merge, mark ready, strip review markers or publish releases or images. If blocked, preserve the local changes and proposed text.
+* When authorized, push each feature branch and open or update its run-owned draft as soon as that item passes validation. Don't wait for other items or the morning briefing. Check for existing work first. Verify the repository, base, head revision, draft status and URL afterward. Never merge, mark ready, strip review markers or publish releases or images. If blocked, preserve the local changes and proposed text.
 
 ### 5. Morning briefing
 
