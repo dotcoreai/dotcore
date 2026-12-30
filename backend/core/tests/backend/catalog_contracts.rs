@@ -3317,7 +3317,7 @@ fn lowest_total_context(catalog: &Catalog, model: &Model, profile_id: &str) -> (
     (lowest, context_per_request)
 }
 
-/// Returns the release minimum and the default limit capped by the target configuration's maximum.
+/// Returns the release minimum and the full GPU default for this configuration.
 fn context_per_request_range(
     schema: &EngineParameterSchema,
     model: &Model,
@@ -3342,7 +3342,12 @@ fn context_per_request_range(
         .expect("the engine's context per request default");
     (
         range.minimum,
-        default.min(u64::from(maximum_context_tokens(model, configuration))),
+        configuration
+            .full_gpu_default_context_tokens_per_request
+            .map(u64::from)
+            .unwrap_or_else(|| {
+                default.min(u64::from(maximum_context_tokens(model, configuration)))
+            }),
     )
 }
 

@@ -378,6 +378,7 @@ fn descriptors_keep_engine_payloads_out_of_catalog_and_deployment_contracts() {
             ("thinking", 15),
             ("options", 8),
             ("maximum_context_tokens", 10),
+            ("full_gpu_default_context_tokens_per_request", 16),
             ("excluded_engine_parameter_ids", 12),
         ]
     );

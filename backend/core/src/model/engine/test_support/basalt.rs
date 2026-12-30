@@ -549,7 +549,7 @@ pub(crate) fn mistral5_catalog(release_id: &str) -> anyhow::Result<dotcore_catal
         )
         .replace(
             "    artifactBindings:",
-            "    excludedEngineParameterIds: [expert-vram-mib, expert-host-memory-mib]\n    artifactBindings:",
+            "    fullGpuDefaultContextTokensPerRequest: 262144\n    excludedEngineParameterIds: [expert-vram-mib, expert-host-memory-mib]\n    artifactBindings:",
         )
         .replace(
             "          expertVramMibParameterId: \"expert-vram-mib\"\n          expertHostMemoryMibParameterId: \"expert-host-memory-mib\"",

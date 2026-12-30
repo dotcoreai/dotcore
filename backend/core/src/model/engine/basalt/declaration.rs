@@ -1058,7 +1058,16 @@ mod tests {
             assert!(sizing.whole_pool_claim && sizing.claim_while_running);
             assert_eq!(
                 launch_argv(&snapshot)[9..13],
-                ["--max-context", "32768", "--max-running", "4"]
+                ["--max-context", "262144", "--max-running", "4"]
+            );
+            let explicit = run(
+                Some(MemoryMode::FullGpu),
+                &[(CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536)],
+            )
+            .expect("operator-selected limit");
+            assert_eq!(
+                launch_argv(&explicit)[9..13],
+                ["--max-context", "65536", "--max-running", "4"]
             );
             assert!(matches!(
                 run(Some(MemoryMode::ByContext), &[]),

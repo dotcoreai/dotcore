@@ -32,6 +32,7 @@ pub(crate) struct EngineContext {
     behavior: ContextBehavior,
     schema: EngineParameterSchema,
     maximum_context_tokens: u32,
+    full_gpu_default_context_tokens_per_request: Option<u32>,
     sizes_context_per_request: bool,
     pub(crate) request_cap_only: bool,
 }
@@ -54,6 +55,8 @@ impl EngineContext {
             ),
             schema: schema.clone(),
             maximum_context_tokens: maximum_context_tokens(model, configuration),
+            full_gpu_default_context_tokens_per_request: configuration
+                .full_gpu_default_context_tokens_per_request,
             request_cap_only: definition::definition(kind).is_some_and(|engine| {
                 engine.request_cap_only(EngineSettings::Configuration(configuration))
             }),
@@ -142,6 +145,7 @@ impl EngineContext {
             self.maximum_context_tokens,
             &self.behavior,
             self.sizes_context_per_request,
+            self.full_gpu_default_context_tokens_per_request,
         )
     }
 

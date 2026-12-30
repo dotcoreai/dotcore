@@ -1387,6 +1387,7 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("thinking", 15),
             ("options", 8),
             ("maximum_context_tokens", 10),
+            ("full_gpu_default_context_tokens_per_request", 16),
             ("excluded_engine_parameter_ids", 12),
         ]
     );
@@ -1405,6 +1406,10 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("thinking", "LABEL_OPTIONAL"),
             ("options", "LABEL_REPEATED"),
             ("maximum_context_tokens", "LABEL_OPTIONAL"),
+            (
+                "full_gpu_default_context_tokens_per_request",
+                "LABEL_OPTIONAL"
+            ),
             ("excluded_engine_parameter_ids", "LABEL_REPEATED"),
         ]
     );

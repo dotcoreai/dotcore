@@ -65,7 +65,7 @@ flowchart TB
   FACTS["Target platform, runtime binding, observed facts"] --> SEL
   SEL --> MERGE
   subgraph MERGE["Each of the configuration's engine parameters: first value that applies"]
-    S1["Supplied value"] --> S2["Profile default"] --> S3["Engine release default"]
+    S1["Supplied value"] --> S2["Profile default"] --> FG["Full GPU request limit from configuration"] --> S3["Engine release default"]
     S3 --> S4["Sizing derivation"] --> S5["Generated secret"]
   end
   MERGE --> SNAP["Deployment snapshot: values, derived values, estimates"]
@@ -92,7 +92,8 @@ keeps the result as the deployment's snapshot.
   hardware classes the picked configuration supports.
 - A local request that omits its engine configuration takes the selected profile's default binding.
 - Values merge per engine parameter of the configuration: the supplied value, then the profile
-  default, then the engine release default, then the sizing derivation, then, for a secret, a
+  default, then the configuration's full GPU context per request default where applicable, then
+  the engine release default, then the sizing derivation, then, for a secret, a
   generated value. A supplied value for a parameter the configuration excludes is rejected like an
   unknown one.
 - A secret engine parameter has no catalog default, and sizing never reads it. Only creation
@@ -140,8 +141,8 @@ keeps the result as the deployment's snapshot.
   parameter only sizing supplies. Where the engine can pick each request's context itself, an
   empty context per request stays empty: the engine decides.
 - Where the engine can't choose context per request in full GPU mode, Dotcore keeps the value
-  you set. If you leave it blank, Dotcore derives it from the release default, capped at the
-  maximum context.
+  you set. Otherwise it uses the configuration's full GPU default for context per request.
+  Without one, it uses the engine release default capped at the maximum context.
 - Basalt's Mistral 5 packs run only in full GPU. Each request has a context limit, but requests
   draw from a shared pool as they grow. The engine reports no total context. Dotcore checks the
   request limit and parallel requests at startup and derives neither a total nor overcommit.

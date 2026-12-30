@@ -60,10 +60,17 @@ fn mistral5_profile_does_not_infer_a_pool_total_from_request_limits() {
     let profile = super::size_profile(&catalog, declared, &declared.profiles[0], None).sizing;
 
     assert_eq!(profile.derived_total_context_tokens, None);
+    let values = profile.engine_parameter_values.expect("profile parameters");
+    assert_eq!(
+        values
+            .values
+            .iter()
+            .find(|p| p.parameter_id == "context-per-request")
+            .and_then(|p| p.value.as_ref()),
+        Some(&EngineParameterValueKind::UnsignedInteger(262_144))
+    );
     assert!(
-        profile
-            .engine_parameter_values
-            .expect("profile parameters")
+        values
             .values
             .iter()
             .all(|p| p.parameter_id != super::TOTAL_CONTEXT_PARAMETER_ID)

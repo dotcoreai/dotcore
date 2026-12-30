@@ -891,6 +891,11 @@ fn validate_profile_variants(
         if maximum_context_tokens(model, first) != maximum_context_tokens(model, other) {
             differ("maximum context");
         }
+        if first.full_gpu_default_context_tokens_per_request
+            != other.full_gpu_default_context_tokens_per_request
+        {
+            differ("full GPU context per request default");
+        }
         if first.execution_capabilities != other.execution_capabilities {
             differ("execution capabilities");
         }
@@ -1985,7 +1990,7 @@ mod tests {
                 "profile \"balanced\" configurations \"dedicated\" and \"unified\" differ in {what}; the configurations of one profile share it"
             )
         };
-        let cases: [(&str, VariantMutation, Vec<String>); 12] = [
+        let cases: [(&str, VariantMutation, Vec<String>); 13] = [
             ("valid variants", |_| {}, Vec::new()),
             (
                 "engine line",
@@ -2038,6 +2043,11 @@ mod tests {
                 "maximum context",
                 |model| model.configurations[1].maximum_context_tokens = Some(4096),
                 vec![differ("maximum context")],
+            ),
+            (
+                "full GPU context per request default",
+                |model| model.configurations[1].full_gpu_default_context_tokens_per_request = Some(4096),
+                vec![differ("full GPU context per request default")],
             ),
             (
                 "thinking declaration",

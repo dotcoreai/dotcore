@@ -1,8 +1,9 @@
 //! Engine declaration validation dispatch.
 
 use dotcore_catalog::{
-    EngineDeclarationValidator, options::KV_CACHE_PRECISION_PARAMETER_ID,
-    shared_parameters::CONTEXT_PER_REQUEST_PARAMETER_ID,
+    EngineDeclarationValidator,
+    options::KV_CACHE_PRECISION_PARAMETER_ID,
+    shared_parameters::{CONTEXT_PER_REQUEST_PARAMETER_ID, maximum_context_tokens},
 };
 use dotcore_domain::Accelerator;
 use dotcore_proto::dotcore::catalog::v1::{
@@ -46,6 +47,14 @@ impl EngineDeclarationValidator for EngineFacade {
                     model,
                     configuration,
                     engine,
+                ));
+                errors.extend(full_gpu_default_problem(
+                    model,
+                    configuration,
+                    engine,
+                    definition.sizes_context_per_request(
+                        super::context::EngineSettings::Configuration(configuration),
+                    ),
                 ));
                 errors.extend(unsupported_request_kinds(
                     definition.name(),
@@ -185,6 +194,33 @@ pub(crate) fn offered_kv_cache_precisions<'a>(
         })
 }
 
+/// A full GPU default must be a valid request limit, not a suggestion to clamp at launch.
+/// Engines that choose the limit themselves leave it unset.
+fn full_gpu_default_problem(
+    model: &Model,
+    configuration: &ModelEngineConfiguration,
+    engine: &EngineRelease,
+    sizes_context_per_request: bool,
+) -> Option<anyhow::Error> {
+    let default = configuration.full_gpu_default_context_tokens_per_request?;
+    if sizes_context_per_request {
+        return Some(anyhow::anyhow!(
+            "configuration {:?} sets a full GPU context per request default but its engine chooses the limit",
+            configuration.configuration_id
+        ));
+    }
+    let maximum = maximum_context_tokens(model, configuration);
+    let range = unsigned_parameter_range(
+        engine.parameter_schema.as_ref()?,
+        CONTEXT_PER_REQUEST_PARAMETER_ID,
+    )?;
+    let upper = range.maximum.unwrap_or(u64::MAX).min(u64::from(maximum));
+    (!(range.minimum..=upper).contains(&u64::from(default))).then(|| anyhow::anyhow!(
+        "configuration {:?} full GPU context per request default of {default} tokens must be between {} and {upper} tokens",
+        configuration.configuration_id, range.minimum
+    ))
+}
+
 /// Rejects a configuration maximum context outside the context per request its engine release
 /// accepts, or above the model's maximum context, which a configuration may only lower. Catalog validation reports a model without a maximum on its own.
 fn configuration_maximum_context_problems(
@@ -242,8 +278,8 @@ mod tests {
     };
 
     use super::{
-        EngineFacade, configuration_maximum_context_problems, uncarried_thinking,
-        unsupported_request_kinds,
+        EngineFacade, configuration_maximum_context_problems, full_gpu_default_problem,
+        uncarried_thinking, unsupported_request_kinds,
     };
     use crate::model::engine::definition::definition;
 
@@ -272,6 +308,35 @@ mod tests {
             }),
             ..Default::default()
         };
+        let default_problem = |default, maximum_context_tokens| {
+            let configuration = ModelEngineConfiguration {
+                full_gpu_default_context_tokens_per_request: Some(default),
+                maximum_context_tokens,
+                ..Default::default()
+            };
+            full_gpu_default_problem(&model, &configuration, &release, false)
+                .map(|error| error.to_string())
+        };
+        assert_eq!(default_problem(131_072, None), None);
+        for (default, maximum) in [(255, None), (131_073, None), (8193, Some(8192))] {
+            let problem = default_problem(default, maximum).unwrap();
+            assert!(
+                problem.contains(&format!(
+                    "full GPU context per request default of {default} tokens"
+                )),
+                "{problem}"
+            );
+        }
+        let automatic = ModelEngineConfiguration {
+            full_gpu_default_context_tokens_per_request: Some(8192),
+            ..Default::default()
+        };
+        assert!(
+            full_gpu_default_problem(&model, &automatic, &release, true)
+                .unwrap()
+                .to_string()
+                .contains("its engine chooses the limit")
+        );
         let problems = |maximum_context_tokens: Option<u32>| {
             let configuration = ModelEngineConfiguration {
                 configuration_id: "local".to_owned(),
