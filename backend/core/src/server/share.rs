@@ -190,7 +190,7 @@ mod tests {
     use dotcore_domain::{
         clock::VirtualClock,
         deployment::ModelDeploymentId,
-        test_support::tracing::capture_records_async,
+        test_support::tracing::{capture_records, capture_records_async},
         timing::{SharingTiming, Timing},
     };
     use dotcore_proto::dotcore::{
@@ -263,29 +263,28 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_streamed_shared_chat_crosses_a_tailcat_tunnel_over_a_local_relay() {
-        let sharing = Sharing::start(hello_stream()).await;
-        let relay = LocalRelay::start().await;
-        let owner = tempfile::tempdir().expect("sharing site trust folder");
-        let friend = tempfile::tempdir().expect("receiving site trust folder");
-        let timing = Timing::test().sharing;
-        let server = TailcatServer::new(
-            owner.path().to_owned(),
-            relay.relays(),
-            timing,
-            Arc::new(dotcore_domain::clock::SystemClock),
-        );
-        let clients = TailcatClients::new(
-            friend.path().to_owned(),
-            relay.relays(),
-            timing,
-            Arc::new(dotcore_domain::clock::SystemClock),
-        );
-        let listener = sharing.listener.clone();
-        let (_sharing, active) = watch::channel(true);
-
-        let ((address, response), _, logs) = capture_records_async(|| async {
+    #[test]
+    fn a_streamed_shared_chat_crosses_a_tailcat_tunnel_over_a_local_relay() {
+        let chat = async {
+            let sharing = Sharing::start(hello_stream()).await;
+            let relay = LocalRelay::start().await;
+            let owner = tempfile::tempdir().expect("sharing site trust folder");
+            let friend = tempfile::tempdir().expect("receiving site trust folder");
+            let timing = Timing::test().sharing;
+            let server = TailcatServer::new(
+                owner.path().to_owned(),
+                relay.relays(),
+                timing,
+                Arc::new(dotcore_domain::clock::SystemClock),
+            );
+            let clients = TailcatClients::new(
+                friend.path().to_owned(),
+                relay.relays(),
+                timing,
+                Arc::new(dotcore_domain::clock::SystemClock),
+            );
+            let listener = sharing.listener.clone();
+            let (_sharing, active) = watch::channel(true);
             let _task = server.start(active, move |connections, stop| {
                 let listener = listener.clone();
                 async move { listener.serve(connections, stop).await }
@@ -302,21 +301,30 @@ mod tests {
                 .write_all(sharing.chat("friend-chat", true).as_bytes())
                 .await
                 .expect("request written");
-            (address, Sharing::read_response(client).await)
-        })
-        .await;
+            let response = Sharing::read_response(client).await;
 
-        assert_eq!(response.status, 200, "{response:?}");
-        assert!(response.body.ends_with("data: [DONE]\n\n"), "{response:?}");
-        assert!(
-            response.body.contains("\"content\":\"hello\""),
-            "{response:?}"
-        );
-        assert_eq!(sharing.usage_count(), 1);
+            assert_eq!(response.status, 200, "{response:?}");
+            assert!(response.body.ends_with("data: [DONE]\n\n"), "{response:?}");
+            assert!(
+                response.body.contains("\"content\":\"hello\""),
+                "{response:?}"
+            );
+            assert_eq!(sharing.usage_count(), 1);
+            (address, sharing.token)
+        };
+
+        // Relay tasks can close child spans during shutdown. Keep their subscriber current.
+        let ((address, token), _, logs) = capture_records(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("relay runtime")
+                .block_on(chat)
+        });
         assert!(logs.contains("tailcat server started"), "{logs}");
         assert!(logs.contains("tunnel to a sharing site opened"), "{logs}");
         assert!(!logs.contains(address.expose()));
-        assert!(!logs.contains(&sharing.token));
+        assert!(!logs.contains(&token));
     }
 
     #[tokio::test]
