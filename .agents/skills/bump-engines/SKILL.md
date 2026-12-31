@@ -7,7 +7,7 @@ description: Add an inference engine, bump an existing release to a smoke-tested
 
 Each engine's `engines/<engine>/AGENTS.md` owns its pin folders, release id convention, update steps and "Validate" checks; read the ones in scope first. The engine's line in `catalog/engine-lines/` owns its roles (default, candidate, pinned, retired); [`catalog/AGENTS.md`](../../../catalog/AGENTS.md) says how its comments read.
 
-Use `hardware-runs` for all hardware work. A candidate proves it runs. A separate promotion proves it can replace the default. Neither is a sizing campaign.
+Use `hardware-runs` for hardware work. A bump proves a candidate runs. A separate promotion proves it can replace the default. The automated update workflow only proposes unverified drafts under its own permissions; it defers hardware checks.
 
 Report [telemetry failures](../../../AGENTS.md#telemetry-failures) separately from the engine verdict, including when you needed logs to explain a failed start.
 
@@ -21,11 +21,14 @@ For each engine, search open Dotcore issues by `engine-bump` label and separatel
 
 Link partial work with `Refs #123` and say what remains. A candidate bump doesn't close an issue asking to change the default. Leave that for the promotion PR.
 
-Once the PR is open, keep one progress comment per PR on the existing tracking issue. Link the PR and update that comment in place as validation results, blockers or remaining promotion work change. Preserve the original assessment and human contributions. Don't open a duplicate issue. If you lack approval to post, include the proposed update in the handoff.
+With approval, keep one progress comment per PR on the tracking issue. Link the PR and update your own comment with results, blockers and remaining work. Preserve others' comments and the original assessment. Without approval, include the proposed update in the handoff.
 
 ## Bump
 
-1. Pick each target per artifact, not per upstream release: an artifact can lag its release (a llama.cpp tag without its CUDA image, a ninfer commit its Dockerfile cannot build).
+1. Aim for the newest release that can pass qualification. Verify the actual artifacts on each platform, not just the tag. Test a pending candidate before proposing a replacement.
+
+   * If the latest release is blocked, consider intermediate releases newer than the default. Prefer the newest with useful fixes or performance gains and a reason to expect a different result. Compare the affected components, not every intervening tag.
+   * Within the agreed scope, test the failing case first on each alternative. Require the same bump and promotion checks. Record the remaining upstream blocker and what to retest on the tracking issue.
 
    * List the `CHECK` comments for each engine in scope (`rg -n '(#|//) CHECK\('`, per the root `AGENTS.md` "Code"). When the target release meets a comment's condition (a merged pull request, a fix), do its action in this bump when it needs no hardware sampling, for example dropping a workaround. List the others as pending for the promotion.
 
@@ -37,7 +40,7 @@ Once the PR is open, keep one progress comment per PR on the existing tracking i
 
    * Set `releasedOn` from upstream. Verify each parameter bound at the new pin and correct the limit or its comment per `catalog/AGENTS.md`.
    * Give new required parameters a release default when upstream has one, otherwise set affected profile defaults. When removing a parameter, keep profiles and sizing valid on both releases. If its type, unit or meaning changes, or one adapter can't serve both releases, stop for a new line. Don't rewrite every model's `engineLineId`.
-4. Sweep for the old release id, version and digest; a release kept for a pin stays. Keep measurement-provenance comments in model files. Keep sizing marks and constants as they are, so the promotion measures the new release against the current sizing. The sweep leaves each mark's `engineReleaseId` and `date` alone; they record the release and the date the sizing was measured on. When the adapter changes in step 2, its tests change with it; a bump that changes no flag needs no test edits.
+4. Sweep for the old release ID, version and digest. Preserve pins, sizing constants, evidence and provenance comments. Update adapter tests for changed flags.
 
 5. Smoke-test each supported platform in parallel, including macOS where applicable.
    * Run the image or package checks from the engine's `AGENTS.md` "Validate" (image test, smoke, `ldd`). Its deploys and hardware test suites are the promotion's; the launch below replaces them.
@@ -46,7 +49,7 @@ Once the PR is open, keep one progress comment per PR on the existing tracking i
 
 Never sample a deprecated model on hardware. When adding the candidate fails catalog validation for one, pin its configurations on the current default as [`catalog/AGENTS.md`](../../../catalog/AGENTS.md) says, instead of fixing it.
 
-End the bump at smoke and keep its controlled records. Hold a failed candidate. Leave suites, deployments and flagged feature checks for promotion. No baseline launches or refits in the bump.
+End each bump at smoke and keep its controlled records. Don't advance a failed candidate. Leave suites, deployments and flagged feature checks for promotion. Don't call a failure a regression without a matching comparison against the current release. Outside promotion, use existing evidence unless a diagnostic run is authorized.
 
 ## Promote
 
@@ -55,16 +58,16 @@ When promotion is in scope, start once the candidate passes the bump checks. Wor
 ### Sample the candidate
 
 1. Record today's default and any model pins before changing the line. Review pending `CHECK` actions. Identify affected configurations from the audit: changed context behavior, KV layout, host cache, vision, drafts or request kinds. These are reasons to target a check, not a list to run every time.
-2. Sample one recommended configuration per hardware class (otherwise the smallest representative). Use profile defaults by context for sized models, full GPU otherwise. Send two short completions. Record peak memory and decode speed. Count a suite launch only for evidence it actually captures at matching settings. Exercise changed context behavior and features flagged by the audit only where not covered.
+2. Sample one recommended configuration per hardware class, or the smallest representative if none. Use profile defaults by context for sized models, full GPU otherwise. Send two short correctness requests **plus** the `stream` preset for decode speed. Record peak memory. Reuse matching suite evidence and test uncovered behavior flagged by the audit.
    * When the audit flags a changed vision path, repeat the [vision checks](../../../catalog/AGENTS.md#vision) on the candidate. Confirm the declared count still works and report any room to raise it separately from promotion.
-   * Find samples with `dotc --yaml dev sizing list --all --engine-line <engine> --hardware-class <class>`. Check the actual `hardwareClassId`, `recommendedIn` for the target class and `bindingId` (the profile default). The Inkling example below illustrates the selector, not a recommendation.
+   * Find samples with `dotc --yaml dev sizing list --all --engine-line <engine> --hardware-class <class>`. Verify the actual hardware class, recommendation and default binding.
    * Follow `hardware-runs` **One launch**. Add `--engine-release-id <candidate>` and, for a non-default binding, `--model-artifact-binding-id <binding>`. Use `--full-gpu` only for the not-sized case. For a feature check, change just that setting with `--set`. Profiles sharing the same configuration, binding, class and launch values need one record.
-   * A row passes when it reaches Ready, answers both completions, shows draft acceptance above 0 where speculative, its engine's log shows no unknown, deprecated or ignored flag from the adapter, and it passes any per-launch check its engine's `AGENTS.md` names (vLLM's logged KV capacity). A by-context row whose engine reports a started context also needs it at least the one it resolved; a lower one is a misbehaving row.
+   * A row passes when it reaches Ready, answers both completions, shows draft acceptance above 0 where speculative, its engine accepts and honors the adapter's flags, and it passes any per-launch check its engine's `AGENTS.md` names (vLLM's logged KV capacity). A deprecation notice alone isn't a failure. Check for unknown or ignored flags and changed behavior. A by-context row whose engine reports a started context also needs it at least the one it resolved; a lower one is a misbehaving row.
    * A row whose engine refuses to start in its own output records the failed start, with the typed reason, when its workload is torn down: report that reason with the row. Any other exit is not recorded, and teardown says why; read the engine log for it.
 3. Compare with the release the configuration runs today. Reuse records with matching model, binding, class, launch settings, load and comparable free memory. Run that release only for missing or inconclusive evidence. Full GPU totals depend on free memory and are advisory. If a baseline launch is necessary, name the original release explicitly. Compare at equivalent load on the same host. Never run a known unsafe baseline.
-4. For sized samples, use the [record selector](../model-sizing/SKILL.md#1-find-usable-records) with `dotc dev telemetry check` and `--engine-release-id <candidate>`. For example, for Inkling 2 Mini's `strata-sq-10` profile on GB10, select `--model-id inkling-2-mini --configuration-id strata-nvidia-gb10 --hardware-class-id nvidia-gb10 --binding-id sq-10`. Match the candidate record IDs to `payload.check.points`. Read headroom even on failure. If a record is skipped, inspect why rather than repeating the launch.
+4. For sized samples, use the [record selector](../model-sizing/SKILL.md#1-find-usable-records) with `dotc dev telemetry check --engine-release-id <candidate>`. Match record IDs to `payload.check.points`. Read headroom even on failure. Investigate skipped records instead of repeating the launch.
    * Compare each pool (combined total on unified memory). Investigate new shortfalls, peak growth above the larger of 5% or 500 MiB, or decode speed down over 25%. Vary one suspected cause at a time. Stop once the affected family is clear.
-   * Never refit in a bump or a promotion. Report every row with negative headroom, within tolerance or not, and any new memory setting from the bump's audit, and record each as a planned `model-sizing` task, in the project's plan when there is one, else in a ticket the user approves, before reporting the promotion done. `dotc dev sizing list` never shows a fitted row that reads low, so an unrecorded one is lost. Updating a `contextBehavior` answer to the re-read upstream source is not a sizing change.
+   * Never refit during a bump or promotion. Report every negative headroom, even within tolerance, and new memory settings found in the audit. Before completing promotion, record these as `model-sizing` tasks in the project plan or, without one, a user-approved ticket. Correcting `contextBehavior` isn't a refit.
 
 ### Switch the default before the suites
 
