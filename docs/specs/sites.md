@@ -239,6 +239,9 @@ What tells one server process which declared node it is.
 - Own the site-wide console settings: operator choices about how the console behaves for everyone
   on the site, such as whether Get started is hidden. They are desired configuration of the site,
   kept with it and never mixed with observations or history.
+- Own the site's optional [Hugging Face token](access.md#secrets). Accept replacement or removal
+  through management without changing node views or restarting workloads. The hosting node
+  requests it when [preparing an artifact](storage.md#preparing-an-artifact).
 - Hold authoritative site intent and owner-controlled management in the process bound to the
   site manager node.
 - Request node facts and supported administrative actions from node agents.

@@ -21,6 +21,33 @@ service NodeControlService {
   rpc StreamNodeControl(stream StreamNodeControlRequest) returns (stream StreamNodeControlResponse);
 }
 
+// Private manager API for authenticated nodes starting assigned model file transfers.
+service ModelDownloadService {
+  // Reads the running site's token once per transfer. The manager checks the authenticated node's
+  // current membership, control session and active assignment without acknowledging the view.
+  // ABORTED means the view was superseded. Retry only with a newer view in the same session.
+  // PERMISSION_DENIED rejects unauthorized requests. No error permits a local fallback.
+  rpc LookupHuggingFaceToken(LookupHuggingFaceTokenRequest) returns (LookupHuggingFaceTokenResponse);
+}
+
+// Identifies the model assignment on the calling node, whose identity comes from the private channel.
+message LookupHuggingFaceTokenRequest {
+  // Accepted view binding the assignment to the manager session and node incarnation.
+  NodeViewReference view = 1;
+
+  // Stable identifier of the assigned local model deployment.
+  string model_deployment_id = 2;
+
+  // Active lifecycle generation of that deployment.
+  uint64 lifecycle_generation = 3;
+}
+
+// Authorizes one file transfer. Never persist the token or pass it to a workload.
+message LookupHuggingFaceTokenResponse {
+  // Use this token for the transfer; only an absent token selects the node's local defaults.
+  optional string token = 1;
+}
+
 // One node message of a node control stream.
 message StreamNodeControlRequest {
   // The message payload.

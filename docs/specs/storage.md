@@ -61,7 +61,8 @@ flowchart TB
 - The node store keeps each node's realization state ([runtime](runtime.md)).
 - The authenticated node channel is a node's private connection to the site manager, authenticated
   with its site-local node identity ([access](access.md)). It is separate from the node control
-  stream ([sites](sites.md#the-node-control-stream)). It carries the node's metrics.
+  stream ([sites](sites.md#the-node-control-stream)). It carries the node's metrics and private
+  requests for model download credentials.
 - Observability collects and retains metrics, recent requests, logs, traces and diagnostics. The
   site-wide metric store and the recent request history live with the site manager.
 - The backups manager owns backup sets. The components it protects stay authoritative.
@@ -79,13 +80,20 @@ flowchart TB
   SRC["Local Dotcore source, or fetch"] -->|"locked revision"| NIX
   OCI -->|"pull"| DOCK["Docker backend's Docker endpoint"]
   DN -->|"load"| DOCK
-  OCI & NIX & DN & DEVI & DEVN --> VER["Verify and publish for workloads"]
+  AM -->|"token for assigned download"| SM["Site manager"]
+  AM -->|"download model file"| HF["Hugging Face"]
+  HF & OCI & NIX & DN & DEVI & DEVN --> VER["Verify and publish for workloads"]
   AM -->|"preparation output"| NS["Node store, until cleanup"]
 ```
 
 The artifact manager prepares each artifact on the hosting node, verifies it, and publishes it for
 workloads.
 
+- Model files: on a cache miss or forced download, the hosting node asks the site manager for
+  the current [Hugging Face token](access.md#secrets). A transfer starts with that read. Later
+  changes apply to subsequent files, including new attempts, not a transfer already in progress.
+  Without a site token, use the machine's Hugging Face defaults. If the lookup fails or the Hub
+  rejects the token, fail the transfer rather than switching credentials.
 - OCI artifacts: it asks Docker to pull the pinned digest for the retained concrete platform, then
   verifies the pinned repository digest and the realized operating system and architecture, with an
   empty variant.
