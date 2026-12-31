@@ -1065,10 +1065,10 @@ fn repository_recommendation_entries_fit_idle_machines_of_their_class() {
     assert_eq!(failures, Vec::<String>::new());
 }
 
-/// Qwen4 on Basalt leads coding on each card of the GB202 chip both it and ninfer are built for,
-/// with ninfer second; neither is offered on another dedicated GPU, even one with more memory.
+/// Glimmer 1.5 on vLLM, Qwen4 on Basalt and ninfer lead coding on each card of the GB202 chip they
+/// are built for; none is offered on another dedicated GPU, even one with more memory.
 #[test]
-fn repository_basalt_and_ninfer_lead_coding_on_gb202_cards_only() {
+fn repository_glimmer_qwen4_and_ninfer_lead_coding_on_gb202_cards_only() {
     use dotcore_proto::dotcore::catalog::v1::UseCase;
 
     let catalog = repository_catalog();
@@ -1081,17 +1081,19 @@ fn repository_basalt_and_ninfer_lead_coding_on_gb202_cards_only() {
             .map(|row| (row.model_id, row.profile_id))
             .collect::<Vec<_>>()
     };
+    let glimmer = ("muse-glimmer-1-5-30b".to_owned(), "nvfp4".to_owned());
     let basalt = ("qwen4-35b-a3b".to_owned(), "basalt-nvfp4".to_owned());
     let ninfer = ("qwen3-8-27b".to_owned(), "ninfer-nvfp4".to_owned());
 
     for card in ["rtx-5090", "rtx-pro-6000"] {
         let ranking = coding(&simulated_alone(card));
-        assert_eq!(ranking.first(), Some(&basalt), "{card}");
-        assert_eq!(ranking.get(1), Some(&ninfer), "{card}");
+        assert_eq!(ranking.first(), Some(&glimmer), "{card}");
+        assert_eq!(ranking.get(1), Some(&basalt), "{card}");
+        assert_eq!(ranking.get(2), Some(&ninfer), "{card}");
     }
 
-    // An RTX 4090 given the RTX PRO 6000's memory gets no Basalt or ninfer entry, so Inkling, which
-    // needs a 32 GB card, leads its list.
+    // An RTX 4090 given the RTX PRO 6000's memory gets no Glimmer, Basalt or ninfer entry, so
+    // Inkling, which needs a 32 GB card, leads its list.
     let machines = simulated_class_machines(&catalog);
     let rtx_4090 = machines
         .iter()
