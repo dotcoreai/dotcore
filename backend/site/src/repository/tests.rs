@@ -1139,6 +1139,59 @@ async fn metadata_mutations_are_owner_scoped_and_do_not_notify_reconciliation() 
 }
 
 #[test]
+fn hugging_face_token_and_concurrent_settings_persist_without_changing_node_views() {
+    let directory = dotcore_domain::test_support::canonical_tempdir().unwrap();
+    let path = directory.path().join("site.yaml");
+    let mut expected = node_site();
+    expected
+        .model_deployments
+        .push(node_deployment("deployment-one", 0));
+    crate::test_support::write_site(&path, &expected);
+    let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules()).unwrap();
+    let listener = site.register_change_listener();
+    let observed = counted_notifications(&site);
+    let views_before = node_views(&expected);
+
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            site.update_hugging_face_token(Some("PRIVATE-hub".into()))
+                .unwrap();
+        });
+        start.wait();
+        site.mutate_console_settings(|settings| {
+            settings.get_started_hidden = true;
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+    });
+    expected.hugging_face_token = Some("PRIVATE-hub".into());
+    expected.console_settings = Some(ConsoleSettings {
+        get_started_hidden: true,
+    });
+    assert_eq!(site.snapshot().unwrap(), expected);
+    assert_eq!(crate::validation::decode_site(&path).unwrap(), expected);
+    assert_eq!(node_views(&expected), views_before);
+    assert_eq!(observed.load(Ordering::SeqCst), 0);
+    assert!(listener.notified().now_or_never().is_none());
+}
+
+#[test]
+fn invalid_private_hugging_face_token_blocks_startup_without_disclosing_it() {
+    let directory = dotcore_domain::test_support::canonical_tempdir().unwrap();
+    let path = directory.path().join("site.yaml");
+    let mut site = valid_site();
+    site.hugging_face_token = Some("PRIVATE-invalid\r\n".into());
+    crate::test_support::write_site(&path, &site);
+    let error = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
+        .err()
+        .expect("invalid token");
+    assert!(!format!("{error:#?}").contains("PRIVATE"));
+    assert!(error.to_string().contains("Hugging Face"));
+}
+
+#[test]
 fn console_settings_persist_alone_without_waking_controllers_or_node_views() {
     let directory = test_directory();
     let path = directory.join("site.yaml");

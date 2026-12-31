@@ -82,6 +82,11 @@ pub fn decode_site(path: &Path) -> Result<Site, SiteRepositoryError> {
     crate::private_site::decode(path)
 }
 
+/// Checks the local format of a bearer token without testing account access.
+pub(crate) fn valid_hugging_face_token(token: &str) -> bool {
+    (1..=4096).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
 pub fn validate_site(site: &Site, rules: &SiteDeclarationRules) -> Result<(), SiteRepositoryError> {
     if !valid_id(&site.site_id) {
         return Err(SiteRepositoryError::InvalidSite(anyhow::anyhow!(
@@ -98,6 +103,11 @@ pub fn validate_site(site: &Site, rules: &SiteDeclarationRules) -> Result<(), Si
         return invalid_site(format!(
             "site.yaml hardwareObservation.refreshIntervalSeconds must be between {MIN_HARDWARE_REFRESH_INTERVAL_SECONDS} and {MAX_HARDWARE_REFRESH_INTERVAL_SECONDS}; got {seconds}"
         ));
+    }
+    if let Some(token) = &site.hugging_face_token
+        && !valid_hugging_face_token(token)
+    {
+        return invalid_site("invalid Hugging Face token");
     }
     validate_deployment_identity_allocator(site)?;
     let node_ids = validate_nodes(&site.nodes)?;

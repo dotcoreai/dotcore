@@ -57,6 +57,15 @@ pub(super) fn join(site: &mut Site, entries: &[Entry]) -> anyhow::Result<()> {
 
 fn slots(site: &mut Site, stored: bool) -> anyhow::Result<Vec<Slot<'_>>> {
     let mut result = Vec::new();
+    if let Some(token) = &mut site.hugging_face_token {
+        result.push((
+            Location {
+                deployment: None,
+                field: Field::HuggingFaceToken,
+            },
+            token,
+        ));
+    }
     for model in &mut site.model_deployments {
         let id = &model.model_deployment_id;
         if let Some(config) = &mut model.upstream_desired_configuration {
@@ -144,7 +153,7 @@ fn slots(site: &mut Site, stored: bool) -> anyhow::Result<Vec<Slot<'_>>> {
 fn slot<'a>(deployment: &str, field: Field, value: &'a mut String) -> Slot<'a> {
     (
         Location {
-            deployment: deployment.to_owned(),
+            deployment: Some(deployment.to_owned()),
             field,
         },
         value,

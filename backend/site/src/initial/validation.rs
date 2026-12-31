@@ -84,7 +84,7 @@ impl SiteInputBundleValidator {
         reject_runtime_declarations: bool,
     ) -> Result<(), SiteInputValidationError> {
         let site = load_validated_site(&site_root.join(SITE_FILE), &self.rules)?;
-        if reject_runtime_declarations && contains_runtime_declarations(&site) {
+        if reject_runtime_declarations && super::inputs::contains_runtime_declarations(&site) {
             return Err(SiteInputValidationError::RuntimeDeclarations);
         }
         let node: NodeConfiguration = yaml::from_file(&site_root.join(NODE_FILE))?;
@@ -147,10 +147,6 @@ pub enum SiteInputValidationError {
     /// Platform and site catalog sources could not compose together.
     #[error("Platform and site catalog composition failed: {0}")]
     CatalogComposition(#[source] dotcore_catalog::CatalogError),
-}
-
-fn contains_runtime_declarations(site: &dotcore_proto::dotcore::site::v1::Site) -> bool {
-    super::inputs::contains_workload_declarations(site) || !site.api_keys.is_empty()
 }
 
 #[cfg(test)]

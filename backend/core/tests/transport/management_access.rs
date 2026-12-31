@@ -53,6 +53,10 @@ const API_KEY_METHODS: [&str; 3] = [
     "/dotcore.access.v1.ApiKeyService/ListApiKeys",
     "/dotcore.access.v1.ApiKeyService/RevokeApiKey",
 ];
+const TOKEN_METHODS: [&str; 2] = [
+    "/dotcore.site.v1.SiteService/GetHuggingFaceTokenStatus",
+    "/dotcore.site.v1.SiteService/UpdateHuggingFaceToken",
+];
 const CONSOLE_ORIGIN: &str = "http://127.0.0.1:5173";
 
 #[tokio::test]
@@ -99,6 +103,119 @@ async fn every_method_but_sign_in_status_and_sign_in_refuses_a_loopback_caller_w
         ]
     );
     backend.stop().await;
+}
+
+#[tokio::test]
+async fn hugging_face_token_management_follows_site_policy_and_never_reveals_the_token() {
+    use dotcore_proto::dotcore::site::v1::{
+        GetHuggingFaceTokenStatusRequest, GetHuggingFaceTokenStatusResponse,
+        UpdateHuggingFaceTokenRequest, UpdateHuggingFaceTokenResponse,
+        update_hugging_face_token_request::Operation,
+    };
+
+    for protected in [true, false] {
+        let root = support::temporary_fast_fixture();
+        if !protected {
+            support::management::opt_out_site(&root);
+        }
+        let backend = Running::start_at(root).await;
+        let session = if protected {
+            Some(backend.sign_in().await)
+        } else {
+            None
+        };
+        for method in TOKEN_METHODS {
+            let error = backend.call_management(method, Some("invalid")).await;
+            assert_eq!(error.code(), Code::Unauthenticated);
+        }
+        let private = backend
+            .call_management(
+                "/dotcore.site.private.v1.ModelDownloadService/LookupHuggingFaceToken",
+                session.as_deref(),
+            )
+            .await;
+        assert_eq!(private.code(), Code::Unimplemented);
+
+        let mut client = SiteServiceClient::new(backend.channel().await);
+        let status = || match &session {
+            Some(token) => authorized_request(GetHuggingFaceTokenStatusRequest {}, token),
+            None => Request::new(GetHuggingFaceTokenStatusRequest {}),
+        };
+        let update = |operation| {
+            let request = UpdateHuggingFaceTokenRequest { operation };
+            match &session {
+                Some(token) => authorized_request(request, token),
+                None => Request::new(request),
+            }
+        };
+        assert!(
+            !client
+                .get_hugging_face_token_status(status())
+                .await
+                .unwrap()
+                .into_inner()
+                .configured
+        );
+        for token in ["PRIVATE-first", "PRIVATE-next"] {
+            let result = client
+                .update_hugging_face_token(update(Some(Operation::Set(token.into()))))
+                .await
+                .unwrap()
+                .into_inner();
+            assert_eq!(result, UpdateHuggingFaceTokenResponse { configured: true });
+        }
+        for operation in [
+            None,
+            Some(Operation::Set(String::new())),
+            Some(Operation::Set("   ".into())),
+            Some(Operation::Set("PRIVATE-unsafe\r\n".into())),
+            Some(Operation::Set("PRIVATE-unsafe\0".into())),
+            Some(Operation::Set("PRIVATE-ß".into())),
+            Some(Operation::Set("x".repeat(4097))),
+        ] {
+            let error = client
+                .update_hugging_face_token(update(operation))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code(), Code::InvalidArgument);
+            assert!(!format!("{error:?}").contains("PRIVATE"));
+        }
+        let root = backend.stop().await;
+        let saved = dotcore_site::validation::decode_site(&root.join("site.yaml")).unwrap();
+        assert_eq!(saved.hugging_face_token.as_deref(), Some("PRIVATE-next"));
+        let backend = Running::start_at(root).await;
+        let mut client = SiteServiceClient::new(backend.channel().await);
+        let result = client
+            .get_hugging_face_token_status(status())
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(
+            result,
+            GetHuggingFaceTokenStatusResponse { configured: true }
+        );
+        let removed = client
+            .update_hugging_face_token(update(Some(Operation::Remove(Default::default()))))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(
+            removed,
+            UpdateHuggingFaceTokenResponse { configured: false }
+        );
+        let root = backend.stop().await;
+        let backend = Running::start_at(root).await;
+        let mut client = SiteServiceClient::new(backend.channel().await);
+        assert!(
+            !client
+                .get_hugging_face_token_status(status())
+                .await
+                .unwrap()
+                .into_inner()
+                .configured
+        );
+        backend.stop().await;
+    }
 }
 
 #[tokio::test]
@@ -235,7 +352,7 @@ async fn an_open_site_accepts_anonymous_key_management_but_never_a_presented_api
         .expect("anonymous list")
         .into_inner();
     assert_eq!(listed.keys, std::slice::from_ref(&key));
-    for method in API_KEY_METHODS {
+    for method in API_KEY_METHODS.into_iter().chain(TOKEN_METHODS) {
         assert_eq!(
             backend
                 .call_management(method, Some(&created.secret))
@@ -504,7 +621,12 @@ async fn a_browser_reads_the_refusal_over_grpc_web_and_may_send_its_credential()
         CONSOLE_ORIGIN
     );
     let exposed = header(&refused, "access-control-expose-headers");
-    for name in ["grpc-status", "retry-after", "dotcore-sign-out-persistence"] {
+    for name in [
+        "grpc-status",
+        "retry-after",
+        "dotcore-sign-out-persistence",
+        "dotcore-hugging-face-token-persistence",
+    ] {
         assert!(
             exposed
                 .split(',')

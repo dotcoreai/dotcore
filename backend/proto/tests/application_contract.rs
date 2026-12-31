@@ -454,6 +454,7 @@ fn application_descriptors_define_portable_graph_and_owner_separated_records() {
             "model_shares",
             "route_identity_allocator",
             "api_keys",
+            "hugging_face_token",
         ]
     );
     let deployment = descriptor_file(&descriptor, "dotcore/application/v1/deployment.proto");

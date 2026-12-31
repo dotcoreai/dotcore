@@ -1240,6 +1240,16 @@ fn generated_descriptors_preserve_site_inventory_contracts() {
                 ".dotcore.site.v1.UpdateConsoleSettingsRequest",
                 ".dotcore.site.v1.UpdateConsoleSettingsResponse",
             ),
+            (
+                "GetHuggingFaceTokenStatus",
+                ".dotcore.site.v1.GetHuggingFaceTokenStatusRequest",
+                ".dotcore.site.v1.GetHuggingFaceTokenStatusResponse",
+            ),
+            (
+                "UpdateHuggingFaceToken",
+                ".dotcore.site.v1.UpdateHuggingFaceTokenRequest",
+                ".dotcore.site.v1.UpdateHuggingFaceTokenResponse",
+            ),
         ]
     ));
 }

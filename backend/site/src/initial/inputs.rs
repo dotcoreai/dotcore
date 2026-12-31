@@ -100,6 +100,7 @@ impl InitialSiteInputs {
             inference_routes: Vec::new(),
             hardware_observation: None,
             console_settings: None,
+            hugging_face_token: None,
             scheduling_rules: Vec::new(),
             scheduling_rule_identity_allocator: None,
             model_shares: Vec::new(),
@@ -176,7 +177,7 @@ impl InitialSiteInputs {
 
     /// Returns whether runtime-owned declarations are present.
     pub fn contains_runtime_declarations(&self) -> bool {
-        contains_workload_declarations(&self.site) || !self.site.api_keys.is_empty()
+        contains_runtime_declarations(&self.site)
     }
 
     /// Returns the complete desired site declaration.
@@ -298,6 +299,12 @@ pub enum InitialSiteInputLoadError {
     /// The binding did not refer to exactly one declared SiteNode.
     #[error("node.yaml binding load failed: {0}")]
     NodeBinding(#[from] NodeBindingError),
+}
+
+pub(super) fn contains_runtime_declarations(site: &Site) -> bool {
+    contains_workload_declarations(site)
+        || !site.api_keys.is_empty()
+        || site.hugging_face_token.is_some()
 }
 
 pub(super) fn contains_workload_declarations(site: &Site) -> bool {

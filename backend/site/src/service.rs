@@ -1,9 +1,7 @@
-//! Serves the public gRPC API for the site: its machines, execution targets, current hardware and
-//! site-wide console settings.
+//! Serves machine inventory and site-wide settings for management clients.
 //!
-//! It answers inventory and hardware reads from current site configuration and the latest
-//! site-manager-owned node observation, without collecting anything. The console settings are
-//! the only site configuration it writes.
+//! Inventory reads use current site configuration and the latest node observations.
+//! Operators can change the download token but can read only whether one is configured.
 
 use std::sync::Arc;
 
@@ -18,14 +16,17 @@ use dotcore_proto::{
         site::v1::{
             ConfiguredExecutionTarget, CurrentHardwareSnapshotAvailability,
             ExecutionTargetAvailability, ExecutionTargetWorkloadKind, GetConsoleSettingsRequest,
-            GetConsoleSettingsResponse, HardwareRefreshState,
+            GetConsoleSettingsResponse, GetHuggingFaceTokenStatusRequest,
+            GetHuggingFaceTokenStatusResponse, HardwareRefreshState,
             ListConfiguredExecutionTargetsRequest, ListConfiguredExecutionTargetsResponse,
             ListHardwareSnapshotsRequest, ListHardwareSnapshotsResponse, ListMachinesRequest,
             ListMachinesResponse, Machine, MachineHardwareSnapshot, NodeObservationFreshness,
             NodeObservationState, RuntimeTargetAvailability, Site, SiteNode,
             UpdateConsoleSettingsRequest, UpdateConsoleSettingsResponse,
+            UpdateHuggingFaceTokenRequest, UpdateHuggingFaceTokenResponse,
             current_hardware_snapshot_availability, execution_target, hardware_refresh_state,
             runtime_target_availability, site_service_server::SiteService as SiteServiceContract,
+            update_hugging_face_token_request::Operation,
         },
     },
     google::protobuf::Empty,
@@ -64,12 +65,30 @@ impl SiteConfigurationSource for Site {
     }
 }
 
-/// Public site service: inventory over the observations every SiteNode reports to the manager,
-/// and the site-wide console settings.
+/// Site settings writable through management, separate from the inventory read source.
+pub trait SiteSettingsStore: ConsoleSettingsStore {
+    /// Reports only whether a token is configured for new downloads.
+    fn hugging_face_token_configured(&self) -> Result<bool, SiteRepositoryError>;
+
+    /// Replaces the token or removes it when no value is supplied.
+    fn update_hugging_face_token(&self, token: Option<String>) -> Result<(), SiteRepositoryError>;
+}
+
+impl SiteSettingsStore for SiteRepository {
+    fn hugging_face_token_configured(&self) -> Result<bool, SiteRepositoryError> {
+        self.with_site(|site| site.hugging_face_token.is_some())
+    }
+
+    fn update_hugging_face_token(&self, token: Option<String>) -> Result<(), SiteRepositoryError> {
+        SiteRepository::update_hugging_face_token(self, token)
+    }
+}
+
+/// Public management of machine inventory and site-wide settings.
 pub struct SiteService {
     site: Arc<dyn SiteConfigurationSource>,
 
-    console_settings: Arc<dyn ConsoleSettingsStore>,
+    settings: Arc<dyn SiteSettingsStore>,
 
     /// SiteNode hosting the manager process, projected with the site-manager marker.
     manager_node_id: SiteNodeId,
@@ -82,13 +101,13 @@ impl SiteService {
     /// reads answer from caches only.
     pub fn new(
         site: Arc<dyn SiteConfigurationSource>,
-        console_settings: Arc<dyn ConsoleSettingsStore>,
+        settings: Arc<dyn SiteSettingsStore>,
         manager_node_id: SiteNodeId,
         nodes: NodeRegistry,
     ) -> Self {
         Self {
             site,
-            console_settings,
+            settings,
             manager_node_id,
             nodes,
         }
@@ -97,7 +116,7 @@ impl SiteService {
     /// Answers the site-wide console settings, with defaults for values never written.
     pub fn console_settings(&self) -> Result<GetConsoleSettingsResponse, SiteRepositoryError> {
         Ok(GetConsoleSettingsResponse {
-            settings: Some(self.console_settings.console_settings()?),
+            settings: Some(self.settings.console_settings()?),
         })
     }
 
@@ -304,6 +323,21 @@ fn console_settings_update_status(error: SiteRepositoryError) -> Status {
             "Console settings were accepted but saving them is uncertain. Retry or read them back.",
         ),
         _ => Status::internal("Console settings update failed"),
+    }
+}
+
+fn hugging_face_token_update_status(error: SiteRepositoryError) -> Status {
+    if matches!(error, SiteRepositoryError::Storage(_)) {
+        let mut status = Status::unavailable(
+            "The Hugging Face token change took effect but may not survive a restart.",
+        );
+        status.metadata_mut().insert(
+            "dotcore-hugging-face-token-persistence",
+            tonic::metadata::MetadataValue::from_static("failed"),
+        );
+        status
+    } else {
+        Status::internal("Hugging Face token update failed")
     }
 }
 
@@ -525,7 +559,7 @@ impl SiteServiceContract for SiteService {
             ConsoleSettingsPatch::parse(request.settings.as_ref(), request.update_mask.as_ref())
                 .map_err(|error| Status::invalid_argument(error.to_string()))?;
         let settings = self
-            .console_settings
+            .settings
             .update_console_settings(&patch)
             .map_err(console_settings_update_status)?;
         info!(
@@ -535,6 +569,49 @@ impl SiteServiceContract for SiteService {
         Ok(Response::new(UpdateConsoleSettingsResponse {
             settings: Some(settings),
         }))
+    }
+
+    async fn get_hugging_face_token_status(
+        &self,
+        _request: Request<GetHuggingFaceTokenStatusRequest>,
+    ) -> Result<Response<GetHuggingFaceTokenStatusResponse>, Status> {
+        let settings = Arc::clone(&self.settings);
+        let configured =
+            tokio::task::spawn_blocking(move || settings.hugging_face_token_configured())
+                .await
+                .map_err(|_| Status::internal("Hugging Face token status unavailable"))?
+                .map_err(site_status)?;
+        Ok(Response::new(GetHuggingFaceTokenStatusResponse {
+            configured,
+        }))
+    }
+
+    async fn update_hugging_face_token(
+        &self,
+        request: Request<UpdateHuggingFaceTokenRequest>,
+    ) -> Result<Response<UpdateHuggingFaceTokenResponse>, Status> {
+        let token = match request.into_inner().operation {
+            Some(Operation::Set(token)) if crate::validation::valid_hugging_face_token(&token) => {
+                Some(token)
+            }
+            Some(Operation::Set(_)) => {
+                return Err(Status::invalid_argument("Invalid Hugging Face token"));
+            }
+            Some(Operation::Remove(_)) => None,
+            None => {
+                return Err(Status::invalid_argument(
+                    "Choose whether to set or remove the Hugging Face token",
+                ));
+            }
+        };
+        let configured = token.is_some();
+        let settings = Arc::clone(&self.settings);
+        tokio::task::spawn_blocking(move || settings.update_hugging_face_token(token))
+            .await
+            .map_err(|_| Status::internal("Hugging Face token update interrupted"))?
+            .map_err(hugging_face_token_update_status)?;
+        info!(configured, "Hugging Face token updated");
+        Ok(Response::new(UpdateHuggingFaceTokenResponse { configured }))
     }
 }
 
@@ -589,28 +666,87 @@ mod tests {
         }
     }
 
-    /// Console settings held in memory, as the site repository keeps them.
     #[derive(Default)]
-    struct MemoryConsoleSettings(Mutex<ConsoleSettings>);
+    struct MemorySettings {
+        console: Mutex<ConsoleSettings>,
+        token_configured: Mutex<bool>,
+    }
 
-    impl ConsoleSettingsStore for MemoryConsoleSettings {
+    impl ConsoleSettingsStore for MemorySettings {
         fn console_settings(&self) -> Result<ConsoleSettings, SiteRepositoryError> {
-            Ok(*self.0.lock().expect("console settings lock"))
+            Ok(*self.console.lock().expect("console settings lock"))
         }
 
         fn update_console_settings(
             &self,
             patch: &ConsoleSettingsPatch,
         ) -> Result<ConsoleSettings, SiteRepositoryError> {
-            let mut settings = self.0.lock().expect("console settings lock");
+            let mut settings = self.console.lock().expect("console settings lock");
             patch.apply(&mut settings);
             Ok(*settings)
         }
     }
 
+    impl SiteSettingsStore for MemorySettings {
+        fn hugging_face_token_configured(&self) -> Result<bool, SiteRepositoryError> {
+            Ok(*self.token_configured.lock().unwrap())
+        }
+
+        fn update_hugging_face_token(
+            &self,
+            token: Option<String>,
+        ) -> Result<(), SiteRepositoryError> {
+            *self.token_configured.lock().unwrap() = token.is_some();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_hugging_face_token_save_keeps_the_replacement_live_and_reports_it() {
+        use crate::repository::SiteWriteFault;
+
+        let directory = dotcore_domain::test_support::canonical_tempdir().unwrap();
+        let path = directory.path().join("site.yaml");
+        let mut initial = crate::test_support::initial_site_inputs().site().clone();
+        initial.hugging_face_token = Some("PRIVATE-first".into());
+        crate::test_support::write_site(&path, &initial);
+        let (repository, faults) = SiteRepository::load_with_write_faults_for_test(&path).unwrap();
+        let site = Arc::new(repository);
+        let service = SiteService::new(
+            site.clone(),
+            site.clone(),
+            SiteNodeId::for_test(&initial.nodes[0].node_id),
+            NodeRegistry::new(site.clone()),
+        );
+        faults.push(SiteWriteFault::Storage);
+        let error = SiteServiceContract::update_hugging_face_token(
+            &service,
+            Request::new(UpdateHuggingFaceTokenRequest {
+                operation: Some(Operation::Set("PRIVATE-next".into())),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Unavailable);
+        assert_eq!(
+            error
+                .metadata()
+                .get("dotcore-hugging-face-token-persistence")
+                .unwrap(),
+            "failed"
+        );
+        assert!(!format!("{error:?}").contains("PRIVATE"));
+        assert_eq!(
+            site.snapshot().unwrap().hugging_face_token.as_deref(),
+            Some("PRIVATE-next")
+        );
+        assert_eq!(crate::validation::decode_site(&path).unwrap(), initial);
+        assert!(site.is_dirty());
+    }
+
     #[tokio::test]
     async fn console_settings_read_their_defaults_and_apply_a_masked_update() {
-        let store = Arc::new(MemoryConsoleSettings::default());
+        let store = Arc::new(MemorySettings::default());
         let (service, _) = service_with_console_settings(store.clone());
 
         let initial = SiteServiceContract::get_console_settings(
@@ -671,7 +807,10 @@ mod tests {
             (Some(ConsoleSettings::default()), mask(&["unknown_setting"])),
         ];
         for (settings, update_mask) in requests {
-            let store = Arc::new(MemoryConsoleSettings(Mutex::new(hidden)));
+            let store = Arc::new(MemorySettings {
+                console: Mutex::new(hidden),
+                ..Default::default()
+            });
             let (service, _) = service_with_console_settings(store.clone());
 
             let error = SiteServiceContract::update_console_settings(
@@ -1418,9 +1557,7 @@ mod tests {
         service_for(site, "node-a")
     }
 
-    fn service_with_console_settings(
-        store: Arc<MemoryConsoleSettings>,
-    ) -> (SiteService, NodeRegistry) {
+    fn service_with_console_settings(store: Arc<MemorySettings>) -> (SiteService, NodeRegistry) {
         let site: Arc<dyn SiteConfigurationSource> = Arc::new(node_site());
         let registry = NodeRegistry::new(Arc::clone(&site));
         (
@@ -1434,8 +1571,8 @@ mod tests {
         )
     }
 
-    fn console_settings() -> Arc<dyn ConsoleSettingsStore> {
-        Arc::new(MemoryConsoleSettings::default())
+    fn console_settings() -> Arc<dyn SiteSettingsStore> {
+        Arc::new(MemorySettings::default())
     }
 
     fn service_for(site: Site, manager_node_id: &str) -> (SiteService, NodeRegistry) {

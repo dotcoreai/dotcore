@@ -84,14 +84,16 @@ use dotcore_proto::dotcore::{
     site::v1::{
         ApproveJoinRequest, ApproveJoinResponse, CancelJoinRequest, CancelJoinResponse,
         ConfiguredExecutionTarget, ExecutionTargetWorkloadKind, GetConsoleSettingsRequest,
-        GetConsoleSettingsResponse, ListConfiguredExecutionTargetsRequest,
+        GetConsoleSettingsResponse, GetHuggingFaceTokenStatusRequest,
+        GetHuggingFaceTokenStatusResponse, ListConfiguredExecutionTargetsRequest,
         ListConfiguredExecutionTargetsResponse, ListHardwareSnapshotsRequest,
         ListHardwareSnapshotsResponse, ListMachinesRequest, ListMachinesResponse, Machine,
         MachineRemovalDeployment, MachineRemovalDeploymentKind, MachineRemovalPlan,
         MachineRemovalRefusal, MachineRemovalRefusalReason, RejectJoinRequest, RejectJoinResponse,
         RemoveMachineRequest, RemoveMachineResponse, StartJoinRequest, StartJoinResponse,
-        UpdateConsoleSettingsRequest, UpdateConsoleSettingsResponse, WatchJoinRequest,
-        WatchJoinResponse, remove_machine_response,
+        UpdateConsoleSettingsRequest, UpdateConsoleSettingsResponse, UpdateHuggingFaceTokenRequest,
+        UpdateHuggingFaceTokenResponse, WatchJoinRequest, WatchJoinResponse,
+        remove_machine_response,
         site_membership_service_server::{SiteMembershipService, SiteMembershipServiceServer},
         site_service_server::{SiteService, SiteServiceServer},
     },
@@ -1853,6 +1855,20 @@ impl SiteService for FakeSite {
         &self,
         _request: Request<UpdateConsoleSettingsRequest>,
     ) -> Result<Response<UpdateConsoleSettingsResponse>, Status> {
+        Err(not_faked())
+    }
+
+    async fn get_hugging_face_token_status(
+        &self,
+        _request: Request<GetHuggingFaceTokenStatusRequest>,
+    ) -> Result<Response<GetHuggingFaceTokenStatusResponse>, Status> {
+        Err(not_faked())
+    }
+
+    async fn update_hugging_face_token(
+        &self,
+        _request: Request<UpdateHuggingFaceTokenRequest>,
+    ) -> Result<Response<UpdateHuggingFaceTokenResponse>, Status> {
         Err(not_faked())
     }
 }

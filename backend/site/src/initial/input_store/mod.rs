@@ -1141,7 +1141,7 @@ fn has_retained_state(site_root: &Path) -> bool {
 fn existing_runtime_declarations(site_root: &Path) -> Result<bool, InitialSiteWriteError> {
     let site = decode_site(&site_root.join(SITE_FILE))
         .map_err(InitialSiteWriteError::DeploymentInspection)?;
-    Ok(super::inputs::contains_workload_declarations(&site) || !site.api_keys.is_empty())
+    Ok(super::inputs::contains_runtime_declarations(&site))
 }
 
 fn lockable_site_root(site_root: &Path) -> Result<PathBuf, SiteInputLockError> {

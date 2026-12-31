@@ -41,6 +41,7 @@ pub(super) fn for_origins(allowed_origins: Vec<HeaderValue>) -> CorsLayer {
             HeaderName::from_static("grpc-status-details-bin"),
             RETRY_AFTER,
             HeaderName::from_static("dotcore-sign-out-persistence"),
+            HeaderName::from_static("dotcore-hugging-face-token-persistence"),
         ])
 }
 

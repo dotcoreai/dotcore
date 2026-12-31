@@ -116,6 +116,7 @@ fn may_contain_inline_secrets(input: &serde_json::Value) -> bool {
                     | "parametervalues"
                     | "secretattachments"
                     | "secretgeneration"
+                    | "huggingfacetoken"
             ) || may_contain_inline_secrets(value)
         }),
         serde_json::Value::Array(items) => items.iter().any(may_contain_inline_secrets),
@@ -383,15 +384,16 @@ struct Entry {
 #[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 struct Location {
-    deployment: String,
+    deployment: Option<String>,
     field: Field,
 }
 
-/// Each secret is bound to its deployment and parameter, binding or argument position.
+/// Each secret belongs to the site or to a specific field of one deployment.
 /// New fields need a slot in both directions and protection in malformed-input diagnostics.
 #[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 enum Field {
+    HuggingFaceToken,
     UpstreamKey,
 
     TailcatAddress,

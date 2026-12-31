@@ -213,6 +213,20 @@ impl SiteRepository {
         })
     }
 
+    /// Replaces the site's download token without changing the work assigned to any node.
+    pub(crate) fn update_hugging_face_token(
+        &self,
+        token: Option<String>,
+    ) -> Result<(), SiteRepositoryError> {
+        self.mutate_without_reconciliation(|candidate| {
+            candidate.hugging_face_token = token;
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .map_err(|error| match error {
+            ScopedSiteMutationError::Repository(error) => error,
+        })
+    }
+
     /// Accepts one owner-prepared deployment and the routes `expose` declares for it as one
     /// authoritative site update. `expose` runs the route manager's rules on the locked site, which
     /// already holds the deployment.

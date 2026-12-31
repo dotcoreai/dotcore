@@ -93,6 +93,11 @@ fn missing_misbound_inline_and_corrupt_values_fail_closed_without_echoing_input(
     fs::write(&path, yaml::to_string(&malformed).unwrap()).unwrap();
     let error = read(&path).err().expect("invalid inline key");
     assert!(!format!("{error:#?} {error}").contains(numeric));
+    for field in ["huggingFaceToken", "hugging_face_token"] {
+        fs::write(&path, format!("siteId: example-site\n{field}: {numeric}\n")).unwrap();
+        let error = read(&path).err().expect("invalid inline token");
+        assert!(!format!("{error:#?} {error}").contains(numeric));
+    }
     fs::write(&path, &ordinary).unwrap();
     for damaged in [
         bytes.replace("PRIVATE-key", "PRIVATE-damaged"),
@@ -296,6 +301,7 @@ fn upstream(value: &str) -> Site {
 
 fn all_secrets() -> Site {
     let mut site = upstream("PRIVATE-key");
+    site.hugging_face_token = Some("PRIVATE-hub".into());
     let mut friend = crate::test_support::upstream_model_deployment("friend");
     let config = friend.upstream_desired_configuration.as_mut().unwrap();
     config.api_key = "PRIVATE-share".into();
