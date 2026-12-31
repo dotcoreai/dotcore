@@ -318,7 +318,8 @@ The node that hosts the site manager process.
 
 - Each kind of mutable product state has one owner, and each component writes only its own records.
 - The running site's shared in-memory desired state is the authority. Persistence never becomes a
-  competing authority.
+  competing authority. The [site store](storage.md#site-store) keeps configuration and its
+  secrets together across restarts without changing which component owns each value.
 - A persistence failure is reported without rolling back the accepted in-memory change. Such a
   change stays authoritative but can't justify irreversible effects on other nodes until it's
   persisted. Membership changes that are irreversible to another node are the exception: they are

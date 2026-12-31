@@ -884,11 +884,7 @@ async fn persisted_paused_site_yaml_is_authoritative_after_controller_restart() 
     let deployment = deployment(ApplicationDeploymentDesiredState::Present);
     let mut persisted_site = site();
     persisted_site.application_deployments = vec![deployment.clone()];
-    fs::write(
-        &path,
-        dotcore_proto::yaml::to_string(&persisted_site).expect("site YAML"),
-    )
-    .expect("write site YAML");
+    dotcore_site::test_support::write_site(&path, &persisted_site);
     let desired = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
         .expect("desired site repository");
     let current =
@@ -3174,11 +3170,7 @@ async fn deployment_creation_resolves_parameter_overrides_over_defaults() {
     let path = directory.join("site.yaml");
     let mut persisted_site = site();
     persisted_site.application_deployments = vec![declaration.clone()];
-    fs::write(
-        &path,
-        dotcore_proto::yaml::to_string(&persisted_site).expect("site YAML"),
-    )
-    .expect("write site YAML");
+    dotcore_site::test_support::write_site(&path, &persisted_site);
     let reloaded = ApplicationDeclarationRepository::snapshot(
         &SiteRepository::load(&path, crate::test_support::site_declaration_rules())
             .expect("reloaded site repository"),
@@ -3587,11 +3579,7 @@ async fn deployment_creation_generates_missing_secrets_once_and_keeps_typed_ones
     let path = directory.join("site.yaml");
     let mut persisted_site = site();
     persisted_site.application_deployments = declarations.clone();
-    fs::write(
-        &path,
-        dotcore_proto::yaml::to_string(&persisted_site).expect("site YAML"),
-    )
-    .expect("write site YAML");
+    dotcore_site::test_support::write_site(&path, &persisted_site);
     let reloaded = ApplicationDeclarationRepository::snapshot(
         &SiteRepository::load(&path, crate::test_support::site_declaration_rules())
             .expect("reloaded site repository"),

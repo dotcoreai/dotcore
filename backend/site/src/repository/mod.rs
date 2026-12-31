@@ -10,21 +10,15 @@ use anyhow::anyhow;
 use dotcore_domain::deployment::DeploymentOwner;
 use dotcore_domain::inference_route::{RouteUnloadPlan, classify_unload};
 use dotcore_domain::scheduling_rule::remove_deployments;
-use dotcore_proto::{
-    dotcore::{
-        access::v1::{ModelShare, StoredApiKey},
-        application::v1::{ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState},
-        inference::v1::InferenceRoute,
-        model::v1::{
-            ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-            ModelDeploymentLifecycleTransition,
-        },
-        scheduling::v1::SchedulingRule,
-        site::v1::{
-            ConsoleSettings, RouteIdentityAllocator, SchedulingRuleIdentityAllocator, Site,
-        },
+use dotcore_proto::dotcore::{
+    access::v1::{ModelShare, StoredApiKey},
+    application::v1::{ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState},
+    inference::v1::InferenceRoute,
+    model::v1::{
+        ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentLifecycleTransition,
     },
-    yaml,
+    scheduling::v1::SchedulingRule,
+    site::v1::{ConsoleSettings, RouteIdentityAllocator, SchedulingRuleIdentityAllocator, Site},
 };
 use tracing::{error, info, warn};
 
@@ -58,10 +52,9 @@ pub struct ApplicationSiteSnapshot {
 
 /// Loads, validates, and rewrites the complete shared site configuration.
 ///
-/// Accepted memory stays authoritative when a `site.yaml` write fails or is uncertain; the site is
-/// then dirty until a later whole-file write succeeds, and dirty memory never justifies an
-/// irreversible cross-node effect such as a cleanup acknowledgement. Membership changes are the
-/// exception: they are accepted only once written.
+/// Accepted memory stays authoritative after a failed or uncertain save. The site stays dirty
+/// until a whole-site save succeeds, and dirty memory never justifies an irreversible cross-node
+/// effect such as a cleanup acknowledgement. Membership changes are accepted only once written.
 pub struct SiteRepository {
     path: PathBuf,
     /// Site lock. It follows the node-control coordinator and any owner operation guard and
@@ -150,10 +143,7 @@ impl SiteRepository {
         let result = operation(&mut candidate.application_deployments)
             .map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        let contents = yaml::to_string(&candidate)
-            .map_err(SiteRepositoryError::SerializeYaml)
-            .map_err(ScopedSiteMutationError::Repository)?;
-        self.persist_mutation(&mut current, candidate, &contents)
+        self.persist_mutation(&mut current, candidate)
             .map_err(ScopedSiteMutationError::Repository)?;
         Ok(result)
     }
@@ -171,10 +161,7 @@ impl SiteRepository {
         };
         let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        let contents = yaml::to_string(&candidate)
-            .map_err(SiteRepositoryError::SerializeYaml)
-            .map_err(ScopedSiteMutationError::Repository)?;
-        self.persist_mutation(&mut current, candidate, &contents)
+        self.persist_mutation(&mut current, candidate)
             .map_err(ScopedSiteMutationError::Repository)?;
         Ok(result)
     }
@@ -240,10 +227,7 @@ impl SiteRepository {
         expose(&mut RouteSiteTransaction::new(&mut candidate))
             .map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        let contents = yaml::to_string(&candidate)
-            .map_err(SiteRepositoryError::SerializeYaml)
-            .map_err(ScopedSiteMutationError::Repository)?;
-        self.persist_mutation(&mut current, candidate, &contents)
+        self.persist_mutation(&mut current, candidate)
             .map_err(ScopedSiteMutationError::Repository)
     }
 
@@ -304,10 +288,7 @@ impl SiteRepository {
             &BTreeSet::from([deployment_id]),
         );
         validate_site(&candidate, &self.rules).map_err(ModelUnloadAcceptanceError::Site)?;
-        let contents = yaml::to_string(&candidate)
-            .map_err(SiteRepositoryError::SerializeYaml)
-            .map_err(ModelUnloadAcceptanceError::Site)?;
-        self.persist_mutation(&mut current, candidate, &contents)
+        self.persist_mutation(&mut current, candidate)
             .map_err(ModelUnloadAcceptanceError::Site)?;
         Ok(deployment)
     }
@@ -322,10 +303,7 @@ impl SiteRepository {
         let result = operation(&mut RouteSiteTransaction::new(&mut candidate))
             .map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        let contents = yaml::to_string(&candidate)
-            .map_err(SiteRepositoryError::SerializeYaml)
-            .map_err(ScopedSiteMutationError::Repository)?;
-        self.persist_mutation(&mut current, candidate, &contents)
+        self.persist_mutation(&mut current, candidate)
             .map_err(ScopedSiteMutationError::Repository)?;
         Ok(result)
     }
@@ -346,10 +324,7 @@ impl SiteRepository {
         };
         let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        let contents = yaml::to_string(&candidate)
-            .map_err(SiteRepositoryError::SerializeYaml)
-            .map_err(ScopedSiteMutationError::Repository)?;
-        self.persist_mutation(&mut current, candidate, &contents)
+        self.persist_mutation(&mut current, candidate)
             .map_err(ScopedSiteMutationError::Repository)?;
         Ok(result)
     }
@@ -371,10 +346,7 @@ impl SiteRepository {
         };
         let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        let contents = yaml::to_string(&candidate)
-            .map_err(SiteRepositoryError::SerializeYaml)
-            .map_err(ScopedSiteMutationError::Repository)?;
-        self.persist_mutation(&mut current, candidate, &contents)
+        self.persist_mutation(&mut current, candidate)
             .map_err(ScopedSiteMutationError::Repository)?;
         Ok(result)
     }
@@ -394,10 +366,7 @@ impl SiteRepository {
             return Ok(result);
         }
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        let contents = yaml::to_string(&candidate)
-            .map_err(SiteRepositoryError::SerializeYaml)
-            .map_err(ScopedSiteMutationError::Repository)?;
-        self.persist_mutation(&mut current, candidate, &contents)
+        self.persist_mutation(&mut current, candidate)
             .map_err(ScopedSiteMutationError::Repository)?;
         Ok(result)
     }
@@ -430,10 +399,7 @@ impl SiteRepository {
             return Ok(result);
         }
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        let contents = yaml::to_string(&candidate)
-            .map_err(SiteRepositoryError::SerializeYaml)
-            .map_err(ScopedSiteMutationError::Repository)?;
-        self.persist_or_reject(&mut current, candidate, &contents, || persisted(&result))
+        self.persist_or_reject(&mut current, candidate, || persisted(&result))
             .map_err(ScopedSiteMutationError::Repository)?;
         Ok(result)
     }
@@ -453,10 +419,7 @@ impl SiteRepository {
         let mut current = lock(&self.state).map_err(ScopedSiteMutationError::Repository)?;
         let (candidate, result) = plan(&current.site).map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        let contents = yaml::to_string(&candidate)
-            .map_err(SiteRepositoryError::SerializeYaml)
-            .map_err(ScopedSiteMutationError::Repository)?;
-        self.persist_or_reject(&mut current, candidate, &contents, || persisted(&result))
+        self.persist_or_reject(&mut current, candidate, || persisted(&result))
             .map_err(ScopedSiteMutationError::Repository)?;
         Ok(result)
     }
@@ -513,10 +476,7 @@ impl SiteRepository {
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
         reject_node_view_growth(&current.site, &candidate)
             .map_err(ScopedSiteMutationError::Repository)?;
-        let contents = yaml::to_string(&candidate)
-            .map_err(SiteRepositoryError::SerializeYaml)
-            .map_err(ScopedSiteMutationError::Repository)?;
-        self.write_accepted(&mut current, candidate, &contents)
+        self.write_accepted(&mut current, candidate)
             .map_err(ScopedSiteMutationError::Repository)?;
         Ok(result)
     }
@@ -527,21 +487,10 @@ impl SiteRepository {
         operation: impl FnOnce(&mut Site) -> Result<(), SiteRepositoryError>,
     ) -> Result<(), SiteRepositoryError> {
         let mut current = lock(&self.state)?;
-        let (candidate, contents) = Self::prepare_mutation(&current.site, &self.rules, operation)?;
-        self.persist_mutation(&mut current, candidate, &contents)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn prepare_mutation(
-        site: &Site,
-        rules: &SiteDeclarationRules,
-        operation: impl FnOnce(&mut Site) -> Result<(), SiteRepositoryError>,
-    ) -> Result<(Site, String), SiteRepositoryError> {
-        let mut candidate = site.clone();
+        let mut candidate = current.site.clone();
         operation(&mut candidate)?;
-        validate_site(&candidate, rules)?;
-        let contents = yaml::to_string(&candidate).map_err(SiteRepositoryError::SerializeYaml)?;
-        Ok((candidate, contents))
+        validate_site(&candidate, &self.rules)?;
+        self.persist_mutation(&mut current, candidate)
     }
 
     /// Accepts a validated candidate, writes it, and notifies controllers. A candidate that grows
@@ -551,10 +500,9 @@ impl SiteRepository {
         &self,
         current: &mut SiteState,
         candidate: Site,
-        contents: &str,
     ) -> Result<(), SiteRepositoryError> {
         reject_node_view_growth(&current.site, &candidate)?;
-        let persistence = self.write_accepted(current, candidate, contents);
+        let persistence = self.write_accepted(current, candidate);
         self.notify_change(&current.site);
         persistence
     }
@@ -568,11 +516,12 @@ impl SiteRepository {
         &self,
         current: &mut SiteState,
         candidate: Site,
-        contents: &str,
         accepted: impl FnOnce(),
     ) -> Result<(), SiteRepositoryError> {
         reject_node_view_growth(&current.site, &candidate)?;
-        if let Err(error) = self.writer.replace(&self.path, contents) {
+        if let Err(error) =
+            crate::private_site::publish(&self.path, &candidate, self.writer.as_ref())
+        {
             error!(
                 event_kind = "site_store_write_rejected",
                 storage = "site.yaml",
@@ -628,18 +577,17 @@ impl SiteRepository {
         }
     }
 
-    /// The single `site.yaml` write seam. Dirty is set before accepted memory changes and cleared
-    /// only after a confirmed whole-file replacement, which also persists any earlier failed or
-    /// uncertain mutation still held in memory.
+    /// Accepts a change before saving declarations and their private values together.
+    /// The site stays dirty until a confirmed save includes every accepted change.
     fn write_accepted(
         &self,
         current: &mut SiteState,
         candidate: Site,
-        contents: &str,
     ) -> Result<(), SiteRepositoryError> {
         current.dirty = true;
         current.site = candidate;
-        let persistence = self.writer.replace(&self.path, contents);
+        let persistence =
+            crate::private_site::publish(&self.path, &current.site, self.writer.as_ref());
         match &persistence {
             Ok(()) => {
                 current.dirty = false;
@@ -681,8 +629,7 @@ impl SiteRepository {
             return Ok(());
         }
         let site = current.site.clone();
-        let contents = yaml::to_string(&site).map_err(SiteRepositoryError::SerializeYaml)?;
-        self.write_accepted(current, site, &contents)
+        self.write_accepted(current, site)
     }
 
     /// Durably reserves one never-reused deployment identity, model or application, before
@@ -710,8 +657,7 @@ impl SiteRepository {
             .ok_or_else(|| SiteRepositoryError::DeploymentIdentitiesExhausted)?;
         allocator.next_sequence = sequence + 1;
         validate_site(&candidate, &self.rules)?;
-        let contents = yaml::to_string(&candidate).map_err(SiteRepositoryError::SerializeYaml)?;
-        self.persist_mutation(&mut current, candidate, &contents)?;
+        self.persist_mutation(&mut current, candidate)?;
         Ok(deployment_id)
     }
 
@@ -1080,9 +1026,7 @@ impl DeploymentTeardownTransaction<'_> {
             return self.repository.flush(self.current);
         };
         validate_site(&candidate, &self.repository.rules)?;
-        let contents = yaml::to_string(&candidate).map_err(SiteRepositoryError::SerializeYaml)?;
-        self.repository
-            .persist_mutation(self.current, candidate, &contents)
+        self.repository.persist_mutation(self.current, candidate)
     }
 
     fn accepted(&self) -> &Site {

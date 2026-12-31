@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    os::unix::fs::PermissionsExt,
     path::Path,
     time::Duration,
 };
@@ -36,10 +35,7 @@ use dotcore_proto::dotcore::{
         application_runtime_binding, execution_target, model_runtime_binding,
     },
 };
-use dotcore_proto::{
-    google::protobuf::Timestamp,
-    yaml::{self, RestrictedYamlError},
-};
+use dotcore_proto::google::protobuf::Timestamp;
 use url::Url;
 
 use crate::{repository::SiteRepositoryError, route_identity};
@@ -76,7 +72,6 @@ pub fn load_validated_site(
 ) -> Result<Site, SiteRepositoryError> {
     let mut site = decode_site(path)?;
     validate_site(&site, rules)?;
-    reject_insecure_credential_file(path, &site)?;
     route_identity::cover_declared_routes(&mut site);
     Ok(site)
 }
@@ -84,12 +79,7 @@ pub fn load_validated_site(
 /// Decodes one desired site declaration, reporting values the site schema does not know
 /// separately from unreadable or malformed YAML.
 pub fn decode_site(path: &Path) -> Result<Site, SiteRepositoryError> {
-    yaml::from_file(path).map_err(|error| match error {
-        RestrictedYamlError::ProtoJsonCodecError(source) => {
-            SiteRepositoryError::SchemaMismatch(source)
-        }
-        other => SiteRepositoryError::Yaml(other),
-    })
+    crate::private_site::decode(path)
 }
 
 pub fn validate_site(site: &Site, rules: &SiteDeclarationRules) -> Result<(), SiteRepositoryError> {
@@ -585,38 +575,6 @@ fn validate_route_member_references(
 #[derive(Clone, Copy)]
 struct RouteDeployment {
     desired_state: i32,
-}
-
-pub(super) fn reject_insecure_credential_file(
-    path: &Path,
-    site: &Site,
-) -> Result<(), SiteRepositoryError> {
-    let has_credential = site.model_deployments.iter().any(|deployment| {
-        deployment
-            .upstream_desired_configuration
-            .as_ref()
-            .is_some_and(|configuration| !configuration.api_key.is_empty())
-    });
-    if has_credential {
-        let mode = std::fs::metadata(path)
-            .map_err(credential_metadata_error)?
-            .permissions()
-            .mode();
-        if mode & 0o077 != 0 {
-            return invalid_site(format!(
-                "credential-bearing site.yaml {:?} must be owner-only (0600); run chmod 600 {:?}",
-                path, path
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn credential_metadata_error(source: std::io::Error) -> SiteRepositoryError {
-    SiteRepositoryError::invalid_site_with_source(
-        "inspect credential-bearing site.yaml permissions",
-        source,
-    )
 }
 
 fn validate_nodes(site_nodes: &[SiteNode]) -> Result<BTreeSet<String>, SiteRepositoryError> {

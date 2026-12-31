@@ -579,14 +579,7 @@ fn an_active_model_share_refuses_route_removal_and_upstream_members_until_revoke
         ));
     original.inference_routes = vec![sole_member_route()];
     original.model_shares = vec![model_share("share-1")];
-    fs::write(
-        &path,
-        yaml::to_string(&original).expect("desired site YAML"),
-    )
-    .expect("desired site fixture");
-    // The upstream deployment's API key makes the site file credential-bearing.
-    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
-        .expect("owner-only site file");
+    crate::test_support::write_site(&path, &original);
     let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
         .expect("desired site");
     let remove_route = || {
@@ -655,13 +648,7 @@ fn an_upstream_member_conflict_names_the_first_active_share_of_a_repeatedly_shar
     let mut revoked = model_share("share-1");
     revoked.revoked_at = Some(timestamp(20));
     original.model_shares = vec![revoked, model_share("share-2"), model_share("share-3")];
-    fs::write(
-        &path,
-        yaml::to_string(&original).expect("desired site YAML"),
-    )
-    .expect("desired site fixture");
-    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
-        .expect("owner-only site file");
+    crate::test_support::write_site(&path, &original);
     let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
         .expect("desired site");
 
@@ -1207,6 +1194,68 @@ fn console_settings_persist_alone_without_waking_controllers_or_node_views() {
         "console settings must not wake a controller"
     );
     fs::remove_dir_all(directory).expect("fixture cleanup");
+}
+
+#[test]
+fn dirty_secrets_survive_repeated_failures_membership_rollback_and_unrelated_writes() {
+    let directory = dotcore_domain::test_support::canonical_tempdir().unwrap();
+    let path = directory.path().join("site.yaml");
+    let mut original = valid_site();
+    original
+        .model_deployments
+        .push(crate::test_support::upstream_model_deployment("provider"));
+    crate::test_support::write_site(&path, &original);
+    let (site, faults) = SiteRepository::load_with_write_faults_for_test(&path).unwrap();
+    let reopen = || crate::validation::decode_site(&path).unwrap();
+    let change = |value: &str| {
+        site.mutate_model_deployments(|transaction| {
+            transaction.deployments[0]
+                .upstream_desired_configuration
+                .as_mut()
+                .unwrap()
+                .api_key = value.into();
+            Ok::<_, std::convert::Infallible>(())
+        })
+    };
+    for value in ["PRIVATE-failed", "PRIVATE-next"] {
+        faults.push(SiteWriteFault::Storage);
+        assert!(change(value).is_err());
+        assert!(site.is_dirty());
+        assert_eq!(reopen(), original);
+    }
+
+    let accepted = site.snapshot().unwrap();
+    faults.push(SiteWriteFault::Uncertain);
+    let rejected = site.mutate_membership(
+        |transaction| {
+            transaction.nodes[0].display_name = "Rejected".into();
+            Ok::<_, std::convert::Infallible>(())
+        },
+        |_| panic!("unconfirmed membership accepted"),
+    );
+    assert!(rejected.is_err());
+    assert_eq!(site.snapshot().unwrap(), accepted);
+    assert_eq!(reopen(), accepted);
+    assert!(!site.is_dirty());
+
+    faults.push(SiteWriteFault::Uncertain);
+    assert!(change("PRIVATE-visible").is_err());
+    let visible = reopen();
+    assert_eq!(visible, site.snapshot().unwrap());
+    faults.push(SiteWriteFault::Storage);
+    assert!(change("PRIVATE-new").is_err());
+    assert_eq!(reopen(), visible);
+    site.mutate_console_settings(|settings| {
+        settings.get_started_hidden = true;
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .unwrap();
+    assert_eq!(reopen(), site.snapshot().unwrap());
+    assert!(!site.is_dirty());
+    let private = fs::read_to_string(directory.path().join("secrets.json")).unwrap();
+    assert!(private.contains("PRIVATE-new"));
+    assert!(!private.contains("PRIVATE-visible"));
+    assert!(!fs::read_to_string(path).unwrap().contains("PRIVATE"));
 }
 
 #[test]

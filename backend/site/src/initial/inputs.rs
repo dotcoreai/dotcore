@@ -189,9 +189,11 @@ impl InitialSiteInputs {
         &self.node
     }
 
-    /// Serializes the desired site using the restricted typed YAML utility.
+    /// Serializes the initial declarations for a new site.
+    /// A loaded site with private values requires a whole-site save instead.
     pub fn site_yaml(&self) -> Result<String, InitialSiteCompositionError> {
-        yaml::to_string(&self.site).map_err(InitialSiteCompositionError::SerializeSiteYaml)
+        crate::private_site::initial_yaml(&self.site)
+            .map_err(InitialSiteCompositionError::SerializeSiteYaml)
     }
 
     /// Serializes the server-local node binding using the restricted typed YAML utility.
@@ -275,7 +277,7 @@ pub enum InitialSiteCompositionError {
 
     /// Generated desired site YAML could not be serialized.
     #[error("generated site.yaml could not be serialized: {0}")]
-    SerializeSiteYaml(#[source] dotcore_proto::yaml::RestrictedYamlError),
+    SerializeSiteYaml(#[source] SiteRepositoryError),
 
     /// Generated node binding YAML could not be serialized.
     #[error("generated node.yaml could not be serialized: {0}")]

@@ -7379,12 +7379,10 @@ fn site_commands_read_a_site_that_holds_deployments() {
     let fixture = TemporarySite::new();
     let valid = "siteId: cli-test-site\ndeploymentIdentityAllocator: { suffixKey: 0123456789abcdef, nextSequence: '1' }\nnodes:\n- nodeId: cli-test-node\n  host: 127.0.0.2\n  displayName: CLI test node\n  siteManager: {}\nmodelDeployments:\n- modelDeploymentId: upstream-one\n  snapshot:\n    upstream:\n      upstreamModelTemplate:\n        upstreamModelTemplateId: openai-compatible\n        displayName: OpenAI-compatible\n        wireProtocol: UPSTREAM_WIRE_PROTOCOL_OPENAI_COMPATIBLE\n  desiredState: MODEL_DEPLOYMENT_DESIRED_STATE_PRESENT\n  lifecycleGeneration: '1'\n  lifecycleTransition: MODEL_DEPLOYMENT_LIFECYCLE_TRANSITION_CREATE\n  upstreamDesiredConfiguration:\n    upstreamModelId: hosted-private-model\n    apiKey: test-upstream-key\n    inputCapabilities:\n      supportsText: true\n      supportsImage: true\n    endpoint:\n      baseUrl: https://endpoint.example/v1\n      allowInsecureHttp: false\n    boundary:\n      locality: UPSTREAM_MODEL_LOCALITY_PUBLIC_EXTERNAL\n      trustDomain: endpoint.example\n      dataEgressClass: UPSTREAM_MODEL_DATA_EGRESS_CLASS_PUBLIC_INTERNET\n";
     let site_yaml = fixture.site_path().join("site.yaml");
-    std::fs::write(&site_yaml, valid).expect("Upstream site input");
-    std::fs::set_permissions(
-        &site_yaml,
-        std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    )
-    .expect("owner-only upstream site input");
+    let site = dotcore_proto::yaml::from_str(valid).expect("upstream declaration");
+    dotcore::testing::write_site(&site_yaml, &site);
+    let valid = std::fs::read_to_string(&site_yaml).expect("saved declaration");
+    assert!(!valid.contains("test-upstream-key"));
 
     let validated = dotc()
         .args(["site", "validate", "--site-dir"])
@@ -7448,6 +7446,10 @@ fn site_commands_read_a_site_that_holds_deployments() {
     assert_eq!(
         std::fs::read_to_string(&site_yaml).expect("preserved site input"),
         valid
+    );
+    assert_eq!(
+        dotcore_site::validation::decode_site(&site_yaml).unwrap(),
+        site
     );
 }
 

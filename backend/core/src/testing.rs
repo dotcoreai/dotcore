@@ -21,6 +21,7 @@ pub use dotcore_domain::{
     },
 };
 pub use dotcore_site::node::control::NodeLivenessAges;
+pub use dotcore_site::test_support::write_site;
 
 pub use crate::{
     access::ShareString,

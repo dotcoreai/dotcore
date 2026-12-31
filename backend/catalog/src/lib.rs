@@ -47,7 +47,7 @@ pub mod typed_parameters;
 mod validation;
 
 pub use selector::{SelectorRelation, selector_relation};
-pub use sensitive_names::{is_sensitive_name, may_carry_secret};
+pub use sensitive_names::{is_sensitive_name, may_carry_secret, sensitive_argument_values};
 pub use sizing::{
     ACCELERATOR_MEMORY_RESOURCE, CandidateMemoryEquation, CandidateResourceEstimate,
     CandidateSizingEquations, CompiledCandidateSizing, HOST_MEMORY_RESOURCE,

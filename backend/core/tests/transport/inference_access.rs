@@ -595,7 +595,7 @@ async fn the_app_key_is_admitted_after_restart_and_ends_at_removal_but_not_pause
         .deployment
         .expect("created app");
     let app_id = app.application_deployment_id;
-    let site: Site = dotcore_proto::yaml::from_file(&root.join("site.yaml"))
+    let site: Site = dotcore_site::validation::decode_site(&root.join("site.yaml"))
         .expect("synthetic site declarations");
     let key = dotcore_domain::deployment::secret::SecretValue::new(
         site.application_deployments

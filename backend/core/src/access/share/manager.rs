@@ -1053,11 +1053,7 @@ mod tests {
             ];
             let directory = dotcore_domain::test_support::canonical_tempdir().expect("directory");
             let path = directory.path().join("site.yaml");
-            std::fs::write(&path, dotcore_proto::yaml::to_string(&site).expect("YAML"))
-                .expect("site fixture");
-            // The upstream deployment's API key makes the site file credential-bearing.
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
-                .expect("owner-only site fixture");
+            dotcore_site::test_support::write_site(&path, &site);
             Self {
                 clock: VirtualClock::starting_at(UNIX_EPOCH + Duration::from_secs(1_000)),
                 site: load(&path),

@@ -4,7 +4,7 @@
 //! change response and watch payload about them is searched for the values, and only the reveal
 //! calls may return one.
 
-use std::{fs, os::unix::fs::PermissionsExt as _};
+use std::fs;
 
 use dotcore_proto::dotcore::{
     application::v1::{
@@ -67,14 +67,8 @@ async fn no_answer_or_stream_carries_a_secret_except_the_reveal() {
             },
         ),
     ];
-    fs::write(
-        &site_path,
-        dotcore_proto::yaml::to_string(&site).expect("site YAML"),
-    )
-    .expect("write site");
-    fs::set_permissions(&site_path, fs::Permissions::from_mode(0o600)).expect("site permissions");
+    dotcore::testing::write_site(&site_path, &site);
     let backend = support::RunningBackend::start(application_lifecycle_configuration(&root)).await;
-    let mut models = backend.model_client();
     let mut applications = backend.application_client();
     let mut answers = Answers::default();
 
@@ -99,6 +93,23 @@ async fn no_answer_or_stream_carries_a_secret_except_the_reveal() {
     assert_eq!(app.set_secret_parameter_ids, ["admin-password"]);
     let app_id = app.application_deployment_id;
 
+    answers.search(
+        "site.yaml",
+        &fs::read(&site_path).expect("public declaration"),
+    );
+    answers.search(
+        "state.pb",
+        &fs::read(root.join("state.pb")).expect("owner state"),
+    );
+    let before = dotcore_site::validation::decode_site(&site_path).expect("saved declarations");
+    backend.stop().await;
+    let backend = support::RunningBackend::start(application_lifecycle_configuration(&root)).await;
+    assert_eq!(
+        dotcore_site::validation::decode_site(&site_path).unwrap(),
+        before
+    );
+    let mut models = backend.model_client();
+    let mut applications = backend.application_client();
     let mut watch = ResourceWatchServiceClient::new(
         support::management::management_channel(backend.management_address()).await,
     )

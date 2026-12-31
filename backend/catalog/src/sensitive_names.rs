@@ -54,6 +54,25 @@ pub fn may_carry_secret(name: &str) -> bool {
         .any(|sensitive| squeezed.contains(&sensitive.replace('_', "")))
 }
 
+/// Identifies the value of each sensitive long option, inline or in the next position.
+/// A missing literal occupies its position so a symbolic argument cannot shift the match.
+pub fn sensitive_argument_values<'a>(
+    tokens: impl IntoIterator<Item = &'a str>,
+) -> impl Iterator<Item = Option<&'a str>> {
+    let mut next = false;
+    tokens.into_iter().map(move |token| {
+        if std::mem::take(&mut next) && !token.starts_with("--") {
+            return Some(token);
+        }
+        let flag = token.strip_prefix("--")?;
+        if let Some((name, value)) = flag.split_once('=') {
+            return is_sensitive_name(name).then_some(value);
+        }
+        next = is_sensitive_name(flag);
+        None
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_sensitive_name, may_carry_secret};

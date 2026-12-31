@@ -663,7 +663,7 @@ async fn hw_docker_two_deployments_of_one_application_isolate_data_and_networks(
     let result = async {
         let mut applications = backend.application_client();
         let site: dotcore_proto::dotcore::site::v1::Site =
-            dotcore_proto::yaml::from_file(&resources.root.join("site.yaml"))
+            dotcore_site::validation::decode_site(&resources.root.join("site.yaml"))
                 .map_err(|error| format!("load exact application target: {error}"))?;
         let application_targets = site
             .execution_targets
@@ -1870,7 +1870,7 @@ async fn hw_docker_a_container_that_exits_during_startup_fails_the_app_with_its_
 
 #[tokio::test]
 #[ignore = "hardware: just backend::test-docker"]
-async fn hw_docker_secret_parameter_reaches_only_the_container_and_site_yaml() {
+async fn hw_docker_secret_parameter_reaches_only_the_container_and_private_configuration() {
     // Debug-level records reach the site's retained logs, which the sentinel search covers.
     dotcore::logging::initialize_with_default_filter(
         "info,dotcore=debug,dotcore_runtime=debug,dotcore_runtime_backends=debug,dotcore_site=debug",
@@ -2015,8 +2015,8 @@ async fn hw_docker_secret_parameter_reaches_only_the_container_and_site_yaml() {
                 }
                 assert_no_sentinel("refused launch failure", &format!("{failure:?}"))?;
 
-                // Every retained site file but the declarations, durable debug logs included,
-                // lacks the secret; the declarations keep it, which proves the search reads them.
+                // The private file is the positive control: every other file, including the
+                // durable debug logs and ordinary site declaration, must lack the secret.
                 let debug_records = support::retained_json_records(&resources.root)
                     .iter()
                     .filter(|record| record["level"] == "DEBUG")
@@ -2025,9 +2025,9 @@ async fn hw_docker_secret_parameter_reaches_only_the_container_and_site_yaml() {
                     return Err("the site logs retained no debug records".to_owned());
                 }
                 let hits = files_containing(&resources.root, SECRET_SENTINEL.as_bytes())?;
-                if hits != [resources.root.join("site.yaml")] {
+                if hits != [resources.root.join("secrets.json")] {
                     return Err(format!(
-                        "the secret sentinel is retained in {hits:?}, not only site.yaml"
+                        "the secret sentinel is retained in {hits:?}, not only secrets.json"
                     ));
                 }
                 for deployment_id in [&serving_id, &failing_id] {
@@ -4513,7 +4513,7 @@ fn normalize_docker_platform(
 
 fn configured_publication_host(site_root: &Path) -> Result<Ipv4Addr, String> {
     let site: dotcore_proto::dotcore::site::v1::Site =
-        dotcore_proto::yaml::from_file(&site_root.join("site.yaml"))
+        dotcore_site::validation::decode_site(&site_root.join("site.yaml"))
             .map_err(|error| format!("load temporary site configuration: {error}"))?;
     let node = site
         .nodes

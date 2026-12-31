@@ -2380,7 +2380,7 @@ mod tests {
 /// the groups and requests they declare.
 #[cfg(test)]
 pub(crate) mod test_support {
-    use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt, sync::Arc};
+    use std::sync::Arc;
 
     use dotcore_proto::dotcore::{
         catalog::v1::InferenceRequestKind,
@@ -2475,18 +2475,7 @@ pub(crate) mod test_support {
         ) -> Self {
             let directory = crate::test_support::canonical_tempdir().expect("site directory");
             let path = directory.path().join("site.yaml");
-            OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&path)
-                .expect("site fixture")
-                .write_all(
-                    dotcore_proto::yaml::to_string(site)
-                        .expect("site YAML")
-                        .as_bytes(),
-                )
-                .expect("write site fixture");
+            dotcore_site::test_support::write_site(&path, site);
             let site = dotcore_site::repository::SiteRepository::load(
                 &path,
                 crate::test_support::site_declaration_rules(),

@@ -1055,31 +1055,18 @@ const PATH_ARGUMENT_VALUE: &str = "<path>";
 /// `--flag value` and `--flag=value` forms, keeping the flag and the token order. Best effort:
 /// short aliases and secrets without a sensitive flag name are not detected.
 fn mask_sensitive_arguments(tokens: &[String]) -> Vec<String> {
-    let mut masked = Vec::with_capacity(tokens.len());
-    let mut mask_next = false;
-    for token in tokens {
-        if std::mem::take(&mut mask_next) && !token.starts_with("--") {
-            masked.push(MASKED_ARGUMENT_VALUE.to_owned());
-            continue;
-        }
-        let Some(flag) = token.strip_prefix("--") else {
-            masked.push(token.clone());
-            continue;
-        };
-        let (name, has_value) = match flag.split_once('=') {
-            Some((name, _)) => (name, true),
-            None => (flag, false),
-        };
-        if !dotcore_catalog::is_sensitive_name(name) {
-            masked.push(token.clone());
-        } else if has_value {
-            masked.push(format!("--{name}={MASKED_ARGUMENT_VALUE}"));
-        } else {
-            masked.push(token.clone());
-            mask_next = true;
-        }
-    }
-    masked
+    let values = dotcore_catalog::sensitive_argument_values(tokens.iter().map(String::as_str));
+    tokens
+        .iter()
+        .zip(values)
+        .map(|(token, value)| match value {
+            Some(value) => format!(
+                "{}{MASKED_ARGUMENT_VALUE}",
+                &token[..token.len() - value.len()]
+            ),
+            None => token.clone(),
+        })
+        .collect()
 }
 
 #[cfg(test)]

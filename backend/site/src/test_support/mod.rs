@@ -17,6 +17,23 @@ pub mod private_tls;
 use crate::store::{CurrentStateStore, StoreError, StoredCurrentState};
 use crate::validation::SiteDeclarationRules;
 
+/// Publishes a synthetic site through the manager's storage boundary, without owner validation.
+/// This also lets fixtures exercise loading malformed declarations without writing inline secrets.
+pub fn write_site(path: &std::path::Path, site: &dotcore_proto::dotcore::site::v1::Site) {
+    if !path.exists() {
+        let initial = dotcore_proto::dotcore::site::v1::Site {
+            site_id: site.site_id.clone(),
+            ..Default::default()
+        };
+        std::fs::write(
+            path,
+            crate::private_site::initial_yaml(&initial).expect("initial site"),
+        )
+        .expect("create site");
+    }
+    crate::private_site::publish(path, site, &crate::persistence::AtomicSiteFileWriter)
+        .expect("publish site fixture");
+}
 /// Owner rules that accept every local model deployment declaration.
 pub fn site_declaration_rules() -> SiteDeclarationRules {
     SiteDeclarationRules {

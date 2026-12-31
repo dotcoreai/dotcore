@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeSet, VecDeque},
-    fs,
     future::{Future, poll_fn, ready},
     net::Ipv4Addr,
     path::Path,
@@ -805,11 +804,7 @@ pub(super) fn write_lifecycle_site(
         },
     );
     persisted.application_deployments = deployments;
-    fs::write(
-        &path,
-        dotcore_proto::yaml::to_string(&persisted).expect("site YAML"),
-    )
-    .expect("write site YAML");
+    dotcore_site::test_support::write_site(&path, &persisted);
     path
 }
 
@@ -945,11 +940,7 @@ pub(super) fn open_node_site_with(
     let mut site = node_site(Vec::new());
     customize(&mut site);
     let path = directory.join("site.yaml");
-    fs::write(
-        &path,
-        dotcore_proto::yaml::to_string(&site).expect("site YAML"),
-    )
-    .expect("node site fixture");
+    dotcore_site::test_support::write_site(&path, &site);
     (
         SiteRepository::load(&path, crate::test_support::site_declaration_rules())
             .expect("validated node site"),

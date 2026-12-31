@@ -8,7 +8,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -46,7 +46,14 @@ impl FileSystem for StdFileSystem {
             options.create_new(true).write(true);
             options.mode(0o600);
             match options.open(&temp) {
-                Ok(file) => return Ok((temp, file)),
+                Ok(file) => {
+                    if let Err(error) = set_staging_permissions(&file) {
+                        drop(file);
+                        let _ = fs::remove_file(&temp);
+                        return Err(error);
+                    }
+                    return Ok((temp, file));
+                }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }
@@ -72,6 +79,19 @@ impl FileSystem for StdFileSystem {
     fn sync_directory(&self, path: &Path) -> io::Result<()> {
         dotcore_domain::fs_sync::sync_directory(path)
     }
+}
+
+// The creation mode prevents any wider access, but a restrictive umask can also
+// remove owner permissions. Establish the exact mode before writing any content.
+fn set_staging_permissions(file: &File) -> io::Result<()> {
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    if file.metadata()?.permissions().mode() & 0o7777 != 0o600 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "temporary file does not have owner read and write permissions only",
+        ));
+    }
+    Ok(())
 }
 
 /// Renames `from` to `to`, failing with [`io::ErrorKind::AlreadyExists`] instead of replacing an

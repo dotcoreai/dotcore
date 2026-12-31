@@ -597,16 +597,7 @@ async fn upstream_only_model_declarations_skip_failing_runtime_discovery_at_star
         }),
         ..Default::default()
     });
-    fs::write(
-        &site_path,
-        dotcore_proto::yaml::to_string(&site).expect("upstream-only site YAML"),
-    )
-    .expect("upstream-only site fixture");
-    std::fs::set_permissions(
-        &site_path,
-        std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    )
-    .expect("owner-only upstream site fixture");
+    dotcore_site::test_support::write_site(&site_path, &site);
     crate::test_support::set_up_site_administrator(&root);
     let master = empty_master_catalog(&root);
     let configuration = SitePaths::from_values(
