@@ -1666,6 +1666,7 @@ async fn reconciliation_from(
         preparations:
             crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                 .expect("preparation coordinator"),
+        downloads: Default::default(),
         observer_started: Mutex::new(false),
         wakeup: Arc::new(Notify::new()),
         artifacts: ArtifactManager::from_parts(
@@ -1774,6 +1775,7 @@ async fn reconciliation_stops_and_removes_a_valid_owned_orphan() {
         preparations:
             crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                 .expect("preparation coordinator"),
+        downloads: Default::default(),
         observer_started: Mutex::new(false),
         wakeup: Arc::new(Notify::new()),
         artifacts: ArtifactManager::from_parts(
@@ -1952,6 +1954,7 @@ async fn paused_stopped_workload_projects_paused_without_runtime_mutation() {
         preparations:
             crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                 .expect("preparation coordinator"),
+        downloads: Default::default(),
         observer_started: Mutex::new(false),
         wakeup: Arc::new(Notify::new()),
         artifacts: ArtifactManager::from_parts(
@@ -2762,6 +2765,7 @@ async fn loading_stopped_workload_records_startup_failure_without_restart() {
         preparations:
             crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                 .expect("preparation coordinator"),
+        downloads: Default::default(),
         observer_started: Mutex::new(false),
         wakeup: Arc::new(Notify::new()),
         artifacts: ArtifactManager::from_parts(
@@ -4014,6 +4018,7 @@ impl EffectHarness {
             reconciliation: AsyncMutex::new(()),
             preparations: PreparationCoordinator::from_deployments(&[])
                 .expect("preparation coordinator"),
+            downloads: Default::default(),
             observer_started: Mutex::new(false),
             wakeup: Arc::new(Notify::new()),
             artifacts: ArtifactManager::from_parts(
@@ -4543,6 +4548,7 @@ fn sweep_controller(
         reconciliation: AsyncMutex::new(()),
         preparations: PreparationCoordinator::from_deployments(&[])
             .expect("preparation coordinator"),
+        downloads: Default::default(),
         observer_started: Mutex::new(false),
         wakeup: Arc::new(Notify::new()),
         artifacts,
@@ -5572,6 +5578,7 @@ async fn retained_docker_workload_restarts_after_pause_and_resume() {
             preparations:
                 crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("reconstructed preparation coordinator"),
+            downloads: Default::default(),
             observer_started: Mutex::new(false),
             wakeup: Arc::new(Notify::new()),
             artifacts: controller.inner.artifacts.clone(),
@@ -5794,6 +5801,7 @@ async fn paused_retained_docker_deployment() -> PausedRetainedDockerDeployment {
             preparations:
                 crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("preparation coordinator"),
+            downloads: Default::default(),
             observer_started: Mutex::new(false),
             wakeup: Arc::new(Notify::new()),
             artifacts: ArtifactManager::from_parts(
@@ -5976,6 +5984,7 @@ async fn omitted_docker_workload_recreation_rebinds_healthy_replacement() {
         preparations:
             crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                 .expect("preparation coordinator"),
+        downloads: Default::default(),
         observer_started: Mutex::new(false),
         wakeup: Arc::new(Notify::new()),
         artifacts: ArtifactManager::from_parts(
@@ -6095,6 +6104,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
             preparations:
                 crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("preparation coordinator"),
+            downloads: Default::default(),
             observer_started: Mutex::new(false),
             wakeup: Arc::new(Notify::new()),
             artifacts: ArtifactManager::from_parts(
@@ -6185,6 +6195,7 @@ async fn retained_docker_workload_resume_recovers_from_unconfirmed_start() {
             preparations:
                 crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("reconstructed preparation coordinator"),
+            downloads: Default::default(),
             observer_started: Mutex::new(false),
             wakeup: Arc::new(Notify::new()),
             artifacts: controller.inner.artifacts.clone(),
@@ -6535,6 +6546,7 @@ async fn repaired_docker_artifact_recreates_a_stopped_workload_before_ready() {
         preparations:
             crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                 .expect("preparation coordinator"),
+        downloads: Default::default(),
         observer_started: Mutex::new(false),
         wakeup: Arc::new(Notify::new()),
         artifacts: ArtifactManager::from_parts(
@@ -6792,6 +6804,7 @@ impl RepairFixture {
             preparations:
                 crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("preparation coordinator"),
+            downloads: Default::default(),
             observer_started: Mutex::new(false),
             wakeup: Arc::new(Notify::new()),
             artifacts: ArtifactManager::from_parts(
@@ -6932,6 +6945,7 @@ async fn preparation_failure_cancels_and_drains_other_deployments_before_returni
             preparations:
                 crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("preparation coordinator"),
+            downloads: Default::default(),
             observer_started: Mutex::new(false),
             wakeup: Arc::new(Notify::new()),
             artifacts: ArtifactManager::from_parts(
@@ -7078,6 +7092,7 @@ async fn pause_intent_cancels_a_permanently_stalled_artifact_repair() {
             preparations:
                 crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("preparation coordinator"),
+            downloads: Default::default(),
             observer_started: Mutex::new(false),
             wakeup: desired.listener(),
             artifacts: ArtifactManager::from_parts(
@@ -7224,6 +7239,7 @@ async fn pause_intent_is_not_undone_by_stale_final_publication_and_other_deploym
                     first, second,
                 ])
                 .expect("preparation coordinator"),
+            downloads: Default::default(),
             observer_started: Mutex::new(false),
             wakeup: Arc::new(Notify::new()),
             artifacts: ArtifactManager::from_parts(

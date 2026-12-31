@@ -2722,6 +2722,260 @@ fn temp_root(name: &str) -> PathBuf {
     ))
 }
 
+#[tokio::test]
+async fn file_credentials_rotate_only_after_the_lock_and_caches_skip_lookup() {
+    let fixture = Fixture::new().await;
+    fixture.set_file_response("model.gguf", b"model");
+    fixture.set_file_response("draft.gguf", b"draft");
+    let gate = fixture.pause_first_get();
+    let token = Arc::new(Mutex::new("synthetic-A"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cache = fixture.counting_cache().with_token_source({
+        let calls = calls.clone();
+        let token = token.clone();
+        move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let value = *token.lock().unwrap();
+            async move { Ok(Some(SecretValue::new(value))) }
+        }
+    });
+    let first = tokio::spawn({
+        let cache = cache.clone();
+        async move { cache.materialize(&artifact("model")).await }
+    });
+    real_time::bound(Duration::from_secs(10), gate.started.notified())
+        .await
+        .unwrap();
+
+    let draft = artifact("draft");
+    let coordinate = ArtifactCacheError::artifact_coordinate(&draft).unwrap();
+    let lock = acquire_lock(
+        cache.lock_path(&coordinate),
+        &CancellationToken::new(),
+        None,
+    )
+    .await
+    .unwrap();
+    let attempted = Arc::new(tokio::sync::Notify::new());
+    let second = tokio::spawn({
+        let cache = cache.clone().with_lock_attempted(attempted.clone());
+        async move { cache.materialize(&draft).await }
+    });
+    real_time::bound(Duration::from_secs(10), attempted.notified())
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    *token.lock().unwrap() = "synthetic-B";
+    drop(lock);
+    second.await.unwrap().unwrap();
+    gate.release.notify_one();
+    let path = first.await.unwrap().unwrap().path;
+    assert_eq!(fs::read(&path).unwrap(), b"model");
+    cache.materialize(&artifact("model")).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    fs::write(&path, b"wrong").unwrap();
+    cache.materialize(&artifact("model")).await.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"model");
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(fixture.digest_count.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        *fixture.auth.lock().unwrap(),
+        ["A", "A", "B", "B", "B", "B"].map(|id| Some(format!("Bearer synthetic-{id}")))
+    );
+}
+
+#[tokio::test]
+async fn snapshot_resolves_each_file_and_a_redirect_never_carries_the_token() {
+    let hub = Fixture::new().await;
+    let cdn = Fixture::new().await;
+    let snapshot = split_snapshot(&hub);
+    for (path, body) in SPLIT_SHARDS {
+        cdn.set_file_response(path, body.as_bytes());
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cache = hub.cache().with_token_source({
+        let calls = calls.clone();
+        move || {
+            let id = calls.fetch_add(1, Ordering::SeqCst);
+            async move { Ok(Some(SecretValue::new(format!("snapshot-{id}")))) }
+        }
+    });
+    *hub.redirect.lock().unwrap() = Some(format!("{}/{}", cdn.endpoint, SPLIT_SHARDS[0].0));
+    let gate = cdn.pause_first_get();
+    let transfer = tokio::spawn({
+        let cache = cache.clone();
+        let snapshot = snapshot.clone();
+        async move { cache.materialize(&snapshot).await }
+    });
+    real_time::bound(Duration::from_secs(10), gate.started.notified())
+        .await
+        .unwrap();
+    *hub.redirect.lock().unwrap() = None;
+    gate.release.notify_one();
+    transfer.await.unwrap().unwrap();
+    cache.materialize(&snapshot).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *hub.auth.lock().unwrap(),
+        [0, 0, 1, 1].map(|id| Some(format!("Bearer snapshot-{id}")))
+    );
+    assert_eq!(*cdn.auth.lock().unwrap(), [None]);
+}
+
+#[tokio::test]
+async fn lookup_failure_and_cancellation_never_start_a_transfer() {
+    let hub = Fixture::new().await;
+    let cache = hub
+        .cache()
+        .with_token_source(|| async { Err(ArtifactCacheError::TokenLookup) });
+    assert!(matches!(
+        cache.materialize(&artifact("model")).await,
+        Err(ArtifactCacheError::TokenLookup)
+    ));
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let cache = hub.cache().with_token_source({
+        let started = started.clone();
+        move || {
+            started.notify_one();
+            std::future::pending()
+        }
+    });
+    let cancellation = CancellationToken::new();
+    let transfer = tokio::spawn({
+        let cancel = cancellation.clone();
+        async move {
+            cache
+                .prepare_cancellable(&launch_with_artifact(artifact("model")), &cancel, None)
+                .await
+        }
+    });
+    real_time::bound(Duration::from_secs(10), started.notified())
+        .await
+        .unwrap();
+    cancellation.cancel();
+    assert!(matches!(
+        real_time::bound(Duration::from_secs(10), transfer)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(ArtifactCacheError::Cancelled)
+    ));
+    assert_eq!(hub.requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn rejected_tokens_never_fall_back_or_reach_diagnostics() {
+    for status in [401, 403] {
+        let hub = Fixture::new().await;
+        *hub.response.lock().unwrap() = Some((status, b"synthetic-echo".to_vec()));
+        let cache = hub
+            .cache()
+            .with_token_source(|| async { Ok(Some(SecretValue::new("synthetic-echo"))) });
+        let recorded = RecordedOutput::new();
+        let (result, records, _) =
+            dotcore_domain::test_support::tracing::capture_records_async(|| async {
+                crate::ArtifactManager::from_parts(cache, None)
+                    .prepare_model(
+                        &launch_with_artifact(artifact("model")),
+                        &CancellationToken::new(),
+                        None,
+                        None,
+                        None,
+                        &recorded.output(),
+                    )
+                    .await
+            })
+            .await;
+        let error = result.unwrap_err();
+        assert!(matches!(error, ArtifactCacheError::AccessDenied));
+        assert_eq!(
+            *hub.auth.lock().unwrap(),
+            [Some("Bearer synthetic-echo".to_owned())]
+        );
+        assert!(
+            !format!("{error:?} {error:#} {records:?} {:?}", recorded.kinds())
+                .contains("synthetic-echo")
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejected_redirects_cannot_publish_a_model_or_trigger_machine_fallback() {
+    for status in [401, 403] {
+        let hub = Fixture::new().await;
+        let cdn = Fixture::new().await;
+        hub.set_file_response("model.gguf", b"model");
+        *hub.redirect.lock().unwrap() = Some(format!("{}/model.gguf", cdn.endpoint));
+        *cdn.response.lock().unwrap() = Some((status, b"denied".to_vec()));
+        let cache = hub
+            .cache()
+            .with_token_source(|| async { Ok(Some(SecretValue::new("synthetic-site"))) });
+        let result = cache.materialize(&artifact("model")).await;
+        // A denied GET after successful metadata reaches digest verification. Even
+        // the forced repair must use the site identity and strip it on redirect.
+        assert!(matches!(
+            result,
+            Err(ArtifactCacheError::DeclaredDigestMismatch)
+        ));
+        assert_eq!(*cdn.auth.lock().unwrap(), [None, None]);
+        assert_eq!(
+            *hub.auth.lock().unwrap(),
+            vec![Some("Bearer synthetic-site".to_owned()); 4]
+        );
+    }
+}
+
+#[test]
+fn removal_restores_the_isolated_machine_login_or_anonymous_default() {
+    let home = tempfile::tempdir().unwrap();
+    for login in [None, Some("synthetic-machine")] {
+        if let Some(login) = login {
+            fs::write(home.path().join("token"), login).unwrap();
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "model::tests::machine_login_helper"])
+            .env_remove("HF_TOKEN")
+            .env_remove("HF_TOKEN_PATH")
+            .env_remove("HF_HUB_DISABLE_IMPLICIT_TOKEN")
+            .env("HF_HOME", home.path())
+            .env("DOTCORE_TEST_LOGIN", login.unwrap_or_default())
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    }
+}
+
+#[tokio::test]
+#[ignore = "runs in a subprocess with an isolated Hub login"]
+async fn machine_login_helper() {
+    let expected = std::env::var("DOTCORE_TEST_LOGIN").unwrap();
+    let hub = Fixture::new().await;
+    hub.set_file_response("model.gguf", b"model");
+    hub.set_file_response("draft.gguf", b"draft");
+    let token = Arc::new(Mutex::new(Some(SecretValue::new("synthetic-site"))));
+    // Only this subprocess reads the SDK's implicit machine login.
+    let client = HFClient::builder()
+        .cache_dir(&hub.root)
+        .endpoint(&hub.endpoint)
+        .build();
+    let cache = ModelArtifactCache::with_client(hub.root.clone(), client, None, None)
+        .unwrap()
+        .with_token_source(move || {
+            let value = token.lock().unwrap().take();
+            async move { Ok(value) }
+        });
+    cache.materialize(&artifact("model")).await.unwrap();
+    cache.materialize(&artifact("draft")).await.unwrap();
+    let site = Some("Bearer synthetic-site".to_owned());
+    let local = (!expected.is_empty()).then(|| format!("Bearer {expected}"));
+    assert_eq!(
+        *hub.auth.lock().unwrap(),
+        [site.clone(), site, local.clone(), local]
+    );
+}
+
 struct FirstGetGate {
     started: tokio::sync::Notify,
     release: tokio::sync::Notify,
@@ -2739,6 +2993,8 @@ impl FirstGetGate {
 }
 
 struct Fixture {
+    auth: Arc<Mutex<Vec<Option<String>>>>,
+    redirect: Arc<Mutex<Option<String>>>,
     root: PathBuf,
     endpoint: String,
     response: Arc<std::sync::Mutex<Option<HubResponse>>>,
@@ -2760,6 +3016,8 @@ impl Fixture {
         let response = Arc::new(std::sync::Mutex::new(None));
         let file_responses = Arc::new(std::sync::Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
         let first_get_gate = Arc::new(Mutex::new(None::<Arc<FirstGetGate>>));
+        let auth = Arc::new(Mutex::new(Vec::new()));
+        let redirect = Arc::new(Mutex::new(None::<String>));
         let requests = Arc::new(AtomicUsize::new(0));
         let get_requests = Arc::new(AtomicUsize::new(0));
         let digest_count = Arc::new(AtomicUsize::new(0));
@@ -2767,6 +3025,8 @@ impl Fixture {
         let task = tokio::spawn({
             let response = response.clone();
             let file_responses = file_responses.clone();
+            let auth = auth.clone();
+            let redirect = redirect.clone();
             let requests = requests.clone();
             let first_get_gate = first_get_gate.clone();
             let get_requests = get_requests.clone();
@@ -2778,6 +3038,8 @@ impl Fixture {
                     };
                     let response = response.clone();
                     let file_responses = file_responses.clone();
+                    let auth = auth.clone();
+                    let redirect = redirect.clone();
                     let requests = requests.clone();
                     let first_get_gate = first_get_gate.clone();
                     let get_requests = get_requests.clone();
@@ -2793,6 +3055,12 @@ impl Fixture {
                             .split_whitespace();
                         let method = parts.next().expect("method");
                         let path = parts.next().expect("path").to_owned();
+                        let bearer = request
+                            .lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .find(|(header, _)| header.eq_ignore_ascii_case("authorization"))
+                            .map(|(_, value)| value.trim().to_owned());
+                        auth.lock().unwrap().push(bearer);
                         requests.fetch_add(1, Ordering::SeqCst);
                         let file_response = file_responses
                             .lock()
@@ -2802,6 +3070,11 @@ impl Fixture {
                             .map(|(_, body)| body.clone());
                         paths.lock().await.push(path);
                         if method == "GET" {
+                            let location = redirect.lock().unwrap().clone();
+                            if let Some(location) = location {
+                                socket.write_all(format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                                return;
+                            }
                             get_requests.fetch_add(1, Ordering::SeqCst);
                             let gate = first_get_gate.lock().expect("first GET gate").clone();
                             if let Some(gate) = gate
@@ -2827,7 +3100,7 @@ impl Fixture {
                             }
                         };
                         let headers = format!(
-                            "HTTP/1.1 {status} Test\r\nETag: \"{etag}\"\r\nX-Repo-Commit: 0123456789abcdef0123456789abcdef01234567\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 {status} Test\r\nX-Error-Message: synthetic-echo\r\nETag: \"{etag}\"\r\nX-Repo-Commit: 0123456789abcdef0123456789abcdef01234567\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
                         );
                         socket
@@ -2844,6 +3117,8 @@ impl Fixture {
         let root = temp_root("fixture");
         std::fs::create_dir_all(&root).expect("cache root");
         Self {
+            auth,
+            redirect,
             root,
             endpoint,
             response,

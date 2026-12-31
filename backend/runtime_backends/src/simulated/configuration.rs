@@ -140,6 +140,8 @@ pub struct SimulatedRuntimeTestSupport {
     preparation_gate: Option<Arc<RetainedGate>>,
     readiness_gate: Option<Arc<RetainedGate>>,
     stop_gate: Option<Arc<RetainedGate>>,
+    #[cfg(feature = "test-support")]
+    pub(super) physical_model_files: bool,
 }
 
 /// Deterministic group drift injected by composed runtime tests.
@@ -203,6 +205,15 @@ impl PartialEq for SimulatedRuntimeTestSupport {
 impl Eq for SimulatedRuntimeTestSupport {}
 
 impl SimulatedRuntimeTestSupport {
+    /// Exercises the node's real model cache while the engine stays simulated.
+    #[cfg(feature = "test-support")]
+    pub fn with_physical_model_files() -> Self {
+        Self {
+            physical_model_files: true,
+            ..Self::new(Default::default())
+        }
+    }
+
     /// Fails this many valid stop calls, then allows all later stop calls to succeed.
     pub fn with_stop_failures(stop_failures: usize) -> Self {
         Self::new(SimulatedRuntimeTestState {
@@ -468,6 +479,8 @@ impl SimulatedRuntimeTestSupport {
             preparation_gate: None,
             readiness_gate: None,
             stop_gate: None,
+            #[cfg(feature = "test-support")]
+            physical_model_files: false,
         }
     }
 

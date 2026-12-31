@@ -98,6 +98,10 @@ pub(super) fn assemble(
             routes.add_service(join_service);
             // A declared worker re-scans its targets here, with its own pinned identity.
             routes.add_service(rescan_service);
+            routes.add_service(dotcore_site::node::download::ModelDownloadReceiver::server(
+                &node_control_streams,
+                &context,
+            ));
             routes.add_service(node_control_streams.private_service(&context).into_server());
             routes.add_service(
                 crate::metric_stream::MetricBucketStreamService::new(metric_buckets, &context)

@@ -18,8 +18,8 @@ use dotcore_proto::{
         site::private::v1::{
             DesiredViewRejectionCode, NodeControllerStatus, NodeControllerStatusAcceptance,
             NodeDesiredView, NodeObservation, NodeObservationAcceptance, NodeObservationSnapshot,
-            NodeViewAcknowledgement, NodeViewAcknowledgementAcceptance, controller_status_section,
-            node_view_acknowledgement,
+            NodeViewAcknowledgement, NodeViewAcknowledgementAcceptance, NodeViewReference,
+            controller_status_section, node_view_acknowledgement,
         },
     },
     google::protobuf::Timestamp,
@@ -316,6 +316,38 @@ impl ManagerNodeControlCoordinator {
         }
         node.contact_renewed.send_replace(());
         Ok((response, true))
+    }
+
+    /// Reads under the current stream's fence without acknowledging a view or renewing contact.
+    /// Only known offers of this process qualify. The owner checks assignment against the
+    /// current projection even for a superseded offer, before deciding whether to retry.
+    pub(crate) fn with_offered_view<T>(
+        &self,
+        node_id: &str,
+        reference: &NodeViewReference,
+        read: impl FnOnce(&NodeViewProjection, u64) -> T,
+    ) -> Option<T> {
+        if reference.node_id != node_id
+            || reference.manager_session_id != self.manager_session.as_str()
+        {
+            return None;
+        }
+        let state = self.state.lock().expect("manager node-control lock");
+        let node = state.nodes.get(node_id)?;
+        let (incarnation, process, _) = node.current_observation()?;
+        let published = node.published.as_ref()?;
+        let offered = node.offered_views.get(incarnation)?;
+        let now = self.clock.now();
+        if reference.node_incarnation_id != incarnation.as_str()
+            || !node.stream_open(incarnation, *node.stream_epoch.borrow())
+            || !process.connected_at(now, self.timing.node_silence)
+            || reference.site_id != published.site_id
+            || !offered.contains(&(reference.view_revision, reference.content_sha256.clone()))
+            || node.view_rejection(now, *self.timing).is_some()
+        {
+            return None;
+        }
+        Some(read(&published.projection, published.revision))
     }
 
     /// Accepts an acknowledgement only for an offered view and records its exact reply and its

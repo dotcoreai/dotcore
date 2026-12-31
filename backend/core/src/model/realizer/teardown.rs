@@ -1551,6 +1551,7 @@ mod tests {
             preparations:
                 crate::model::realizer::preparation::PreparationCoordinator::from_deployments(&[])
                     .expect("preparation coordinator"),
+            downloads: Default::default(),
             observer_started: Mutex::new(false),
             wakeup: Arc::new(Notify::new()),
             artifacts: ArtifactManager::from_parts(

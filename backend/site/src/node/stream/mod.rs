@@ -80,6 +80,11 @@ impl ManagerNodeControlStreams {
         }
     }
 
+    /// The same publication authority fences downloads and control messages.
+    pub(crate) fn publisher(&self) -> ManagerNodeViewPublisher {
+        self.inner.publisher.clone()
+    }
+
     /// Wraps the streams as the private receiver of remote worker nodes.
     pub fn private_service(self, context: &PrivateServiceContext) -> NodeControlStreamService {
         NodeControlStreamService {

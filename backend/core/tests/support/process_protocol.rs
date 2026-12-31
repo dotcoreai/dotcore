@@ -145,6 +145,7 @@ impl ProcessSettings {
             simulated_startup: true,
         };
         let overrides = BackendTestOverrides {
+            model_cache: None,
             simulated_runtime: Some(runtime),
             simulated_inference: self
                 .held_inference_stream_events

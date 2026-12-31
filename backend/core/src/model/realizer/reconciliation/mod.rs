@@ -405,7 +405,11 @@ impl ModelRealizerInner {
         let startup_progress = publication.runtime_observer(run.progress_notification.clone());
         run.progress_publications
             .insert(deployment_id.clone(), publication);
-        let artifacts = self.artifacts.clone();
+        let artifacts = self.downloads.for_assignment(
+            self.artifacts.clone(),
+            deployment_id.clone(),
+            desired.lifecycle_generation,
+        );
         let preparation_output = self
             .preparation_logs
             .output(PreparationOwner::Model, &deployment_id);

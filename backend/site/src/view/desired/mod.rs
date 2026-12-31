@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use dotcore_domain::deployment::secret::SecretValue;
 use dotcore_proto::dotcore::{
     application::{
         private::v1::{
@@ -21,7 +22,7 @@ use dotcore_proto::dotcore::{
         private::v1::{ModelAssignment, ModelControllerStatusSection, ModelDesiredViewSection},
         v1::{
             ModelDeploymentDeclaration, ModelDeploymentDesiredState,
-            ModelDeploymentLifecycleTransition,
+            ModelDeploymentLifecycleTransition, model_deployment_snapshot,
         },
     },
     site::{
@@ -29,8 +30,8 @@ use dotcore_proto::dotcore::{
             ControllerStatusReceipt, DesiredViewRejectionCode, DesiredViewSection,
             DesiredViewSectionKind, NodeControlOpen, NodeControllerStatus,
             NodeControllerStatusAcceptance, NodeDesiredView, NodeViewAcknowledgement,
-            NodeViewAcknowledgementAcceptance, NodeViewIdentity, RequiredDesiredViewSection,
-            controller_status_receipt, desired_view_section,
+            NodeViewAcknowledgementAcceptance, NodeViewIdentity, NodeViewReference,
+            RequiredDesiredViewSection, controller_status_receipt, desired_view_section,
         },
         v1::{ExecutionTarget, Site, execution_target},
     },
@@ -185,6 +186,60 @@ impl ManagerNodeViewPublisher {
             site_id: site.site_id,
             projection,
         })
+    }
+
+    /// Reads the running site's credential only while both the latest offered view and the
+    /// current declaration authorize the same model transfer. A pause or removal takes effect
+    /// even before the node receives another view.
+    pub(crate) fn download_token(
+        &self,
+        node_id: &str,
+        reference: &NodeViewReference,
+        deployment_id: &str,
+        generation: u64,
+    ) -> Result<Option<SecretValue>, Status> {
+        let denied = || Status::permission_denied("model download not authorized");
+        let assigned = |model: &ModelDeploymentDeclaration| {
+            model.model_deployment_id == deployment_id
+                && model.lifecycle_generation == generation
+                && generation != 0
+                && model.desired_state() == ModelDeploymentDesiredState::Present
+                && !model.lifecycle_recovery_required
+                && model
+                    .placement
+                    .as_ref()
+                    .is_some_and(|placement| placement.site_node_id == node_id)
+                && matches!(
+                    model
+                        .snapshot
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.source.as_ref()),
+                    Some(model_deployment_snapshot::Source::Local(_))
+                )
+        };
+        self.coordinator
+            .with_offered_view(node_id, reference, |projection, revision| {
+                if !projection.model_deployments().iter().any(assigned) {
+                    return Err(denied());
+                }
+                self.site
+                    .with_site(|site| {
+                        if site.site_id != reference.site_id
+                            || !site.nodes.iter().any(|node| node.node_id == node_id)
+                            || !site.model_deployments.iter().any(assigned)
+                        {
+                            return Err(denied());
+                        }
+                        // Only a superseded view is retryable. A revoked assignment above
+                        // is final even if the node has not seen its withdrawal yet.
+                        if reference.view_revision != revision {
+                            return Err(Status::aborted("newer node view required for download"));
+                        }
+                        Ok(site.hugging_face_token.clone().map(SecretValue::new))
+                    })
+                    .map_err(|_| Status::unavailable("site download credentials unavailable"))?
+            })
+            .ok_or_else(denied)?
     }
 
     pub(crate) fn commit_acknowledgement(

@@ -564,6 +564,227 @@ async fn status_storage_failure_is_retryable_and_content_rejection_is_invalid() 
     assert_eq!(owner.invocations(), 4);
 }
 
+#[tokio::test]
+async fn download_lookup_requires_the_live_view_and_current_local_assignment() {
+    let routes = TestApplications::new();
+    routes.name("route-one", "chat-one");
+    let fixture = ManagerFixture::with_site(
+        &application_site_yaml(),
+        TestStatusOwner::scripted([]),
+        &routes,
+    );
+    let publisher = &fixture.publisher;
+    let view = fixture.publish("worker-one").await.unwrap();
+    let reference = status_for(&view, 1).view.unwrap();
+    let lookup = |node, view: &NodeViewReference, id, generation| {
+        publisher.download_token(node, view, id, generation)
+    };
+    let read = || lookup("worker-one", &reference, "model-one", 1);
+    assert_eq!(read().unwrap(), None);
+    publisher
+        .site
+        .update_hugging_face_token(Some("synthetic-A".into()))
+        .unwrap();
+    assert_eq!(read().unwrap(), Some(SecretValue::new("synthetic-A")));
+    for refusal in [
+        lookup("worker-two", &reference, "model-one", 1),
+        lookup("worker-one", &reference, "application-one", 1),
+        lookup("worker-one", &reference, "model-one", 2),
+        lookup("worker-one", &reference, "model-one", 0),
+        lookup(
+            "worker-two",
+            &status_for(&fixture.publish("worker-two").await.unwrap(), 1)
+                .view
+                .unwrap(),
+            "model-one",
+            1,
+        ),
+    ] {
+        assert_eq!(refusal.unwrap_err().code(), tonic::Code::PermissionDenied);
+    }
+    for invalid in [
+        NodeViewReference {
+            site_id: "other-site".into(),
+            ..reference.clone()
+        },
+        NodeViewReference {
+            manager_session_id: "b".repeat(32),
+            ..reference.clone()
+        },
+        NodeViewReference {
+            node_incarnation_id: "2".repeat(32),
+            ..reference.clone()
+        },
+        NodeViewReference {
+            view_revision: 2,
+            ..reference.clone()
+        },
+        NodeViewReference {
+            content_sha256: "0".repeat(64),
+            ..reference.clone()
+        },
+    ] {
+        assert_eq!(
+            lookup("worker-one", &invalid, "model-one", 1)
+                .unwrap_err()
+                .code(),
+            tonic::Code::PermissionDenied
+        );
+    }
+    // The manager has already accepted the pause, but has not offered the new view yet.
+    publisher
+        .site
+        .mutate_model_deployments(|transaction| {
+            let model = &mut transaction.deployments[0];
+            model.desired_state = ModelDeploymentDesiredState::Paused as i32;
+            model.lifecycle_generation = 2;
+            model.lifecycle_transition = ModelDeploymentLifecycleTransition::Pause as i32;
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+    assert_eq!(read().unwrap_err().code(), tonic::Code::PermissionDenied);
+    let paused = status_for(&fixture.publish("worker-one").await.unwrap(), 2)
+        .view
+        .unwrap();
+    assert_eq!(
+        lookup("worker-one", &paused, "model-one", 2)
+            .unwrap_err()
+            .code(),
+        tonic::Code::PermissionDenied
+    );
+}
+
+#[tokio::test]
+async fn reconnect_fences_the_old_process_and_manager_even_when_the_model_is_unchanged() {
+    let routes = TestApplications::new();
+    routes.name("route-one", "chat-one");
+    let fixture = ManagerFixture::with_site(
+        &application_site_yaml(),
+        TestStatusOwner::scripted([]),
+        &routes,
+    );
+    let mut publisher = fixture.publisher.clone();
+    let node = "worker-one";
+    let read = |publisher: &ManagerNodeViewPublisher, reference: &NodeViewReference| {
+        publisher.download_token(node, reference, "model-one", 1)
+    };
+    let first = NodeIncarnation::parse("1".repeat(32)).unwrap();
+    let (stream, view) = publisher.commit_stream_open(node, &first).unwrap();
+    let initial = status_for(&view, 1).view.unwrap();
+    assert_eq!(read(&publisher, &initial).unwrap(), None);
+    publisher
+        .coordinator
+        .close_stream(node, &first, stream.epoch);
+    assert_eq!(
+        read(&publisher, &initial).unwrap_err().code(),
+        tonic::Code::PermissionDenied
+    );
+
+    let replacement = NodeIncarnation::parse("2".repeat(32)).unwrap();
+    let (_, view) = publisher.commit_stream_open(node, &replacement).unwrap();
+    let latest = status_for(&view, 1).view.unwrap();
+    register_incarnation(&publisher.coordinator, node, replacement.clone());
+    assert_eq!(read(&publisher, &latest).unwrap(), None);
+    assert_eq!(
+        read(&publisher, &initial).unwrap_err().code(),
+        tonic::Code::PermissionDenied
+    );
+
+    publisher.coordinator = ManagerNodeControlCoordinator::on_system_clock(
+        ManagerSession::parse("b".repeat(32)).unwrap(),
+    );
+    register_incarnation(&publisher.coordinator, node, replacement.clone());
+    let (_, view) = publisher.commit_stream_open(node, &replacement).unwrap();
+    let restarted = status_for(&view, 1).view.unwrap();
+    assert_eq!(latest.content_sha256, restarted.content_sha256);
+    assert_eq!(latest.view_revision, restarted.view_revision);
+    assert_eq!(read(&publisher, &restarted).unwrap(), None);
+    assert_eq!(
+        read(&publisher, &latest).unwrap_err().code(),
+        tonic::Code::PermissionDenied
+    );
+}
+
+#[tokio::test]
+async fn a_download_racing_a_route_rename_waits_for_the_new_view() {
+    use dotcore_domain::timing::Timing;
+
+    use crate::node::{download::ModelDownloadTransport, session::NodeControlObservations};
+
+    let routes = TestApplications::new();
+    routes.name("route-one", "chat-one");
+    let fixture = ManagerFixture::with_site(
+        &application_site_yaml(),
+        TestStatusOwner::scripted([]),
+        &routes,
+    );
+    let publisher = &fixture.publisher;
+    let node = "worker-one";
+    let (authority, _) = authority_and_stream();
+    let install = |view: &NodeDesiredView| {
+        let projected = publisher.view_input(node).unwrap();
+        authority
+            .install_for_test("site-one", node, view_revision(view), &projected.projection)
+            .unwrap();
+    };
+    let first = fixture.publish(node).await.unwrap();
+    install(&first);
+    let old = authority.accepted_view_reference().unwrap();
+    let downloads = ModelDownloadTransport::Local {
+        node_id: node.to_owned(),
+        publisher: publisher.clone(),
+    }
+    .bind(
+        authority.clone(),
+        NodeControlObservations::registered_for_test(),
+        Timing::test().private,
+    );
+
+    // Only the manager has seen the renamed route. The same model is still assigned.
+    routes.name("route-one", "chat-two");
+    let next = fixture.publish(node).await.unwrap();
+    assert_eq!(view_revision(&next), old.view_revision + 1);
+    assert_eq!(
+        publisher
+            .download_token(node, &old, "model-one", 1)
+            .unwrap_err()
+            .code(),
+        tonic::Code::Aborted
+    );
+    for (deployment, generation) in [("model-one", 2), ("application-one", 1)] {
+        assert_eq!(
+            publisher
+                .download_token(node, &old, deployment, generation)
+                .unwrap_err()
+                .code(),
+            tonic::Code::PermissionDenied
+        );
+    }
+    let lookup = || downloads.token("model-one".into(), 1);
+    let mut first_transfer = std::pin::pin!(lookup());
+    let mut sibling = std::pin::pin!(lookup());
+    assert!(futures_util::poll!(&mut first_transfer).is_pending());
+    assert!(futures_util::poll!(&mut sibling).is_pending());
+    publisher
+        .site
+        .update_hugging_face_token(Some("synthetic-new".into()))
+        .unwrap();
+    install(&next);
+    let (first, second) = tokio::join!(first_transfer, sibling);
+    for result in [first, second] {
+        assert_eq!(result.unwrap(), Some(SecretValue::new("synthetic-new")));
+    }
+
+    // A lagging node gets only the original lookup budget, not a new one per publication.
+    tokio::time::pause();
+    routes.name("route-one", "chat-three");
+    fixture.publish(node).await.unwrap();
+    assert_eq!(
+        lookup().await.unwrap_err().code(),
+        tonic::Code::DeadlineExceeded
+    );
+}
+
 fn authority_and_stream() -> (AcceptedNodeViewAuthority, NodeViewStream) {
     let manager = ManagerSession::parse("a".repeat(32)).unwrap();
     let authority = AcceptedNodeViewAuthority::new(
@@ -826,6 +1047,14 @@ impl ManagerFixture {
 
 fn register_node(coordinator: &ManagerNodeControlCoordinator, node_id: &str) {
     let incarnation = NodeIncarnation::parse("1".repeat(32)).expect("node incarnation");
+    register_incarnation(coordinator, node_id, incarnation);
+}
+
+fn register_incarnation(
+    coordinator: &ManagerNodeControlCoordinator,
+    node_id: &str,
+    incarnation: NodeIncarnation,
+) {
     coordinator
             .register_observation(
                 &dotcore_proto::dotcore::site::private::v1::NodeObservation {

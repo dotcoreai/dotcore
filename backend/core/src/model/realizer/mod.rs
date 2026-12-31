@@ -71,6 +71,44 @@ impl ModelRealizer {
     }
 }
 
+/// The node's source of credentials, bound to one model preparation at a time.
+#[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
+pub(crate) enum DownloadCredentials {
+    Site(Arc<dotcore_site::node::download::NodeModelDownloads>),
+
+    #[cfg(test)]
+    #[default]
+    MachineDefaults,
+}
+
+impl DownloadCredentials {
+    fn for_assignment(
+        &self,
+        artifacts: ArtifactManager,
+        deployment_id: String,
+        generation: u64,
+    ) -> ArtifactManager {
+        match self {
+            Self::Site(downloads) => {
+                let downloads = downloads.clone();
+                artifacts.with_hugging_face_token_source(move || {
+                    let downloads = downloads.clone();
+                    let id = deployment_id.clone();
+                    async move {
+                        downloads
+                            .token(id, generation)
+                            .await
+                            .map_err(|_| dotcore_artifact::ArtifactCacheError::TokenLookup)
+                    }
+                })
+            }
+            #[cfg(test)]
+            Self::MachineDefaults => artifacts,
+        }
+    }
+}
+
 /// Node-local model realizer over projected input, operational state, and an owner result port.
 /// It has no site repository, catalog, or public declaration mutation capability.
 struct ModelRealizerInner {
@@ -86,6 +124,7 @@ struct ModelRealizerInner {
     observer_started: Mutex<bool>,
     wakeup: Arc<Notify>,
     artifacts: ArtifactManager,
+    downloads: DownloadCredentials,
 
     /// Preparation logs each deployment's artifact preparation writes its steps to.
     preparation_logs: crate::deployment_logs::PreparationLogs,

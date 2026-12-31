@@ -656,6 +656,70 @@ async fn every_section_of_one_status_attributes_from_the_collection_pinned_for_i
 type Message = stream_node_control_request::Message;
 type Reply = stream_node_control_response::Message;
 
+#[tokio::test(start_paused = true)]
+async fn download_lookup_refuses_disconnection_and_bounds_registration_wait() {
+    use crate::node::download::ModelDownloadTransport;
+
+    let node = Node::prepare(vec![model_target()]);
+    let channel = Channel::from_static("http://127.0.0.1:1").connect_lazy();
+    let downloads = ModelDownloadTransport::Remote(channel).bind(
+        node.authority.clone(),
+        node.observations.clone(),
+        node.timing.private,
+    );
+    let lookup = || downloads.token("deployment".to_owned(), 1);
+    assert_eq!(lookup().await.unwrap_err().code(), tonic::Code::Unavailable);
+    node.observations.set_connected(true);
+    let before = tokio::time::Instant::now();
+    assert_eq!(
+        lookup().await.unwrap_err().code(),
+        tonic::Code::DeadlineExceeded
+    );
+    assert!(before.elapsed() >= node.timing.private.request);
+
+    node.observations.answer(1, None);
+    node.observations.set_connected(false);
+    assert_eq!(lookup().await.unwrap_err().code(), tonic::Code::Unavailable);
+    node.observations.set_connected(true);
+    let mut pending = std::pin::pin!(lookup());
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    node.observations.set_connected(false);
+    assert_eq!(pending.await.unwrap_err().code(), tonic::Code::Unavailable);
+}
+
+#[tokio::test(start_paused = true)]
+async fn download_lookup_bounds_a_connected_manager_that_never_replies() {
+    use crate::node::download::ModelDownloadTransport;
+
+    let mut node = Node::prepare(vec![model_target()]);
+    let session = node.session(None);
+    let stream = node.authority.open_stream(manager_session('a')).unwrap();
+    session
+        .installer
+        .install_publication(
+            &session.open,
+            &stream,
+            &view('a', 1, 1, vec![present("model-one")]),
+        )
+        .unwrap();
+    node.observations.set_connected(true);
+    node.observations.answer(1, None);
+
+    // A listening socket completes the TCP handshake but never answers the RPC.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let channel = Channel::from_shared(format!("http://{}", listener.local_addr().unwrap()))
+        .unwrap()
+        .connect_lazy();
+    let downloads = ModelDownloadTransport::Remote(channel).bind(
+        node.authority,
+        node.observations,
+        node.timing.private,
+    );
+    let before = tokio::time::Instant::now();
+    let denied = downloads.token("model-one".into(), 1).await.unwrap_err();
+    assert_eq!(denied.code(), tonic::Code::DeadlineExceeded);
+    assert!(before.elapsed() >= node.timing.private.request);
+}
 /// One node exchange over a fake transport, a virtual clock and real retained node state.
 struct Node {
     _directory: tempfile::TempDir,

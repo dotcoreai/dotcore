@@ -15,7 +15,10 @@ use dotcore_domain::{deployment::DeploymentOwner, valid_id};
 use dotcore_proto::dotcore::{
     application::private::v1::ApplicationAssignment,
     model::v1::{ModelDeploymentDeclaration, ModelDeploymentDesiredState},
-    site::v1::{ExecutionTarget, Site},
+    site::{
+        private::v1::NodeViewReference,
+        v1::{ExecutionTarget, Site},
+    },
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -411,6 +414,7 @@ pub struct AcceptedNodeViewAuthority {
     state: Arc<Mutex<AcceptedViewState>>,
     listener: Arc<Notify>,
     application_listener: Arc<Notify>,
+    view_installed: Arc<Notify>,
 }
 
 impl AcceptedNodeViewAuthority {
@@ -442,6 +446,7 @@ impl AcceptedNodeViewAuthority {
             })),
             listener: Arc::new(Notify::new()),
             application_listener: Arc::new(Notify::new()),
+            view_installed: Arc::new(Notify::new()),
         })
     }
 
@@ -504,6 +509,7 @@ impl AcceptedNodeViewAuthority {
         if acceptance == ViewAcceptance::Installed {
             self.listener.notify_one();
             self.application_listener.notify_one();
+            self.view_installed.notify_waiters();
         }
         Ok(acceptance)
     }
@@ -575,31 +581,47 @@ impl AcceptedNodeViewAuthority {
         self.snapshot_with_permit().map(|(_, permit)| permit)
     }
 
-    pub(crate) fn accepted_view_reference(
+    /// Waits for a later view of the same manager session without consuming either
+    /// controller's change signal. A replacement session invalidates the pending read.
+    pub(crate) async fn newer_view_reference(
         &self,
-    ) -> Option<dotcore_proto::dotcore::site::private::v1::NodeViewReference> {
+        previous: &NodeViewReference,
+    ) -> Option<NodeViewReference> {
+        loop {
+            // Subscribe before reading, including when installation raced the manager's reply.
+            let installed = self.view_installed.notified();
+            let current = self.accepted_view_reference()?;
+            if current.manager_session_id != previous.manager_session_id {
+                return None;
+            }
+            if current.view_revision > previous.view_revision {
+                return Some(current);
+            }
+            installed.await;
+        }
+    }
+
+    pub(crate) fn accepted_view_reference(&self) -> Option<NodeViewReference> {
         let state = self.state.lock().expect("accepted node view lock");
         let accepted = state.accepted.as_ref()?;
-        Some(
-            dotcore_proto::dotcore::site::private::v1::NodeViewReference {
-                site_id: accepted.identity.site_id.clone(),
-                node_id: accepted.identity.node_id.clone(),
-                manager_session_id: accepted
-                    .identity
-                    .publication
-                    .manager_session
-                    .as_str()
-                    .to_owned(),
-                node_incarnation_id: accepted
-                    .identity
-                    .publication
-                    .node_incarnation
-                    .as_str()
-                    .to_owned(),
-                view_revision: accepted.identity.revision,
-                content_sha256: accepted.identity.content_digest.as_str().to_owned(),
-            },
-        )
+        Some(NodeViewReference {
+            site_id: accepted.identity.site_id.clone(),
+            node_id: accepted.identity.node_id.clone(),
+            manager_session_id: accepted
+                .identity
+                .publication
+                .manager_session
+                .as_str()
+                .to_owned(),
+            node_incarnation_id: accepted
+                .identity
+                .publication
+                .node_incarnation
+                .as_str()
+                .to_owned(),
+            view_revision: accepted.identity.revision,
+            content_sha256: accepted.identity.content_digest.as_str().to_owned(),
+        })
     }
 
     /// Authorizes serving one exact deployment generation from the installed view.

@@ -1295,7 +1295,7 @@ impl HardwareSnapshotSource for PanickingHardware {
 
 /// Opens one node control stream through the worker's pinned manager endpoint.
 async fn open_stream(configuration: &WorkerPrivateClientConfiguration) -> anyhow::Result<()> {
-    let client = ManagerNodeControlClient::new(configuration.endpoint()?);
+    let client = ManagerNodeControlClient::new(configuration.endpoint()?.connect_lazy());
     let (_outbound, receiver) = tokio::sync::mpsc::channel(1);
     let _messages = client.open(receiver).await.map_err(anyhow::Error::new)?;
     Ok(())
