@@ -201,7 +201,7 @@ configurations:
           # The measured footprint already holds the engine's host memory.
           hostBytesPerContextToken: 0
           baseOffsetBytes: 0
-        # Derived, not measured: the GB10 nvidia-cuda equation adjusted to the macOS process
+        # Q3 and Q4 use the GB10 nvidia-cuda equation adjusted to the macOS process
         # footprint with the gemma-4-e2b Metal calibration.
         bindingSizing:
           - bindingId: "q3-xl"
@@ -217,9 +217,12 @@ configurations:
               marginBytes: 134217728
               baseHostBytes: 0
           - bindingId: "q5-xl"
+            # M3 Max process-tree peaks with two slots, vision off, at 16,384 and 131,072
+            # total tokens. The prompt cache budget is separate from the measured footprint.
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-31" }
             parameters:
-              baseAccelBytes: 4863796106
-              accelBytesPerContextToken: 38185
+              baseAccelBytes: 4143560128
+              accelBytesPerContextToken: 32995
               marginBytes: 134217728
               baseHostBytes: 0
     engineConfiguration:
