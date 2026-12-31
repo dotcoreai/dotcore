@@ -11,6 +11,8 @@ Code: `frontend/` (its `AGENTS.md` holds the code map).
   ([access](access.md#signing-in)).
 - Manage and observe the site, its machines, deployments and routes, through the management API.
 - Create, list and revoke API keys for inference ([access](access.md#calling-a-model)).
+- Set, replace or remove the site's [Hugging Face token](access.md#secrets) and see whether one
+  is configured. Keep the draft only while editing.
 - See when the console's connection to the site isn't encrypted, and when site authentication is
   disabled ([security](security.md)).
 - See live updates as the site changes.

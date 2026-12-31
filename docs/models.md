@@ -21,6 +21,12 @@ See [Engines](engines.md) for help choosing an engine and memory mode.
 
 Under **Models**, open a deployment to check its state, change settings or pause it to free memory. To pause models automatically, see [Scheduling](scheduling.md).
 
+### Hugging Face downloads
+
+In **Settings**, add a [Hugging Face access token](https://huggingface.co/settings/tokens) for the site. Use a dedicated fine-grained token with read access to the models you need. For a gated model, get access on the model's Hugging Face page first.
+
+Each machine uses the new token for the next file it downloads. Files already downloading continue as before. Removing the site token restores each machine's local Hugging Face login or anonymous access. To revoke a token, do that on Hugging Face, especially if you no longer trust a machine that used it.
+
 ## Routes
 
 A route is the name your tools ask for. Each model you deploy gets one. Find them under **Routes**, where **Connect** shows how to hook up a tool.

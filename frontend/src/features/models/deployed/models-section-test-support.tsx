@@ -76,7 +76,7 @@ import {
 import { ResourceWatchProvider } from "@/resource-watch/resource-watch-provider";
 import { singleReleaseLines } from "@/test/engine-catalog";
 import { FakeResourceWatch, hardwareSnapshotsPayload } from "@/test/fake-resource-watch";
-import { rejectConsoleSettingsUpdate } from "@/test/fake-site-client";
+import { fakeSiteClient } from "@/test/fake-site-client";
 import { renderWithClients } from "@/test/render-with-clients";
 
 import { ModelsPage } from "./models-page";
@@ -202,7 +202,7 @@ export function renderModelsSection({
     },
   };
   const siteClient: SiteClient = {
-    updateConsoleSettings: rejectConsoleSettingsUpdate,
+    ...fakeSiteClient(),
     listConfiguredExecutionTargets: vi.fn(() =>
       Promise.resolve(create(ListConfiguredExecutionTargetsResponseSchema, { executionTargets })),
     ),

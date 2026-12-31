@@ -62,6 +62,10 @@ function renderNavigation(initialEntry = "/models", pending = false) {
             element: <NavigationPage title="Routes page" pending={pending} />,
           },
           {
+            path: "/settings",
+            element: <NavigationPage title="Settings page" pending={pending} />,
+          },
+          {
             path: "/api-keys",
             element: <NavigationPage title="API keys page" pending={pending} />,
           },
@@ -287,6 +291,7 @@ describe("ConsoleSidebar mobile navigation", () => {
   it.each([
     ["/models", "Routes", "/routes", "Routes page"],
     ["/routes", "API keys", "/api-keys", "API keys page"],
+    ["/routes", "Settings", "/settings", "Settings page"],
     ["/models/catalog", "Models", "/models", "Models page"],
     ["/models", "Catalog", "/models/catalog", "Catalog page"],
   ])("closes after navigation from %s to %s", async (initialEntry, label, destination, page) => {
@@ -456,20 +461,17 @@ describe("ConsoleSidebar chat item", () => {
     renderNavigation();
 
     const footer = document.querySelector('[data-slot="sidebar-footer"]') as HTMLElement;
-    const labels = within(footer)
-      .getAllByRole("button")
-      .map((button) => button.textContent);
-    expect(labels.indexOf("Chat")).toBeGreaterThanOrEqual(0);
-    expect(labels.indexOf("Chat")).toBe(labels.indexOf("Settings") - 1);
+    const chat = within(footer).getByRole("button", { name: "Chat" });
+    const settings = within(footer).getByRole("link", { name: "Settings" });
+    expect(chat.closest("li")?.nextElementSibling).toContainElement(settings);
     expect(within(footer).queryByRole("link", { name: "Chat" })).toBeNull();
 
-    const item = within(footer).getByRole("button", { name: "Chat" });
-    expect(item).toHaveAttribute("aria-pressed", "false");
-    await user.click(item);
-    expect(item).toHaveAttribute("aria-pressed", "true");
+    expect(chat).toHaveAttribute("aria-pressed", "false");
+    await user.click(chat);
+    expect(chat).toHaveAttribute("aria-pressed", "true");
     expect(panel()).toBeVisible();
-    await user.click(item);
-    expect(item).toHaveAttribute("aria-pressed", "false");
+    await user.click(chat);
+    expect(chat).toHaveAttribute("aria-pressed", "false");
     expect(panel()).not.toBeVisible();
   });
 

@@ -104,6 +104,7 @@ import { ResourceWatchProvider } from "@/resource-watch/resource-watch-provider"
 import { singleReleaseLines } from "@/test/engine-catalog";
 import { FakeConsoleSettings } from "@/test/fake-console-settings";
 import { FakeResourceWatch } from "@/test/fake-resource-watch";
+import { fakeSiteClient } from "@/test/fake-site-client";
 import { renderWithClients } from "@/test/render-with-clients";
 import { setupUser } from "@/test/user";
 
@@ -1655,6 +1656,7 @@ async function renderPage(site: Site) {
     { initialEntries: ["/get-started"] },
   );
   const siteClient = {
+    ...fakeSiteClient(),
     updateConsoleSettings: vi.fn(settings.updateConsoleSettings),
     listConfiguredExecutionTargets: vi.fn(() =>
       Promise.resolve(create(ListConfiguredExecutionTargetsResponseSchema, { executionTargets })),

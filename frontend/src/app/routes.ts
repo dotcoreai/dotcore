@@ -27,6 +27,7 @@ import { SharesPage } from "@/features/models/sharing/shares-page";
 import { OverviewPage } from "@/features/overview/overview-page";
 import { PreferencesPage } from "@/features/preferences/preferences-page";
 import { SchedulingPage } from "@/features/scheduling/scheduling-page";
+import { SettingsPage } from "@/features/settings/settings-page";
 
 /** The console's route table: the console layout around every feature page. */
 export const routes = [
@@ -116,6 +117,10 @@ export const routes = [
           {
             path: "/preferences",
             element: createElement(PreferencesPage),
+          },
+          {
+            path: "/settings",
+            element: createElement(SettingsPage),
           },
           {
             path: "/api-keys",

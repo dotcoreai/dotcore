@@ -7,6 +7,7 @@
  * behavior are intentionally excluded and covered by API and feature suites.
  */
 import { create, fromJson, toJson } from "@bufbuild/protobuf";
+import { FieldDescriptorProto_Label, FieldDescriptorProto_Type } from "@bufbuild/protobuf/wkt";
 import { describe, expect, it } from "vitest";
 
 import { file_dotcore_application_v1_service } from "@/gen/dotcore/application/v1/service_pb";
@@ -240,6 +241,8 @@ describe("separate catalog and model read contracts", () => {
       "ListHardwareSnapshots",
       "GetConsoleSettings",
       "UpdateConsoleSettings",
+      "GetHuggingFaceTokenStatus",
+      "UpdateHuggingFaceToken",
     ]);
     expect(file_dotcore_site_v1_service.messages.map(({ name }) => name)).toEqual([
       "ListMachinesRequest",
@@ -260,6 +263,10 @@ describe("separate catalog and model read contracts", () => {
       "GetConsoleSettingsResponse",
       "UpdateConsoleSettingsRequest",
       "UpdateConsoleSettingsResponse",
+      "GetHuggingFaceTokenStatusRequest",
+      "GetHuggingFaceTokenStatusResponse",
+      "UpdateHuggingFaceTokenRequest",
+      "UpdateHuggingFaceTokenResponse",
     ]);
     expect(file_dotcore_site_v1_service.enums.map(({ name }) => name)).toEqual([
       "AcceleratorResolutionStatus",
@@ -440,6 +447,20 @@ describe("separate catalog and model read contracts", () => {
   });
 });
 
+it.each(["GetHuggingFaceTokenStatusResponse", "UpdateHuggingFaceTokenResponse"])(
+  "%s contains only a boolean configuration status",
+  (name) => {
+    expect(message(file_dotcore_site_v1_service, name).proto.field).toMatchObject([
+      {
+        name: "configured",
+        number: 1,
+        type: FieldDescriptorProto_Type.BOOL,
+        label: FieldDescriptorProto_Label.OPTIONAL,
+      },
+    ]);
+  },
+);
+
 describe("desired site and current-state contracts", () => {
   it("keeps site configuration declarative and current state operational", () => {
     const site = message(file_dotcore_site_v1_site, "Site");
@@ -465,7 +486,13 @@ describe("desired site and current-state contracts", () => {
       "model_shares",
       "route_identity_allocator",
       "api_keys",
+      "hugging_face_token",
     ]);
+    expect(site.proto.field.find(({ name }) => name === "hugging_face_token")).toMatchObject({
+      number: 15,
+      type: FieldDescriptorProto_Type.STRING,
+      proto3Optional: true,
+    });
     expect(fieldNames(executionTarget)).toEqual([
       "execution_target_id",
       "site_node_id",

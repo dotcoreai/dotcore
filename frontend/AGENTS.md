@@ -28,7 +28,8 @@ frontend/src/
 │   │   ├── sharing/     model shares: the share dialog, the Shares page and its table
 │   │   ├── upstream/    upstream model deployments, including friend's models and their add dialog
 │   │   └── deployed/    the models page and a deployment's sidebar and metrics
-│   └── scheduling/   the scheduling page: scheduling rules, their panel and editor
+│   ├── scheduling/   the scheduling page: scheduling rules, their panel and editor
+│   └── settings/     the site settings page and model download token controls
 ├── components/
 │   ├── ui/           primitives, from shadcn/ui or shared by several callers
 │   └── <name>/       composites shared by several features

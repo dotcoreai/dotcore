@@ -97,13 +97,12 @@ const primaryNavItems: NavItem[] = [
   },
 ];
 
-const footerNavItem: NavItem = { icon: SettingsSectionIcon, label: "Settings" };
+const footerNavItem: NavItem = { icon: SettingsSectionIcon, label: "Settings", path: "/settings" };
 
 /**
  * Icon-collapsible left navigation with direct destinations and optional disclosure groups.
- * Settings has no route yet and renders disabled. Primary items default to the console
- * destinations, with Get started until dismissed; supplied items use the same linked, disabled and
- * collapsible row treatments.
+ * Primary items default to the console destinations, with Get started until dismissed. Supplied
+ * items use the same linked, disabled and collapsible row treatments.
  */
 export function ConsoleSidebar({
   chatCurrent = false,
