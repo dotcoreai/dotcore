@@ -691,7 +691,7 @@ impl AttemptMeter {
             .first_content
             .map(|first| first.saturating_duration_since(self.started));
         let speed = |count: u64, elapsed: Duration| {
-            (count > 0 && !elapsed.is_zero()).then(|| count as f64 / elapsed.as_secs_f64())
+            (count > 0 && !elapsed.is_zero()).then_some(count as f64 / elapsed.as_secs_f64())
         };
         // The first token arrives at the end of prefill, so decoding covers the tokens after it.
         // It is timed over the whole stream rather than between content deltas: an engine also
