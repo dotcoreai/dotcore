@@ -187,8 +187,8 @@ artifacts:
   - artifactId: "nvfp4"
     weightQuantization: "NVFP4"
     source:
-      repository: "local-inference-lab/Qwen4-35B-A3B-NVFP4"
-      revision: "42496ec4a707b56858943534cf3cd5b5aab93f15"
+      repository: "empiriolabsai/Qwen4-35B-A3B-NVFP4"
+      revision: "49daaa4ab7e31807baa687a7656ae2ee88c3a361"
       snapshot:
         files:
           - path: "config.json"
