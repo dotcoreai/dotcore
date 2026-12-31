@@ -452,9 +452,9 @@ configurations:
               marginBytes: 67108864
               baseHostBytes: 2900000000
       - hardwareClassId: "nvidia-dedicated"
-        # The q4-xl estimate at 4 x 32,768 tokens includes 1 MTP draft token.
+        # The q4-xl estimate at 2 x 32,768 tokens includes 1 MTP draft token.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "30630000000"
+          minimumMemoryBytesPerDevice: "28290000000"
         # The prompt cache stays in host memory, and llama.cpp reads the n-gram table from disk.
         parameters:
           promptCacheOnAccelerator: 0
@@ -463,17 +463,18 @@ configurations:
           ngramTableInMemory: 0
         # Measured on an RTX 5090 after a warm request, under load from every parallel request: total
         # contexts 32,768 to the full GPU start's 197,376 (q4-xl) and 115,200 (q5-xl), MTP off and
-        # 1 draft token, 1, 4 and 8 parallel requests on q4-xl, and vision with an image request. The
-        # margin covers the largest under-prediction, 12,906,368 B (q4-xl, 1 parallel request).
+        # 1 draft token, 1, 4 and 8 parallel requests on q4-xl, and vision with an image request.
+        # On q4-xl the short-context peak falls more slowly than the long-context slope predicts.
+        # The margin covers the largest gap (649,133,818 B at 512 tokens, 1 slot and MTP on).
         bindingSizing:
           - bindingId: "q4-xl"
-            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
+            evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-31" }
             parameters:
               baseAccelBytes: 24161554594
               accelBytesPerContextToken: 30255
               mtpBaseBytes: 507993188
               ngramTableBytes: 11520258240
-              marginBytes: 67108864
+              marginBytes: 671088640
               baseHostBytes: 0
           - bindingId: "q5-xl"
             evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2026-12-06" }
