@@ -5,7 +5,11 @@ hardwareClassId: "nvidia-unified"
 useCases:
   - useCase: "USE_CASE_CODING"
     entries:
-      # Leads coding for its agentic benchmark results; Qwen3.8 27B follows. Its 1M maximum context
+      # Glimmer 1.5 on vLLM leads coding; its 1M maximum context starts on an idle GB10.
+      - modelId: "muse-glimmer-1-5-30b"
+        profileId: "nvfp4"
+        contextTokensPerRequest: 1048576
+      # Qwen4 on Basalt follows Glimmer in coding; Qwen3.8 27B follows. Its 1M maximum context
       # starts on an idle GB10.
       - modelId: "qwen4-35b-a3b"
         profileId: "basalt-nvfp4"
@@ -27,6 +31,9 @@ useCases:
   - useCase: "USE_CASE_CHAT_ASSISTANT"
     entries:
       - modelId: "qwen3-8-27b"
+        profileId: "nvfp4"
+        contextTokensPerRequest: 32768
+      - modelId: "muse-glimmer-1-5-30b"
         profileId: "nvfp4"
         contextTokensPerRequest: 32768
       - modelId: "qwen4-35b-a3b"

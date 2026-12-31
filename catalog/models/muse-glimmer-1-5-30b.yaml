@@ -109,6 +109,38 @@ artifacts:
             provenanceDigest: "c9dbee66967b58f31a7c27f723c3760da3526ccd0427578e8905b0abb0031c4d"
           - path: "tokenizer_config.json"
             provenanceDigest: "dc8304d83225293c06839b8773252e531dc34d109a7aa1e93ebc66a65966ef27"
+  # oMLX's oQ4e build: mixed 4-bit weights for Apple Silicon with the embedded chat template.
+  - artifactId: "mlx-oq4e"
+    weightQuantization: "MLX_OQ4E"
+    source:
+      repository: "mlx-community/Muse-Glimmer-1.5-30B-oQ4e"
+      revision: "a1db109ecb5c61a0d95db69aa093311d5c7a0165"
+      snapshot:
+        files:
+          - path: "chat_template.jinja"
+            provenanceDigest: "ea996e9c9830d740c1527fbd51a3dd88ef2633bbfce9a6e969b2d617af5f5be3"
+          - path: "config.json"
+            provenanceDigest: "0e46bb2851578d3d7fa70379c523cc665e0253b9f23040db5d170b4dbed94167"
+          - path: "generation_config.json"
+            provenanceDigest: "2d4f50d0d337945659503d0f6398e624cb38b7d43f9efb61272dac9851c6cff9"
+          - path: "model-00001-of-00005.safetensors"
+            provenanceDigest: "26f6c3a2634ee511c8d46f0fd97f0c3dc6db193703900d7a21c7d98be203c880"
+          - path: "model-00002-of-00005.safetensors"
+            provenanceDigest: "d0319a1405c91f5b950baeda319a98d793038b11a59302ec1b9939a40336a377"
+          - path: "model-00003-of-00005.safetensors"
+            provenanceDigest: "d9515493e27ed28a7e56205fa21f000b2037a9689def9f25d6b017f37a3b0f4d"
+          - path: "model-00004-of-00005.safetensors"
+            provenanceDigest: "b5dc36eec9d3235c0989aeffd475e6162dd4d280fa5e2425e22ee457b2359d2f"
+          - path: "model-00005-of-00005.safetensors"
+            provenanceDigest: "9f750d065db1521f3141afd01f51368542bb76035735e1e2e5a228e7811be5c5"
+          - path: "model.safetensors.index.json"
+            provenanceDigest: "3aca606152e4b42ce8d76dfca3217314c1ed29f1ced2eead8d71c5e125d21d3f"
+          - path: "processor_config.json"
+            provenanceDigest: "784f0c92dc2a04ba1656d5b7f76be180d3d53a28eb20be83d1b11f8bee6849f8"
+          - path: "tokenizer.json"
+            provenanceDigest: "c9dbee66967b58f31a7c27f723c3760da3526ccd0427578e8905b0abb0031c4d"
+          - path: "tokenizer_config.json"
+            provenanceDigest: "69a5398d64dd4b539c8dda2cd66a36397950241d6846acd3e24c75ef3586137f"
 auxiliaryArtifacts:
   - auxiliaryArtifactId: "dflash-draft"
     source:
@@ -951,6 +983,90 @@ configurations:
           - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
     inputCapabilities:
       supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
+  - configurationId: "omlx-oq4e-apple"
+    engineLineId: "omlx"
+    artifactBindings:
+      - bindingId: "mlx-oq4e"
+        modelArtifactId: "mlx-oq4e"
+    # Derived from the model's layer geometry and the oMLX estimates measured on Qwen3.8 27B and
+    # Inkling 2 Mini; see the hardware support entry for what is unmeasured here.
+    sizing:
+      bindingParameters: ["baseBytes", "marginBytes"]
+      parameters:
+        # MLX KV cache of the full-attention layers in bfloat16, from config.json: 13 layers x
+        # 2 (K and V) x 2 KV heads x 128 dimensions x 2 bytes.
+        kvBytesPerToken: 13312
+        # The 39 sliding-window layers each keep 2,048 tokens of keys and values per request:
+        # 39 x 2 (K and V) x 2 KV heads x 128 dimensions x 2 bytes x 2,048 tokens.
+        slotStateBytes: 81788928
+        # Attention scores of one full prefill chunk at the default 32k context per request:
+        # oMLX's 2048-token chunk x 32 attention heads x 4 bytes x 32768 tokens.
+        prefillBytes: 8589934592
+        # oMLX refuses prompts above 95% of its ceiling less the prompt cache it reserves, and the
+        # adapter sets the ceiling to the estimate less the batch-change reserve, so the estimate
+        # holds 1 / 0.95 of the engine's memory: this adds 0.0526 of the per-request term,
+        # guardBytesPerToken that share of the per-token term, and marginBytes that share of the
+        # fixed terms.
+        guardBytesPerToken: 701
+        guardBytesPerRequest: 4304681
+      derivedParameters:
+        # The batch-change reserve follows the measured slope on 0.8.7 with Qwen3.5 9B, Qwen3.8
+        # 27B, Inkling 2 Mini and Qwen4 35B A3B; it is not measured on Glimmer.
+        batch-change-memory-bytes: >-
+          ${kvBytesPerToken} * ${total-context}
+      estimates:
+        # What oMLX holds at full load: weights and runtime, the KV cache of every request, their
+        # sliding-window state and one prefill chunk's attention scores.
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseBytes}
+            + ${kvBytesPerToken} * ${total-context}
+            + ${parallel-requests} * ${slotStateBytes}
+            + ${prefillBytes}
+          # The memory guard's headroom, and the reserve for oMLX's peaks above its ceiling.
+          allowance: >-
+            ${marginBytes}
+            + ${guardBytesPerToken} * ${total-context}
+            + ${parallel-requests} * ${guardBytesPerRequest}
+            + ${batch-change-memory-bytes}
+        # The in-memory prompt cache, which oMLX keeps out of its prompt admission limit.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${prompt-cache-memory-mib} * MiB
+    hardwareSupport:
+      - hardwareClassId: "apple"
+        # No telemetry records: derived from config.json and the oMLX runtime estimates measured
+        # on Qwen3.8 27B and Inkling 2 Mini, and not measured on Glimmer.
+        evidence: { level: ROUGH, engineReleaseId: "omlx-0-8-7", date: "2026-12-31" }
+        # At 4 x 32k context, the estimate is about 38.0 GB.
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "38000000000"
+        bindingSizing:
+          - bindingId: "mlx-oq4e"
+            parameters:
+              # 20.56 GB of weight files, plus 2 GiB for the runtime beyond the weights.
+              baseBytes: 22706250163
+              marginBytes: 2777422171
+    engineConfiguration:
+      engineKind: "ENGINE_KIND_OMLX"
+      omlx:
+        fixedSettings:
+          promptCacheMibParameterId: "prompt-cache-memory-mib"
+          batchChangeMemoryBytesParameterId: "batch-change-memory-bytes"
+    executionCapabilities:
+      supportedParallelShapes: ["MODEL_PARALLEL_SHAPE_ONE"]
+    requestKinds: ["INFERENCE_REQUEST_KIND_CHAT"]
+    thinking:
+      effort:
+        levels:
+          - { level: "THINKING_LEVEL_LOW", value: "low" }
+          - { level: "THINKING_LEVEL_MEDIUM", value: "medium" }
+          - { level: "THINKING_LEVEL_HIGH", value: "high" }
+          - { level: "THINKING_LEVEL_XHIGH", value: "xhigh" }
+    inputCapabilities:
+      supportedModalities: ["MODEL_INPUT_MODALITY_TEXT"]
 profiles:
   - profileId: "nvfp4"
     displayName: "Meta NVFP4"
@@ -999,6 +1115,20 @@ profiles:
     # oMLX's total context is always the parallel requests times the context per request.
     engineParameterVisibilityOverrides:
       - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
+  - profileId: "omlx-oq4e"
+    displayName: "MLX oQ4e on oMLX"
+    description: "Runs oMLX's 4-bit weights through oMLX on a Mac with macOS 26 or later. Text only."
+    configurationIds: ["omlx-oq4e-apple"]
+    defaultModelArtifactBindingId: "mlx-oq4e"
+    engineParameterDefaults:
+      values:
+        - parameterId: "prompt-cache-memory-mib"
+          unsignedInteger: "2048"
+    # oMLX's total context is always the parallel requests times the context per request.
+    engineParameterVisibilityOverrides:
+      - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
+intelligence:
+  overall: 37
 license:
   id: Apache-2.0
   termsUrl: https://www.apache.org/licenses/LICENSE-2.0

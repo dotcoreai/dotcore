@@ -6,9 +6,13 @@ hardwareClassId: "nvidia-dedicated"
 useCases:
   - useCase: "USE_CASE_CODING"
     entries:
-      # Basalt runs on RTX 5090 and RTX PRO 6000 cards only, with part of its experts in host memory.
-      # Leads coding for its agentic benchmark results; Qwen3.8 27B follows. The context is the largest
-      # that starts on an idle RTX 5090 reading with 64 GiB of host memory.
+      # Glimmer 1.5 on vLLM leads coding; its 1M maximum context starts on an idle RTX 5090.
+      - modelId: "muse-glimmer-1-5-30b"
+        profileId: "nvfp4"
+        contextTokensPerRequest: 1048576
+      # Qwen4 on Basalt runs on RTX 5090 and RTX PRO 6000 cards, with part of its experts in host
+      # memory. It follows Glimmer in coding; Qwen3.8 27B follows. The context is the largest that
+      # starts on an idle RTX 5090 reading with 64 GiB of host memory.
       - modelId: "qwen4-35b-a3b"
         profileId: "basalt-nvfp4"
         contextTokensPerRequest: 883712
@@ -39,6 +43,9 @@ useCases:
     entries:
       - modelId: "qwen3-8-27b"
         profileId: "ninfer-nvfp4"
+        contextTokensPerRequest: 32768
+      - modelId: "muse-glimmer-1-5-30b"
+        profileId: "nvfp4"
         contextTokensPerRequest: 32768
       - modelId: "qwen4-35b-a3b"
         profileId: "basalt-nvfp4"

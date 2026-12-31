@@ -5,6 +5,16 @@ hardwareClassId: "apple"
 useCases:
   - useCase: "USE_CASE_CODING"
     entries:
+      - modelId: "muse-glimmer-1-5-30b"
+        profileId: "omlx-oq4e"
+        contextTokensPerRequest: 211968
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "64000000000"
+      - modelId: "qwen4-35b-a3b"
+        profileId: "q4-xl"
+        contextTokensPerRequest: 169984
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "64000000000"
       - modelId: "qwen3-8-27b"
         profileId: "q5-xl"
         contextTokensPerRequest: 245760
@@ -27,6 +37,16 @@ useCases:
     entries:
       - modelId: "qwen3-8-27b"
         profileId: "q5-xl"
+        contextTokensPerRequest: 32768
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "64000000000"
+      - modelId: "muse-glimmer-1-5-30b"
+        profileId: "omlx-oq4e"
+        contextTokensPerRequest: 32768
+        hardwareRequirements:
+          minimumSystemMemoryBytes: "64000000000"
+      - modelId: "qwen4-35b-a3b"
+        profileId: "q4-xl"
         contextTokensPerRequest: 32768
         hardwareRequirements:
           minimumSystemMemoryBytes: "64000000000"
