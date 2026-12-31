@@ -342,6 +342,7 @@ export function modelDeployRequests(
           estimate?.derivedEngineParameterValues?.values,
         ),
         overcommit: response.overcommit?.consequence,
+        sharedContextContention: response.sharedContextContention,
         placementPreview: response.placementPreview,
         totalContextBound: contextFieldBound(response.totalContextBound),
       };

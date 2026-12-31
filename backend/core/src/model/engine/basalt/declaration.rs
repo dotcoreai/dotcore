@@ -1039,6 +1039,76 @@ mod tests {
     }
 
     #[test]
+    fn mistral5_sizes_the_request_cap_without_reserving_a_total() {
+        let sizing = r#"        evidence: { level: FITTED, engineReleaseId: "basalt-0-12-0", date: "2026-12-30" }
+        bindingSizing:
+          - bindingId: "fixture-basalt-pack"
+    sizing:
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: "1000000000 + 6544 * ${context-per-request}"
+        hostMemory:
+          unit: bytes
+          equation: "100000000 + 4096 * ${parallel-requests} + 1048576 * ${conversation-cache-mib}"
+"#;
+        let load = |mark: &str| {
+            crate::model::engine::test_support::basalt::mistral5_catalog_with_sizing(
+                "basalt-0-12-0",
+                mark,
+            )
+            .unwrap()
+        };
+        let previous = load(&sizing.replace("basalt-0-12-0", "basalt-previous"));
+        assert!(!previous.shares_sizing(
+            "fixture-basalt-model",
+            "basalt-nvidia",
+            "basalt-previous",
+            "basalt-0-12-0"
+        ));
+        assert!(matches!(
+            launch(
+                &previous,
+                Some(MemoryMode::ByContext),
+                &[],
+                MemoryArchitecture::Unified
+            ),
+            Err(ModelLaunchResolutionError::ByContextUnsupported)
+        ));
+        let implicit = launch(&previous, None, &[], MemoryArchitecture::Unified).unwrap();
+        assert_eq!(implicit.memory_mode, Some(MemoryMode::FullGpu.to_proto()));
+
+        let catalog = load(sizing);
+        let run = |mode, values: &[(&str, u64)]| {
+            launch(&catalog, mode, values, MemoryArchitecture::Unified)
+        };
+        let default = run(None, &[]).unwrap();
+        assert_eq!(default.memory_mode, Some(MemoryMode::FullGpu.to_proto()));
+        assert_eq!(launch_argv(&default)[10], "262144");
+        let by_context = run(Some(MemoryMode::ByContext), &[]).unwrap();
+        assert_eq!(launch_argv(&by_context)[10], "32768");
+        let solo = run(Some(MemoryMode::ByContext), &[("parallel-requests", 1)]).unwrap();
+        assert!(!crate::model::engine::started_context::shared_context_contention(&solo));
+        let sized = run(
+            Some(MemoryMode::ByContext),
+            &[(CONTEXT_PER_REQUEST_PARAMETER_ID, 65_536)],
+        )
+        .unwrap();
+        let sizing = sized.sizing.as_ref().unwrap();
+        assert_eq!(
+            sizing.accelerator_memory_bytes,
+            Some(1_000_000_000 + 6544 * 65_536)
+        );
+        assert!(sizing.claim_while_running && !sizing.whole_pool_claim);
+        assert_eq!(
+            launch_argv(&sized)[9..13],
+            ["--max-context", "65536", "--max-running", "4"]
+        );
+        assert!(crate::model::engine::started_context::shared_context_contention(&sized));
+        assert!(run(None, &[(TOTAL_CONTEXT_PARAMETER_ID, 131_072)]).is_err());
+    }
+
+    #[test]
     fn mistral5_only_launches_with_a_whole_pool_claim_on_the_general_release() {
         for id in ["basalt-0-7-3", "basalt-0-11-0", "basalt-0-12-0"] {
             let loaded = mistral5_catalog(id);

@@ -123,7 +123,11 @@ impl EngineDefinition for Basalt {
         fixed.is_some_and(|fixed| fixed.mistral5_pack)
     }
 
-    // Full GPU can grow after readiness, so its initial allocation is not sizing evidence.
+    // Shared pages are backed as conversations grow, even with an explicit request cap.
+    fn grows_after_ready(&self, settings: EngineSettings<'_>) -> bool {
+        self.request_cap_only(settings)
+    }
+
     fn grows_after_ready_in_full_gpu(&self) -> bool {
         true
     }

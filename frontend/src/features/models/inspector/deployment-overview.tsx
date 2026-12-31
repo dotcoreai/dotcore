@@ -25,7 +25,10 @@ import {
   type RouteMention,
   RouteMentions,
 } from "@/features/deployments/panel-mention";
-import { startedBelowResolvedMessage } from "@/features/models/runtime/context-answers";
+import {
+  sharedContextWarning,
+  startedBelowResolvedMessage,
+} from "@/features/models/runtime/context-answers";
 import { deploymentSpeculativeLabel } from "@/features/models/runtime/deployment-speculative";
 import {
   CONTEXT_PER_REQUEST_PARAMETER_ID,
@@ -241,6 +244,7 @@ export function DeploymentOverview({
             {(startedPerRequest ?? contextPerRequest) === undefined ? null : (
               <ContextDetail
                 label="Context per request"
+                message={started?.sharedContextContention ? sharedContextWarning : undefined}
                 tokens={startedPerRequest ?? contextPerRequest!}
               />
             )}

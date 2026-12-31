@@ -651,6 +651,13 @@ impl Catalog {
         else {
             return SizingStatus::NotSized;
         };
+        if record.engine_release_id != engine_release_id
+            && self
+                .model_configuration(model_id, configuration_id)
+                .is_some_and(sizes_request_cap)
+        {
+            return SizingStatus::NotSized;
+        }
         // Sizing compiles only for a configuration whose engine line the catalog holds.
         let Some(line) = self.configuration_line(model_id, configuration_id) else {
             return SizingStatus::NotSized;
@@ -674,6 +681,12 @@ impl Catalog {
         engine_release_id: &str,
         other_engine_release_id: &str,
     ) -> bool {
+        if self
+            .model_configuration(model_id, configuration_id)
+            .is_some_and(sizes_request_cap)
+        {
+            return engine_release_id == other_engine_release_id;
+        }
         engine_release_id == other_engine_release_id
             || self
                 .configuration_line(model_id, configuration_id)
@@ -1671,6 +1684,17 @@ fn quoted_list(ids: &[String]) -> String {
         .map(|id| format!("{id:?}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Whether sizing varies the request cap instead of a configurable total.
+/// These packs need measurements from the exact release whose sharing policy they use.
+fn sizes_request_cap(configuration: &ModelEngineConfiguration) -> bool {
+    use dotcore_proto::dotcore::engine::v1::engine_model_configuration::Configuration;
+
+    matches!(
+        configuration.engine_configuration.as_ref().and_then(|engine| engine.configuration.as_ref()),
+        Some(Configuration::Basalt(pack)) if pack.fixed_settings.as_ref().is_some_and(|fixed| fixed.mistral5_pack)
+    )
 }
 
 #[cfg(test)]

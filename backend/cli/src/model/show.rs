@@ -88,6 +88,7 @@ struct Details {
     total_context: String,
     context_per_request: String,
     overcommit: String,
+    shared_context: &'static str,
     advisory: String,
     progress: String,
     failure: String,
@@ -199,6 +200,11 @@ impl Details {
                     .and_then(|started| started.context_tokens_per_request)
                     .or_else(|| sharing_site.and_then(|observed| observed.context_per_request)),
             ),
+            shared_context: if started.is_some_and(|started| started.shared_context_contention) {
+                super::context::SHARED_CONTEXT_WARNING
+            } else {
+                ""
+            },
             overcommit: started
                 .and_then(|started| started.overcommit.as_ref())
                 .and_then(overcommit_label)
@@ -248,6 +254,7 @@ impl Details {
             ("total context", &self.total_context),
             ("context per request", &self.context_per_request),
             ("overcommitted", &self.overcommit),
+            ("shared context", self.shared_context),
             ("advisory", &self.advisory),
             ("progress", &self.progress),
             ("failure", &self.failure),

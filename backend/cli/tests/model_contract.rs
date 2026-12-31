@@ -183,6 +183,7 @@ fn show_prints_the_memory_mode_the_claim_and_the_started_context() {
         ..ResolvedSizing::default()
     });
     deployment.started_context = Some(StartedContext {
+        shared_context_contention: false,
         total_context_tokens: Some(65_536),
         context_tokens_per_request: Some(65_536),
         overcommit: Some(ContextOvercommit {

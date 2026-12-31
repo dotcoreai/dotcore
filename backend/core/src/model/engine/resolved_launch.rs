@@ -643,7 +643,7 @@ pub(crate) fn validate_resolved_local_snapshot(
         values,
         &engine_release,
         &local.profile_id,
-        &memory_mode.may_leave_to_engine(schema),
+        &memory_mode.may_leave_to_engine(schema, super::context::request_cap_only(local)),
         &mut parameter_errors,
     );
     if parameter_errors.into_iter().next().is_some() {

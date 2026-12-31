@@ -37,6 +37,8 @@ artifacts:
 configurations:
   - configurationId: "basalt-nvidia-gb10"
     engineLineId: "basalt"
+    # CHECK(https://github.com/jesdga95/basalt/pull/5419): in a stable release -> recheck
+    # how much context parallel requests can share on GB10 and measure peak memory under load.
     fullGpuDefaultContextTokensPerRequest: 1048576
     # Host and accelerator share one pool. The engine places experts itself and does not
     # support a positive token count for host-resident context on this pack.
@@ -46,10 +48,51 @@ configurations:
         modelArtifactId: "basalt-mxfp4"
     hardwareSupport:
       - hardwareClassId: "nvidia-gb10"
-        # One shared weight floor, rounded up from 59,214,119,810 bytes. Not an estimate.
+        # One unified pool at the by-context defaults: two slots, 32,768 tokens, MTP on.
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "60000000000"
-          minimumSystemMemoryBytes: "60000000000"
+          minimumSystemMemoryBytes: "65081326720"
+        bindingSizing:
+          - bindingId: "basalt-mxfp4"
+            evidence: { level: FITTED, engineReleaseId: "basalt-0-12-0", date: "2026-12-30" }
+            parameters:
+              baseAccelBytes: 56580000000
+              baseHostBytes: 2890000000
+    # Fit the unified peak under load, not the smaller allocation at startup. With two slots,
+    # the measured slopes were 6,760 bytes per token with drafting (32K to 64K) and 5,533
+    # without (32K to 128K). The host term takes part of each slope. The allowances cover
+    # transient buffers and slot state that becomes resident as more requests run.
+    sizing:
+      bindingParameters: ["baseAccelBytes", "baseHostBytes"]
+      parameters:
+        slotBytes: 67108864
+        mtpBytes: 1940000000
+        bytesPerToken: 5448
+        draftBytesPerToken: 6664
+        hostBytesPerSlot: 100663296
+        hostBytesPerToken: 128
+        visionHostBytes: 3400000000
+      estimates:
+        # The shared pool backs one window of cells. Both eight-bit formats have the
+        # same layout. Any nonzero draft count brings in the draft layer and its cells.
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseAccelBytes} + ${slotBytes} * ${parallel-requests}
+            + if(${options.mtp.token-count} > 0, ${mtpBytes} + ${draftBytesPerToken} * ${context-per-request},
+            ${bytesPerToken} * ${context-per-request})
+          allowance: >-
+            1024 * MiB + 128 * MiB * ${parallel-requests} + if(${options.vision.enabled}, 2048 * MiB, 0)
+        # Parked running requests are outside the idle conversation cache. Allow one
+        # copy per slot at the wider cell layout, not another accelerator window.
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${baseHostBytes} + ${hostBytesPerSlot} * ${parallel-requests}
+            + ${hostBytesPerToken} * ${context-per-request}
+            + if(${options.vision.enabled}, ${visionHostBytes}, 0)
+          allowance: >-
+            1024 * MiB + ${conversation-cache-mib} * MiB
+            + ${parallel-requests} * (128 * MiB + 6544 * ${context-per-request})
     engineConfiguration:
       engineKind: "ENGINE_KIND_BASALT"
       basalt:
@@ -123,7 +166,7 @@ configurations:
 profiles:
   - profileId: "basalt-mxfp4"
     displayName: "MXFP4 on Basalt"
-    description: "Runs on NVIDIA GB10 in full GPU mode. Requests share context memory without a guaranteed total."
+    description: "Defaults to full GPU on NVIDIA GB10. By context, choose a limit per request. Parallel requests share memory in either mode."
     configurationIds: ["basalt-nvidia-gb10"]
     defaultModelArtifactBindingId: "basalt-mxfp4"
     engineParameterDefaults: {}

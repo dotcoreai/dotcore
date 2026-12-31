@@ -63,8 +63,15 @@ impl MemoryMode {
 
     /// Parameters the mode may leave unset for the engine to set: the ones it leaves to the
     /// engine and, in full GPU, the context per request, none by context.
-    pub(crate) fn may_leave_to_engine(self, schema: &EngineParameterSchema) -> Vec<&str> {
+    pub(crate) fn may_leave_to_engine(
+        self,
+        schema: &EngineParameterSchema,
+        request_cap_only: bool,
+    ) -> Vec<&str> {
         let mut parameters = self.engine_decided(schema);
+        if request_cap_only && self == Self::ByContext {
+            parameters.push(TOTAL_CONTEXT_PARAMETER_ID);
+        }
         if self == Self::FullGpu {
             parameters.push(CONTEXT_PER_REQUEST_PARAMETER_ID);
         }

@@ -626,6 +626,9 @@ fn one_request_configuration(
             .unwrap_or_default(),
     );
     let context_tokens = unsigned_parameter_value(&values, CONTEXT_PER_REQUEST_PARAMETER_ID)?;
+    if declarations.context.request_cap_only {
+        return None;
+    }
     let total_context = smallest_serving_total(declarations, &values, context_tokens)?;
     let mut configuration = configuration.clone();
     let values = configuration
@@ -690,6 +693,8 @@ pub(crate) fn configuration_largest_contexts(
 /// The largest context values whose estimate fits a target's free memory less a headroom.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LargestContexts {
+    /// Largest fitting request cap on a path without an aggregate guarantee.
+    request_cap: Option<u64>,
     /// Largest total context at the configuration's context per request, in tokens.
     pub(crate) total_context_tokens: Option<u64>,
 
@@ -714,8 +719,13 @@ fn largest_contexts(
     selected_target: &SelectedTargetCapabilities,
     minimums: Option<&HardwareRequirements>,
 ) -> LargestContexts {
-    let total_context_tokens =
-        largest_fitting_total_context(catalog, base, selected_target, minimums);
+    if base.declarations.context.request_cap_only {
+        return LargestContexts {
+            request_cap: largest_fitting_context(catalog, base, selected_target, minimums),
+            ..Default::default()
+        };
+    }
+    let total_context_tokens = largest_fitting_context(catalog, base, selected_target, minimums);
     let supplied_context_per_request = base
         .configuration
         .engine_parameter_values
@@ -727,9 +737,7 @@ fn largest_contexts(
         ..*base
     };
     let floating_total_context_tokens = match supplied_context_per_request {
-        Some(_) => {
-            largest_fitting_total_context(catalog, &floating_base, selected_target, minimums)
-        }
+        Some(_) => largest_fitting_context(catalog, &floating_base, selected_target, minimums),
         None => total_context_tokens,
     };
     let all_at_once_context_tokens_per_request =
@@ -746,6 +754,7 @@ fn largest_contexts(
         total_context_tokens,
         all_at_once_context_tokens_per_request,
         floating_total_context_tokens,
+        request_cap: None,
     }
 }
 
@@ -870,6 +879,10 @@ fn starting_context_on_target(
             .unwrap_or_default(),
     );
     let behavior = declarations.context.behavior();
+    // A starting total would be sent back as an unsupported operator setting.
+    if declarations.context.request_cap_only {
+        return None;
+    }
     let requested = StartingContextRequest {
         context_tokens_per_request: unsigned_parameter_value(
             &values,
@@ -903,7 +916,7 @@ fn starting_context_on_target(
 /// target's free memory is unknown, the target is below one of the declared `minimums`, nothing
 /// fits, or nothing bounds it: memory never binds and neither the engine nor a derived value
 /// declares a maximum.
-fn largest_fitting_total_context(
+fn largest_fitting_context(
     catalog: &Catalog,
     base: &ContextFitBase<'_>,
     selected_target: &SelectedTargetCapabilities,
@@ -937,6 +950,19 @@ fn largest_fitting_total_context(
             Err(error) => Err(ContextProbeError::Evaluation(error)),
         }
     };
+    if base.declarations.context.request_cap_only {
+        return solve_request_cap(
+            &base.declarations.context,
+            schema,
+            values.unwrap_or(&ParameterValues::default()),
+            capacity,
+            minimums,
+            Policy::FREE_NOW,
+            evaluate,
+        )
+        .ok()
+        .flatten();
+    }
     match solve_total_context(
         &base.declarations.context,
         schema,
@@ -959,6 +985,52 @@ pub(crate) enum ContextProbeError<E> {
     Evaluation(E),
 }
 
+/// Finds the largest fitting request cap for a shared pool with no aggregate setting.
+/// Each probe evaluates the loaded estimate at the selected parallel count.
+pub(crate) fn solve_request_cap<E>(
+    context: &EngineContext,
+    schema: &EngineParameterSchema,
+    values: &ParameterValues,
+    capacity: &TargetCapacity,
+    minimums: Option<&HardwareRequirements>,
+    policy: Policy,
+    evaluate: impl Fn(ParameterValues) -> Result<(Estimate, ParameterValues), ContextProbeError<E>>,
+) -> Result<Option<u64>, E> {
+    let Some(range) = unsigned_parameter_range(schema, CONTEXT_PER_REQUEST_PARAMETER_ID) else {
+        return Ok(None);
+    };
+    let mut low = range.minimum;
+    let mut high = context
+        .maximum_context_tokens()
+        .min(range.maximum.unwrap_or(u64::MAX));
+    let mut best = None;
+    while low <= high {
+        let cap = low + (high - low) / 2;
+        let mut probe = values.clone();
+        set_unsigned_value(&mut probe, CONTEXT_PER_REQUEST_PARAMETER_ID, cap);
+        let fits = match evaluate(probe) {
+            Ok((estimate, _)) => {
+                fit(
+                    demand(&estimate, capacity).as_ref(),
+                    capacity,
+                    minimums,
+                    policy,
+                ) == MemoryFit::Fits
+            }
+            Err(ContextProbeError::DerivedOutOfRange) => false,
+            Err(ContextProbeError::Evaluation(error)) => return Err(error),
+        };
+        if fits {
+            best = Some(cap);
+            low = cap + 1;
+        } else if cap == 0 {
+            break;
+        } else {
+            high = cap - 1;
+        }
+    }
+    Ok(best)
+}
 /// Finds the rounded total accepted by the engine under a capacity policy and a supplied estimator.
 /// The estimator receives the validated base values with only the total changed, before derivation.
 pub(crate) fn solve_total_context<E>(
@@ -1147,7 +1219,7 @@ fn profile_defaults(
             "profile defaults don't resolve for sizing"
         );
     };
-    let defaults = apply_profile_defaults(
+    let mut defaults = apply_profile_defaults(
         catalog,
         &model_id,
         &profile.profile_id,
@@ -1155,7 +1227,7 @@ fn profile_defaults(
     )
     .map_err(|error| log(anyhow::Error::new(error)))
     .ok()?;
-    let declarations = catalog
+    let declarations: Vec<SizingDeclarations> = catalog
         .local_model_declarations(
             &model_id,
             &profile.profile_id,
@@ -1166,6 +1238,14 @@ fn profile_defaults(
         .and_then(|variants| variants.into_iter().map(SizingDeclarations::new).collect())
         .map_err(log)
         .ok()?;
+    // The profile previews the implicit launch cap, even when we price it by context.
+    let context = &declarations.first()?.context;
+    if context.request_cap_only {
+        let values = defaults.engine_parameter_values.get_or_insert_default();
+        let derived = context.full_gpu_context_values(values);
+        values.values.extend(derived);
+        defaults.memory_mode = Some(MemoryMode::ByContext.to_proto());
+    }
     Some((defaults, declarations))
 }
 
@@ -1192,6 +1272,9 @@ fn with_scenario_values(
         .engine_parameter_values
         .get_or_insert_with(ParameterValues::default);
     if let Some(total_context_tokens) = scenario.total_context_tokens() {
+        if declarations.context.request_cap_only {
+            return Some(Err(SizingScenarioUnsupportedReason::ParameterOutOfRange));
+        }
         set_unsigned_value(values, TOTAL_CONTEXT_PARAMETER_ID, total_context_tokens);
     }
     if let Some(context_tokens) = scenario.context_tokens_per_request() {

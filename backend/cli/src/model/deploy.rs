@@ -12,12 +12,13 @@
 use std::io::{self, Write};
 
 use clap::Args;
+use dotcore_catalog::typed_parameters::canonical_text;
 use dotcore_proto::dotcore::{
     catalog::v1::ParameterValues,
     model::v1::{
-        CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest,
+        CreateLocalModelDeploymentRequest, CreateModelDeploymentRequest, DeploymentMemoryMode,
         EstimateLocalModelResourcesResponse, LocalModelDeploymentAdvisory, ModelDeployment,
-        create_model_deployment_request,
+        create_model_deployment_request, deployment_memory_mode::Mode,
     },
 };
 use serde::Serialize;
@@ -76,10 +77,13 @@ pub struct ModelDeployArgs {
     #[arg(long, value_name = "RELEASE")]
     engine_release: Option<String>,
 
-    /// Let the engine size itself to the whole memory pool. Without it the server picks the
-    /// mode; the dry run says which.
+    /// Let the engine size itself to the whole memory pool.
     #[arg(long)]
     full_gpu: bool,
+
+    /// Size memory by context instead of using the server's default mode.
+    #[arg(long, conflicts_with = "full_gpu")]
+    by_context: bool,
 
     /// Display name of the deployment.
     #[arg(long)]
@@ -114,6 +118,19 @@ pub struct ModelDeployArgs {
     manager: ManagerArgs,
 }
 
+impl ModelDeployArgs {
+    fn memory_mode(&self) -> Option<DeploymentMemoryMode> {
+        let mode = if self.by_context {
+            Mode::ByContext(Default::default())
+        } else if self.full_gpu {
+            Mode::FullGpu(Default::default())
+        } else {
+            return None;
+        };
+        Some(DeploymentMemoryMode { mode: Some(mode) })
+    }
+}
+
 /// Deploys step by step on a terminal, else the starting values, or reports their estimate on a
 /// dry run.
 pub(crate) async fn model_deploy(
@@ -126,6 +143,7 @@ pub(crate) async fn model_deploy(
             &manager,
             open_terminal().as_mut(),
             WizardDefaults {
+                memory_mode: arguments.memory_mode(),
                 model: arguments.model,
                 profile: arguments.profile,
                 node: arguments.node,
@@ -138,7 +156,6 @@ pub(crate) async fn model_deploy(
                     .map_err(call_failed(DeploymentGroup::Model, "read sign-in status"))?,
                 allow_anonymous: arguments.allow_anonymous,
                 settings: arguments.settings,
-                full_gpu: arguments.full_gpu,
                 engine_release: arguments.engine_release,
             },
         )
@@ -292,7 +309,7 @@ async fn starting_selection(
     if arguments.route.is_some() {
         payload.route.clone_from(&arguments.route);
     }
-    payload.full_gpu = arguments.full_gpu;
+    payload.memory_mode = arguments.memory_mode();
     // The release comes first: the parameters the overrides name are the chosen release's.
     if let Some(release) = &arguments.engine_release {
         payload.engine_release = override_of(site, &selection, &payload, release).await?;
@@ -398,7 +415,12 @@ fn report_dry_run(
         .iter()
         .flat_map(|entry| entry.derived_engine_parameter_values.iter())
         .flat_map(|values: &ParameterValues| values.values.iter())
-        .map(|value| value.parameter_id.clone())
+        .filter_map(|value| {
+            Some((
+                value.parameter_id.as_str(),
+                canonical_text(value.value.as_ref()?),
+            ))
+        })
         .collect::<Vec<_>>();
     let advisories = selection
         .advisories
@@ -410,7 +432,7 @@ fn report_dry_run(
     if format == OutputFormat::Yaml {
         write_yaml(&DryRunDocument {
             request: create_request(selection, payload)?,
-            derived,
+            derived: derived.iter().map(|(id, _)| (*id).to_owned()).collect(),
             estimate: &estimate,
             advisories,
         })?;
@@ -420,7 +442,8 @@ fn report_dry_run(
         messages.extend(parameter_table(
             selection,
             payload,
-            engine_decided(&estimate, payload.full_gpu),
+            engine_decided(&estimate, payload.memory_mode.as_ref()),
+            &derived,
         ));
         present(&messages)?;
     }
@@ -436,6 +459,7 @@ fn parameter_table(
     selection: &Selection,
     payload: &ModelPayload,
     engine_decided: &[String],
+    derived: &[(&str, String)],
 ) -> Vec<Message> {
     let view = ParameterView::new(
         &selection.model,
@@ -465,7 +489,7 @@ fn parameter_table(
             };
             vec![
                 key,
-                parameter_value(parameter, set),
+                parameter_value(parameter, set, derived),
                 parameter_accepts(parameter),
             ]
         })
@@ -483,17 +507,23 @@ fn parameter_table(
     ]
 }
 
-/// The value a parameter would take: the override, else its starting value.
-fn parameter_value(parameter: &ViewParameter, set: Option<&PlainValue>) -> String {
+/// Explicit values take precedence over mode-specific defaults returned by the server.
+fn parameter_value(
+    parameter: &ViewParameter,
+    set: Option<&PlainValue>,
+    derived: &[(&str, String)],
+) -> String {
     match set {
         Some(PlainValue::Boolean(value)) => value.to_string(),
         Some(PlainValue::Number(value)) => value.to_string(),
         Some(PlainValue::Text(text)) => text.clone(),
         None if parameter.secret => "secret".to_owned(),
         None if parameter.follows => "follows".to_owned(),
-        None => parameter
-            .starting
-            .clone()
+        None => derived
+            .iter()
+            .find(|(id, _)| *id == parameter.key)
+            .map(|(_, text)| text.clone())
+            .or_else(|| parameter.starting.clone())
             .unwrap_or_else(|| "unset".to_owned()),
     }
 }
@@ -531,7 +561,7 @@ fn dry_run_messages(
         Some(MemoryFit::Exceeds) => Message::Warning(format!("{place} exceeds the free memory")),
         _ => Message::Info(format!("{place}: fit unknown")),
     }];
-    messages.extend(memory_mode_line(estimate, payload.full_gpu));
+    messages.extend(memory_mode_line(estimate, payload.memory_mode.as_ref()));
     messages.extend(memory_block(estimate));
     messages.extend(release_messages(estimate));
     messages.extend(

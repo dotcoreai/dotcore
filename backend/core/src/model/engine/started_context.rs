@@ -97,6 +97,10 @@ pub(crate) fn merge_startup_figures(
     }
 }
 
+/// Whether parallel requests compete for context without a reported pool size.
+pub(crate) fn shared_context_contention(snapshot: &ResolvedLocalModelDeploymentSnapshot) -> bool {
+    super::context::request_cap_only(snapshot) && context_values(snapshot).parallel_requests > 1
+}
 /// What the engine does when its active requests fill the context it `started` with, when that
 /// total is below the derived total of the started context per request at the deployment's parallel
 /// requests; none when it isn't overcommitted or the snapshot's context behavior can't be read.
@@ -282,6 +286,7 @@ fn started_context(
                 )
             })
         }),
+        shared_context_contention: false,
         overcommit: None,
     }))
 }
@@ -814,6 +819,7 @@ mod tests {
         StartedContext {
             total_context_tokens: Some(total),
             context_tokens_per_request: Some(per_request),
+            shared_context_contention: false,
             overcommit: None,
         }
     }

@@ -25,8 +25,9 @@
    * For dense packs such as Glimmer, check the KV precisions, embedded DFlash 2, optional vision,
      and started-context reporting in both memory modes. The dense path does not take expert cache
      settings. Use the [adapter and release declarations](../AGENTS.md) for flags and limits.
-   * For packs with routed experts, check that by context still reserves each request's whole
-     context and caps the cache at the requested expert slots. Recompute `expertSlotBytes` if the
+   * For routed packs, check the [memory mode contract](../../docs/specs/models.md#memory-modes).
+     Test shared pools under concurrent load. Don't require upfront reservation unless the pack
+     promises it. Check configured expert limits where supported. Recompute `expertSlotBytes` if the
      pack or engine slot layout changes; the adapter warns when the reported cache differs.
 2. Add the release's pin folder, keyed like its catalog release. Set `rev` to the full commit SHA
    and `hash` to a placeholder. Run `just image-store <key>` and use the hash from the mismatch.

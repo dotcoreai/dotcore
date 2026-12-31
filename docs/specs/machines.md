@@ -241,6 +241,9 @@ The description a node reports instead of its real hardware.
   model's maximum context, the engine's maximum, the largest fit, or more than the engine can use.
   The context per request is at most the total context the operator set, but its answered bound
   doesn't include that total: clients cap it there. Also answer the derived total for those values.
+- For a shared pool without a total, bound only the request limit by the estimated peak at the
+  selected parallel count. Warn about contention separately from fit. Never infer a total or a
+  limit that every parallel request can reach together.
 - Judge, in one place, whether context values are overcommitted, and the consequence: what the
   engine release's context behavior says a full pool does at the resolved host cache value. Active
   requests failing and requests being recomputed are warnings; requests swapping to host memory

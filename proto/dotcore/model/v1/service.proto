@@ -289,6 +289,9 @@ message EstimateLocalModelResourcesResponse {
   // Present when the configuration's total context is below its derived total, with what the engine then does.
   ContextOvercommit overcommit = 9;
 
+  // Parallel requests share memory without a guaranteed total and may wait, slow down or fail.
+  bool shared_context_contention = 11;
+
   // The memory modes the configuration offers on the placement's target and the one the server picks; absent without a placement.
   MemoryModes memory_modes = 10;
 }

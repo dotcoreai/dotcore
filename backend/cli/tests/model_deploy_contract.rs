@@ -986,6 +986,33 @@ fn deploy_shows_the_reason_the_server_rejects_a_value() {
 }
 
 #[test]
+fn dry_run_table_uses_the_request_cap_resolved_for_the_selected_mode() {
+    let mut state = deploy_site();
+    state.catalog.estimate.hardware_class_estimates = vec![HardwareClassResourceEstimate {
+        hardware_class_id: "nvidia".to_owned(),
+        derived_engine_parameter_values: Some(ParameterValues {
+            values: vec![value(
+                "context-per-request",
+                parameter_value::Value::UnsignedInteger(16_384),
+            )],
+        }),
+        ..HardwareClassResourceEstimate::default()
+    }];
+    let manager = FakeManager::start(state);
+
+    let output = run(&manager, &["deploy", "qwen", "--dry-run", "--by-context"]);
+
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = text(&output.stdout);
+    assert_eq!(
+        stdout
+            .lines()
+            .find(|line| line.trim_start().starts_with("context-per-request ")),
+        Some("  context-per-request                  16384    4096-262144 tokens")
+    );
+}
+
+#[test]
 fn a_dry_run_reports_an_exceeding_fit_without_creating_and_exits_zero() {
     let mut state = deploy_site();
     state.catalog.estimate.placement_preview = Some(PlacementPreview {
@@ -1141,6 +1168,37 @@ fn a_full_gpu_only_profile_hides_the_parameters_its_offer_leaves_to_the_engine_a
             "Qwen 3.8 27B",
         )]
     );
+}
+
+#[test]
+fn by_context_overrides_the_full_gpu_default_in_preview_and_creation() {
+    let manager = FakeManager::start(modes_site(DeploymentMemoryMode {
+        mode: Some(deployment_memory_mode::Mode::FullGpu(FullGpuMemoryMode {})),
+    }));
+    let preview = run(&manager, &["deploy", "qwen", "--by-context", "--dry-run"]);
+    assert_eq!(preview.status.code(), Some(0));
+    assert_eq!(
+        text(&preview.stdout).lines().nth(1),
+        Some("Memory mode: by context")
+    );
+
+    let output = run(&manager, &["deploy", "qwen", "--by-context", "--yes"]);
+    assert_eq!(output.status.code(), Some(0));
+    let state = manager.state();
+    let Some(create_model_deployment_request::Source::Local(local)) =
+        state.catalog.create_requests[0].source.as_ref()
+    else {
+        panic!("a local create request");
+    };
+    for configuration in [
+        &state.catalog.estimate_requests[0].configuration,
+        &local.configuration,
+    ] {
+        assert_eq!(
+            configuration.as_ref().unwrap().memory_mode,
+            Some(by_context_default())
+        );
+    }
 }
 
 #[test]

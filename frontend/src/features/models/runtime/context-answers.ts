@@ -8,6 +8,12 @@ import {
 import { fieldError, type FieldMessage } from "@/lib/field-message";
 import { formatCompactCount, formatExactTokens, formatQuantity } from "@/lib/format";
 
+export const sharedContextWarning: FieldMessage = {
+  tag: "Shared context",
+  text: "Parallel requests share context memory. Long requests may wait, slow down or fail.",
+  tone: "warning",
+};
+
 /**
  * The largest value one context field can take with the other context values, and what sets it,
  * as the capacity component answers it. Advisory: whether a value launches is the launch

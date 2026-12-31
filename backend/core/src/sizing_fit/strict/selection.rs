@@ -319,11 +319,12 @@ fn select_cell<'a>(
                     let diagnostic = diagnostics
                         .get(&(key_of(key), line.record_id.as_str()))
                         .copied();
-                    chosen.window_verified = diagnostic
-                        .is_some_and(|reading| admit(reading).is_ok())
-                        && memory.scenario.as_ref().is_some_and(|scenario| {
-                            scenario.outcome() == MeasurementOutcome::Finished
-                        });
+                    chosen.window_verified = diagnostic.is_some_and(|reading| {
+                        admit(reading, verified_request_limits(launch)).is_ok()
+                    }) && memory
+                        .scenario
+                        .as_ref()
+                        .is_some_and(|scenario| scenario.outcome() == MeasurementOutcome::Finished);
                     report.observed_scenario = memory.scenario.clone();
                     report.whole_window = memory.peak.clone();
                     scenario_reading(manifest, line, memory, launch, diagnostic)
@@ -536,7 +537,21 @@ fn validate_launch(
             "host_bytes applies only beside dedicated GPUs; unified memory is scored as synchronized_total",
         ));
     }
-    if crate::model::engine::EngineContext::configuration_grows_after_ready(
+    let request_cap_only = crate::model::engine::EngineContext::configuration_request_cap_only(
+        declarations.engine_release.engine_kind,
+        &declarations.configuration,
+    );
+    if request_cap_only {
+        if !matches!(
+            manifest.phase,
+            EvidencePhase::Active | EvidencePhase::Scenario
+        ) || !verified_request_limits(launch)
+        {
+            return Err(Decision::insufficient(
+                "shared context requires a loaded measurement with verified request limit and serving slots",
+            ));
+        }
+    } else if crate::model::engine::EngineContext::configuration_grows_after_ready(
         declarations.engine_release.engine_kind,
         &declarations.configuration,
     ) {
@@ -570,6 +585,50 @@ fn validate_launch(
         }
     }
     Ok(startup_components_only)
+}
+
+/// A request-only observation must match the applied controls, not a hypothetical pool total.
+fn verified_request_limits(launch: &LaunchLine) -> bool {
+    use dotcore_catalog::shared_parameters::{
+        CONTEXT_PER_REQUEST_PARAMETER_ID, PARALLEL_REQUESTS_PARAMETER_ID,
+        TOTAL_CONTEXT_PARAMETER_ID,
+    };
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        ContextValueSource, parameter_value::Value,
+    };
+
+    let Some(inputs) = &launch.inputs else {
+        return false;
+    };
+    let Some(started) = launch
+        .startup
+        .as_ref()
+        .and_then(|startup| startup.started_context.as_ref())
+    else {
+        return false;
+    };
+    let requested = |id: &str| {
+        inputs
+            .engine_parameter_values
+            .iter()
+            .find(|value| value.parameter_id == id)
+            .and_then(|value| match value.value {
+                Some(Value::UnsignedInteger(n)) if n > 0 => Some(n),
+                _ => None,
+            })
+    };
+    let slots = applied_setting(launch.startup.as_ref(), AppliedSetting::BasaltServingSlots);
+    inputs.memory_mode() == MemoryMode::ByContext
+        && !inputs
+            .engine_parameter_values
+            .iter()
+            .any(|v| v.parameter_id == TOTAL_CONTEXT_PARAMETER_ID)
+        && started.total_context_tokens.is_none()
+        && started.per_request_source() == ContextValueSource::EngineReported
+        && started.context_tokens_per_request.is_some()
+        && started.context_tokens_per_request == requested(CONTEXT_PER_REQUEST_PARAMETER_ID)
+        && slots.is_some()
+        && slots == requested(PARALLEL_REQUESTS_PARAMETER_ID)
 }
 
 pub(super) fn applied_setting(startup: Option<&Startup>, setting: AppliedSetting) -> Option<u64> {
@@ -805,7 +864,7 @@ fn scenario_reading<'a>(
 ) -> Result<LaunchReading<'a>, Decision> {
     let diagnostic = diagnostic
         .ok_or_else(|| Decision::insufficient("scenario is not joined to a controlled session"))?;
-    admit(diagnostic).map_err(Decision::insufficient)?;
+    admit(diagnostic, verified_request_limits(launch)).map_err(Decision::insufficient)?;
     let scenario = memory.scenario.as_ref().expect("checked scenario");
     let peak = if manifest.phase == EvidencePhase::Active {
         verified_activity(memory, scenario).map_err(Decision::insufficient)?
@@ -1082,4 +1141,89 @@ fn unique_pool(
         .filter(|pool| pool.quantity() == quantity && pool.gpu_index == index);
     let pool = pools.next()?;
     pools.next().is_none().then_some(pool)
+}
+
+#[cfg(test)]
+mod tests {
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        AppliedUnsigned, BasaltFigures, ContextValueSource, EngineFactSource, LaunchInputs,
+        LaunchLine, MemoryMode, ParameterValue, StartedContext, Startup, parameter_value::Value,
+        startup::EngineFigures,
+    };
+
+    use super::verified_request_limits;
+
+    #[test]
+    fn shared_context_evidence_needs_applied_slots_and_cap_without_a_total() {
+        let parameter = |name: &str, n| ParameterValue {
+            parameter_id: name.into(),
+            value: Some(Value::UnsignedInteger(n)),
+        };
+        let mut launch = LaunchLine {
+            inputs: Some(LaunchInputs {
+                memory_mode: MemoryMode::ByContext.into(),
+                engine_parameter_values: vec![
+                    parameter("parallel-requests", 2),
+                    parameter("context-per-request", 8192),
+                ],
+                ..Default::default()
+            }),
+            startup: Some(Startup {
+                started_context: Some(StartedContext {
+                    context_tokens_per_request: Some(8192),
+                    per_request_source: ContextValueSource::EngineReported.into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(!verified_request_limits(&launch));
+        launch.startup.as_mut().unwrap().engine_figures =
+            Some(EngineFigures::Basalt(BasaltFigures {
+                serving_slots: Some(AppliedUnsigned {
+                    value: Some(2),
+                    source: EngineFactSource::EngineStatus.into(),
+                }),
+                ..Default::default()
+            }));
+        assert!(verified_request_limits(&launch));
+        let depth_qualifies = |tokens, concurrent| {
+            let scenario = super::DevelopmentScenario {
+                observed: Some(dotcore_proto::dotcore::telemetry::record::v1::RequestLoad {
+                    largest_context_tokens: tokens,
+                    most_at_once: concurrent,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            crate::sizing_fit::loaded_request_window(&super::LaunchReading {
+                record_id: "test",
+                key: &super::LaunchKey::default(),
+                launch: &launch,
+                kind: super::ReadingKind::Window,
+                on_launch_line: false,
+                scenario: Some(&scenario),
+                scenario_exclusion: None,
+                reading: Ok(&super::MemoryReading::default()),
+            })
+        };
+        assert!(!depth_qualifies(128, 1));
+        assert!(!depth_qualifies(8192, 2));
+        assert!(depth_qualifies(8191, 1));
+        launch.inputs.as_mut().unwrap().engine_parameter_values[0] =
+            parameter("parallel-requests", 4);
+        assert!(!verified_request_limits(&launch));
+        launch.inputs.as_mut().unwrap().engine_parameter_values[0] =
+            parameter("parallel-requests", 2);
+        launch
+            .startup
+            .as_mut()
+            .unwrap()
+            .started_context
+            .as_mut()
+            .unwrap()
+            .total_context_tokens = Some(16384);
+        assert!(!verified_request_limits(&launch));
+    }
 }

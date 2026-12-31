@@ -184,7 +184,7 @@ impl Draft {
         } else {
             route
         };
-        self.payload.full_gpu = defaults.full_gpu;
+        self.payload.memory_mode = defaults.memory_mode;
         self.payload
             .engine_release
             .clone_from(&defaults.engine_release);
@@ -304,7 +304,9 @@ impl Draft {
     /// the fields leave to the engine.
     pub(super) fn keep(&mut self, estimate: Estimate) {
         if self.engine_decided.is_none() {
-            self.show_parameters(engine_decided(&estimate.1, self.payload.full_gpu).to_vec());
+            self.show_parameters(
+                engine_decided(&estimate.1, self.payload.memory_mode.as_ref()).to_vec(),
+            );
         }
         self.estimates.retain(|(kept, _)| *kept != estimate.0);
         self.estimates.push(estimate);
@@ -499,7 +501,9 @@ impl Draft {
         if self.total_follows {
             words.push("follows the other two".to_owned());
         }
-        if estimate.and_then(overcommit_warning).is_some() {
+        if estimate
+            .is_some_and(|value| value.overcommit.is_some() && overcommit_warning(value).is_some())
+        {
             words.push("overcommitted".to_owned());
         }
         let total = self

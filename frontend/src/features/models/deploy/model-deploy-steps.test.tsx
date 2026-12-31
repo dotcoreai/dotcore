@@ -371,6 +371,26 @@ describe("ModelDeployDialog Settings step", () => {
     expect(screen.getByRole("textbox", { name: "Context per request" })).toHaveValue("96k");
   });
 
+  it("warns about shared memory without a known total and still allows review", async () => {
+    const user = setupUser();
+    renderDialog({
+      initialProfileId: "ninfer-nvfp4",
+      onEstimate: answeringEstimate(runtimeSchemaModel, () => ({
+        sharedContextContention: true,
+      })),
+    });
+    await openAdvancedSettings(user);
+    const name =
+      "Shared context: Parallel requests share context memory. Long requests may wait, slow down or fail.";
+    const tag = await screen.findByRole("button", { name });
+    expect(
+      screen.getByRole("textbox", { name: "Context per request" }).closest("[data-slot=field]"),
+    ).toContainElement(tag);
+    await goToStep(user, "Review & deploy");
+    expect(
+      within(screen.getByRole("region", { name: "Summary" })).getByRole("button", { name }),
+    ).toBeVisible();
+  });
   it("draws an overcommitted total with a warning tag and an amber slider, from the answered consequence", async () => {
     const user = setupUser();
     const overcommit = vi.fn(() => ContextOvercommitConsequence.REQUESTS_RECOMPUTED);

@@ -143,14 +143,15 @@ keeps the result as the deployment's snapshot.
 - Where the engine can't choose context per request in full GPU mode, Dotcore keeps the value
   you set. Otherwise it uses the configuration's full GPU default for context per request.
   Without one, it uses the engine release default capped at the maximum context.
-- Basalt's Mistral 5 packs run only in full GPU. Each request has a context limit, but requests
-  draw from a shared pool as they grow. The engine reports no total context. Dotcore checks the
-  request limit and parallel requests at startup and derives neither a total nor overcommit.
+- Basalt's Mistral 5 packs default to full GPU even when sized. By context requires sizing on
+  the exact release. Both modes set and verify context per request and parallel requests. Neither
+  accepts or reports a total context. Requests share memory as they grow, without a guarantee
+  they can all reach their limits together. Warn about contention, not numeric overcommit.
 - In full GPU, other Basalt expert packs grow a shared context pool into the memory left after the
   expert cache and report its capacity. A dense pack with one parallel request also grows its pool;
   its started total is that request's context. With more parallel requests, a dense pack holds
   enough of its shared pool for each serving slot's full context before it starts.
-- Where Basalt offers by context, it holds each parallel request's whole context from the start.
+- Other Basalt packs running by context hold each parallel request's whole context from the start.
   The total context is the derived total, and any other value is rejected.
 - In full GPU a set context per request caps each request where the engine can cap it while sizing
   its own pool. llama.cpp can't: there it is a floor the pool holds, and no request is capped. A

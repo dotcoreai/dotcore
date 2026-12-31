@@ -41,7 +41,7 @@ use crate::model::lifecycle::ModelLifecycleError;
 use crate::model::realizer::accelerator_memory::deployment_scope;
 use crate::model::{
     current_state::{CurrentStateRepository, retain_start_steps},
-    engine::started_context::{overcommit_message, started_overcommit},
+    engine::started_context::{overcommit_message, shared_context_contention, started_overcommit},
     memory_evidence::{MemoryEvidence, NodeReport, Process, ProjectedDeployment, Reading},
     repository::ModelDeclarationRepository,
 };
@@ -414,6 +414,7 @@ fn project_started_context(
                     _ => None,
                 });
             StartedContext {
+                shared_context_contention: local.is_some_and(shared_context_contention),
                 overcommit: local
                     .and_then(|local| started_overcommit(local, &started))
                     .map(overcommit_message),
@@ -1005,6 +1006,7 @@ mod tests {
         // the by-context deployment resolved 32,768. Four parallel requests can't all hold that
         // context at once, so they are overcommitted, with the engine's consequence; one can.
         let overcommitted = StartedContext {
+            shared_context_contention: false,
             overcommit: Some(overcommit_message(FullPool::ActiveRequestsFail)),
             ..reported_started_context()
         };
@@ -1791,6 +1793,7 @@ mod tests {
         StartedContext {
             total_context_tokens: Some(16_384),
             context_tokens_per_request: Some(16_384),
+            shared_context_contention: false,
             overcommit: None,
         }
     }

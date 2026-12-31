@@ -1047,14 +1047,16 @@ pub(crate) fn evaluate_values(
         .hardware_class
         .hardware_class_id
         .clone();
-    let has_sizing_record = catalog
-        .sizing_record(
-            &selection.model.model_id,
-            &selection.configuration.configuration_id,
-            &hardware_class_id,
-            &selection.binding.binding_id,
-        )
-        .is_some();
+    let sizing_record = catalog.sizing_record(
+        &selection.model.model_id,
+        &selection.configuration.configuration_id,
+        &hardware_class_id,
+        &selection.binding.binding_id,
+    );
+    let has_sizing_record = sizing_record.is_some_and(|record| {
+        !selection.context.request_cap_only
+            || record.engine_release_id == selection.engine_release.engine_release_id
+    });
     let sizing_status = selection_sizing_status(catalog, selection);
     let available = AvailableModes::of(
         selection,
@@ -1065,12 +1067,23 @@ pub(crate) fn evaluate_values(
     let memory_mode = resolve_mode(
         configuration.memory_mode.as_ref(),
         available,
-        sizing_status != SizingStatus::NotSized,
+        !selection.context.request_cap_only && sizing_status != SizingStatus::NotSized,
         engine_parameter_values,
     );
     check_supplied(memory_mode, &schema, engine_parameter_values)
         .map_err(ModelLaunchResolutionError::InvalidParameterValues)?;
     check_available(memory_mode, available)?;
+    if selection.context.request_cap_only
+        && selection
+            .context
+            .values(engine_parameter_values)
+            .total_context
+            .is_some()
+    {
+        return Err(ModelLaunchResolutionError::InvalidParameterValues(
+            anyhow::anyhow!("This configuration accepts context per request, not total context"),
+        ));
+    }
 
     // The derived context values count as derived, and sizing may read them. Where the engine
     // sizes itself, sizing derives nothing.
@@ -1120,13 +1133,14 @@ pub(crate) fn evaluate_values(
         .values
         .extend(derived_engine_parameter_values.values.iter().cloned());
     check_complete(memory_mode, &schema, &complete_values).map_err(sizing_unavailable)?;
+    let optional = memory_mode.may_leave_to_engine(&schema, selection.context.request_cap_only);
     let mut parameter_errors = Vec::new();
     // Only creation completes secrets, after sizing, so previews and placement never need one.
     validate_parameter_values(
         &complete_values,
         &selection.engine_release,
         profile_id,
-        &memory_mode.may_leave_to_engine(&schema),
+        &optional,
         &mut parameter_errors,
     );
     if let Some(error) = parameter_errors.into_iter().next() {
@@ -1173,6 +1187,14 @@ pub(crate) fn evaluate_values(
         }
         (Err(error), None) => return Err(error),
     };
+    let mut memory = memory;
+    if selection.context.request_cap_only && memory_mode == MemoryMode::ByContext {
+        memory.engine_margin_bytes = selection
+            .target_memory
+            .as_ref()
+            .and_then(|target| target.whole_pool_claim.as_ref())
+            .and_then(|claim| claim.margin_bytes);
+    }
     Ok(EvaluatedValues {
         engine_parameter_values: complete_values,
         pre_derivation_parameter_count,
