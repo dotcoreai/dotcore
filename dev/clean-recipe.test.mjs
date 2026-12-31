@@ -61,7 +61,8 @@ printf 'remote %s\\n' "$*" >> "$TEST_CALLS"
 case "$1" in
   hosts) printf '%s\\n' $FAKE_REMOTE_HOSTS; exit "\${FAKE_REMOTE_HOSTS_EXIT:-0}" ;;
   resolve) echo "$2" ;;
-  status) printf 'workspace: /remote/workspace (present)\\nchanges: none\\nlock: free\\nruns: none\\n' ;;
+  status) if test "$2" = "\${FAKE_REMOTE_OFFLINE_HOST:-}"; then echo "ssh: connect to host $2: connection timed out" >&2; exit 1; fi
+          printf 'workspace: /remote/workspace (present)\\nchanges: none\\nlock: free\\nruns: none\\n' ;;
   clean) exit "\${FAKE_REMOTE_CLEAN_EXIT:-0}" ;;
 esac
 `);
@@ -547,13 +548,15 @@ test("clean says nothing about remote hosts when none are configured", async (t)
   assert.equal((await recorded()).filter((call) => call.startsWith("remote ")).length, 0);
 });
 
-test("clean without a terminal lists the configured hosts without reaching them", async (t) => {
+test("clean cleans every remote host without asking and before any local teardown", async (t) => {
   const { recorded, run, site, exists } = await fixture(t);
 
   const cleaned = run(["clean"], remoteEnvironment);
   assert.equal(cleaned.status, 0, cleaned.stderr);
-  assert.match(cleaned.stderr, /remote hosts are configured and were not cleaned: gb10:spark apple:mac; clean them with: just dev::remote::clean/);
-  assert.deepEqual((await recorded()).filter((call) => call.startsWith("remote ")), ["remote hosts"]);
+  assert.doesNotMatch(cleaned.stderr, /remote hosts are configured|Also clean this workspace/);
+  const calls = await recorded();
+  assert.deepEqual(calls.filter((call) => call.startsWith("remote clean")), ["remote clean gb10:spark", "remote clean apple:mac"]);
+  assert.ok(calls.indexOf("remote clean apple:mac") < calls.indexOf("dotc dev workload teardown --all"), calls.join("\n"));
   assert.equal(await exists(site), false);
 });
 
@@ -568,56 +571,61 @@ test("clean with an advance confirmation cleans every remote host before any loc
   assert.equal(await exists(site), false);
 });
 
-test("clean with an advance confirmation stops before any local teardown when the remote clean fails", async (t) => {
-  const { assertIntact, recorded, run } = await fixture(t);
+test("clean reports a failed remote clean and still removes local state", async (t) => {
+  const { recorded, run, site, exists } = await fixture(t);
 
   const cleaned = run(["clean"], { ...remoteEnvironment, DOTCORE_YES: "1", FAKE_REMOTE_CLEAN_EXIT: "1" });
-  assert.equal(cleaned.status, 1);
-  assert.match(cleaned.stderr, /remote clean failed; nothing local was changed/);
-  assert.equal((await recorded()).filter((call) => call.startsWith("dotc ")).length, 0);
-  await assertIntact();
+  assert.equal(cleaned.status, 0, cleaned.stderr);
+  assert.match(cleaned.stderr, /remote clean failed on: gb10:spark apple:mac/);
+  assert.match(cleaned.stderr, /remote clean did not finish; continuing with the local clean/);
+  const calls = await recorded();
+  assert.ok(calls.includes("dotc dev workload teardown --all --yes"), calls.join("\n"));
+  assert.ok(calls.includes(`dotc site delete --site-dir ${site} --preserve-uninitialized-telemetry --yes`), calls.join("\n"));
+  assert.equal(await exists(site), false);
 });
 
-test("clean fails before deleting anything when the configured hosts cannot be listed", async (t) => {
-  const { assertIntact, recorded, run } = await fixture(t);
+test("clean skips an offline remote host, cleans the others and still removes local state", async (t) => {
+  const { recorded, run, site, exists } = await fixture(t);
+
+  const cleaned = run(["clean"], { ...remoteEnvironment, DOTCORE_YES: "1", FAKE_REMOTE_OFFLINE_HOST: "gb10:spark" });
+  assert.equal(cleaned.status, 0, cleaned.stderr);
+  assert.match(cleaned.stderr, /remote clean failed on: gb10:spark/);
+  assert.match(cleaned.stderr, /remote clean did not finish; continuing with the local clean/);
+  const calls = await recorded();
+  assert.deepEqual(calls.filter((call) => call.startsWith("remote clean")), ["remote clean apple:mac"]);
+  assert.ok(calls.some((call) => call.startsWith("dotc dev workload teardown")), calls.join("\n"));
+  assert.equal(await exists(site), false);
+});
+
+test("clean warns and removes local state when the configured hosts cannot be listed", async (t) => {
+  const { recorded, run, site, exists } = await fixture(t);
 
   const cleaned = run(["clean"], { ...remoteEnvironment, FAKE_REMOTE_HOSTS_EXIT: "1", DOTCORE_YES: "1" });
-  assert.equal(cleaned.status, 2);
-  assert.match(cleaned.stderr, /cannot list the configured remote hosts; fix DOTCORE_REMOTE_CONFIG or unset it/);
-  assert.deepEqual(await recorded(), ["remote hosts"]);
-  await assertIntact();
+  assert.equal(cleaned.status, 0, cleaned.stderr);
+  assert.match(cleaned.stderr, /remote clean did not finish; continuing with the local clean/);
+  assert.deepEqual((await recorded()).filter((call) => call.startsWith("remote clean")), []);
+  assert.equal(await exists(site), false);
 });
 
-test("clean in a terminal cleans every remote host after one yes, before any local teardown", needsTerminal, async (t) => {
+test("clean in a terminal cleans every remote host without asking, before any local teardown", needsTerminal, async (t) => {
   const { recorded, runInTerminal, site, exists } = await fixture(t);
 
   const cleaned = runInTerminal("y\n", ["clean"], remoteEnvironment);
   assert.equal(cleaned.status, 0, cleaned.stdout);
-  assert.match(cleaned.stdout, /Remote hosts are configured:\r?\n\* gb10:spark\r?\n\* apple:mac\r?\nAlso clean this workspace from these remote hosts\? Answer no to skip them\. \[y\/N\]/);
-  assert.doesNotMatch(cleaned.stdout, /Clean (gb10:spark|apple:mac)\?/);
+  assert.doesNotMatch(cleaned.stdout, /Remote hosts are configured|Also clean this workspace|Clean (gb10:spark|apple:mac)\?/);
   const calls = await recorded();
   assert.deepEqual(calls.filter((call) => call.startsWith("remote clean")), ["remote clean gb10:spark", "remote clean apple:mac"]);
   assert.ok(calls.indexOf("remote clean apple:mac") < calls.indexOf("dotc dev workload teardown --all"), calls.join("\n"));
   assert.equal(await exists(site), false);
 });
 
-test("clean in a terminal skips the remote hosts after a no or an empty answer", needsTerminal, async (t) => {
-  for (const answer of ["n\ny\ny\ny\n", "\ny\ny\ny\n"]) {
-    const { recorded, runInTerminal, site, exists } = await fixture(t);
-
-    const cleaned = runInTerminal(answer, ["clean"], remoteEnvironment);
-    assert.equal(cleaned.status, 0, cleaned.stdout);
-    assert.deepEqual((await recorded()).filter((call) => call.startsWith("remote ")), ["remote hosts"]);
-    assert.equal(await exists(site), false);
-  }
-});
-
-test("clean stops before any local teardown when the remote clean fails", needsTerminal, async (t) => {
-  const { assertIntact, recorded, runInTerminal } = await fixture(t);
+test("clean in a terminal reports a failed remote clean and still removes local state", needsTerminal, async (t) => {
+  const { recorded, runInTerminal, site, exists } = await fixture(t);
 
   const cleaned = runInTerminal("y\n", ["clean"], { ...remoteEnvironment, FAKE_REMOTE_CLEAN_EXIT: "1" });
-  assert.notEqual(cleaned.status, 0);
-  assert.match(cleaned.stdout, /remote clean failed; nothing local was changed/);
-  assert.equal((await recorded()).filter((call) => call.startsWith("dotc ")).length, 0);
-  await assertIntact();
+  assert.equal(cleaned.status, 0, cleaned.stdout);
+  assert.match(cleaned.stdout, /remote clean failed on: gb10:spark apple:mac/);
+  assert.match(cleaned.stdout, /remote clean did not finish; continuing with the local clean/);
+  assert.ok((await recorded()).some((call) => call.startsWith("dotc dev workload teardown")), cleaned.stdout);
+  assert.equal(await exists(site), false);
 });

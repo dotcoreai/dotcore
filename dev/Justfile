@@ -150,7 +150,7 @@ site-init inference="" applications="" auth="--no-auth":
 site-enable-auth:
   cd .. && dotc site administrator --site-dir "$DOTCORE_SITE_DIR"
 
-# Remove this workspace's development state: workloads, the site, the local worker folder and scratch output. Keeps telemetry from before site initialization. Asks first, offering to stop a running stack and to clean the configured remote hosts too.
+# Remove this workspace's development state: workloads, the site, the local worker folder and scratch output. Keeps telemetry from before site initialization. Asks first, offering to stop a running stack, and also cleans the configured remote hosts, skipping ones that fail.
 [script]
 clean:
   #!/usr/bin/env bash
@@ -212,26 +212,12 @@ clean:
   cd "$workspace_root"
 
   # Remote hosts hold this workspace's copies and workers, and a worker's leave removes its node from the
-  # site, so they are offered first, while the site still exists. DOTCORE_YES=1 answers the question yes in
-  # advance, as it does for every other prompt. The yes covers every listed host, so it is passed down to the
-  # remote clean only, which then does not ask again per host, while the local prompts below still ask.
+  # site, so they are cleaned first, while the site still exists. Each host is cleaned on its own by the
+  # remote clean, which reports failing hosts; a host that is offline or fails does not stop the others or
+  # the local clean below. DOTCORE_YES=1 keeps each host's confirmation from asking, since the local prompts
+  # below still ask.
   if test -n "${DOTCORE_REMOTE_CONFIG:-}"; then
-    remote_hosts="$(just dev::remote::hosts)" || { echo 'cannot list the configured remote hosts; fix DOTCORE_REMOTE_CONFIG or unset it' >&2; exit 2; }
-    clean_remote=0
-    if test "${DOTCORE_YES:-}" = 1; then
-      clean_remote=1
-    elif ! has_terminal; then
-      echo "remote hosts are configured and were not cleaned: $(echo $remote_hosts); clean them with: just dev::remote::clean" >&2
-    else
-      remote_summary=("Remote hosts are configured:")
-      for remote_host in $remote_hosts; do remote_summary+=("* $remote_host"); done
-      if ask_yes_no "Also clean this workspace from these remote hosts? Answer no to skip them." "${remote_summary[@]}"; then
-        clean_remote=1
-      fi
-    fi
-    if test "$clean_remote" = 1; then
-      DOTCORE_YES=1 just dev::remote::clean || { echo 'remote clean failed; nothing local was changed. Fix it, or rerun with DOTCORE_REMOTE_CONFIG unset (or answer no) to skip the remote hosts' >&2; exit 1; }
-    fi
+    DOTCORE_YES=1 just dev::remote::clean || echo 'remote clean did not finish; continuing with the local clean' >&2
   fi
 
   # Workloads outlive the site files, so each command confirms and removes them first. A decline or

@@ -49,4 +49,4 @@ The remote workspace has its own ports, site and settings, made by direnv on the
 
 ## Clean up
 
-`just dev::remote::clean <host>` removes your workspace from a host. Without a host, it does so for every host you configured. `just clean` offers it too.
+`just dev::remote::clean <host>` removes your workspace from a host. Without a host, it does so for every host you configured. `just clean` cleans every configured host too.
