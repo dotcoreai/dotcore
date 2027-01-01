@@ -57,7 +57,7 @@ fn private_descriptor_keeps_desired_views_service_free_with_typed_model_sections
     );
     assert_eq!(
         field_names(message(model, "ModelAssignment")),
-        ["declaration"]
+        ["declaration", "launch_inputs", "redaction"]
     );
     assert!(
         model
@@ -231,10 +231,10 @@ fn application_owner_extends_the_generic_envelope_with_bounded_failure_text_and_
         ]
     );
 
-    // The route id stays in the declaration; the assignment adds only the projected name.
+    // Service inputs and redaction values stay outside the declaration.
     assert_eq!(
         field_names(message(application, "ApplicationAssignment")),
-        ["declaration", "linked_route"]
+        ["declaration", "linked_route", "launch_secrets", "redaction"]
     );
     assert_eq!(
         field_names(message(application, "ApplicationLinkedRouteProjection")),
@@ -340,6 +340,7 @@ fn application_wire_round_trip_keeps_route_projection_pins_and_cleanup_receipt_e
                         "chat".to_owned(),
                     )),
                 }),
+                ..Default::default()
             },
             ApplicationAssignment {
                 declaration: Some(ApplicationDeploymentDeclaration {
@@ -351,6 +352,7 @@ fn application_wire_round_trip_keeps_route_projection_pins_and_cleanup_receipt_e
                         dotcore_proto::google::protobuf::Empty {},
                     )),
                 }),
+                ..Default::default()
             },
         ],
     };

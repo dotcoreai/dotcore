@@ -137,9 +137,10 @@ impl EngineIntegrationRegistry {
     pub(crate) fn translate(
         &self,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
+        custom: &[String],
     ) -> Result<PortableModelLaunchPlan, EngineIntegrationError> {
         let definition = self.snapshot_integration(snapshot)?.definition;
-        definition.translate(snapshot).map_err(|error| {
+        definition.translate(snapshot, custom).map_err(|error| {
             match error.downcast::<CustomArgumentConflict>() {
                 Ok(conflict) => EngineIntegrationError::CustomArgumentConflict(conflict),
                 Err(error) => EngineIntegrationError::Operation(error),
@@ -293,9 +294,48 @@ impl EngineIntegrationRegistry {
         deployment_key: &str,
     ) -> Result<WorkloadSpec, EngineIntegrationError> {
         let definition = self.integration(model.engine.kind)?.definition;
+        use dotcore_proto::dotcore::model::v1::portable_model_launch_argument_token::Value;
+        let positions = model
+            .plan
+            .arguments
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                matches!(
+                    t.value,
+                    Some(Value::CustomArgumentIndex(_) | Value::PrivateLiteral(_))
+                )
+                .then_some(i)
+            })
+            .collect::<Vec<_>>();
+        let mut public;
+        let portable = if positions.is_empty() {
+            model
+        } else {
+            public = model.clone();
+            public.plan.arguments.retain(|t| {
+                !matches!(
+                    t.value,
+                    Some(Value::CustomArgumentIndex(_) | Value::PrivateLiteral(_))
+                )
+            });
+            &public
+        };
         let mut spec = definition
-            .workload(model, target, artifacts)
+            .workload(portable, target, artifacts)
             .map_err(EngineIntegrationError::Operation)?;
+        for position in positions {
+            // The portable command starts with the executable; workload arguments follow it.
+            if position == 0 || position > spec.arguments.len() + 1 {
+                return Err(EngineIntegrationError::Operation(anyhow::anyhow!(
+                    "invalid private argument position"
+                )));
+            }
+            spec.arguments.insert(
+                position - 1,
+                WorkloadValue::private(model.private_arguments.get(&position).cloned()),
+            );
+        }
         let artifact_kind = spec.executable.artifact.kind();
         if !definition.artifact_kinds().contains(&artifact_kind) {
             return Err(EngineIntegrationError::UnsupportedArtifactKind(
@@ -567,6 +607,54 @@ mod tests {
             registry.integration(EngineKind::Unspecified),
             Err(EngineIntegrationError::UnsupportedKind(_))
         ));
+    }
+
+    #[test]
+    fn private_arguments_keep_their_exact_values_and_positions_among_symbolic_arguments() {
+        use dotcore_domain::deployment::secret::SecretValue;
+        use dotcore_proto::dotcore::model::{
+            private::v1::{ModelLaunchInputs, PrivateLaunchLiteral},
+            v1::{PortableModelLaunchArgumentToken, portable_model_launch_argument_token::Value},
+        };
+
+        let registry = EngineIntegrationRegistry::production();
+        let mut resolved = resolved_launch(Vec::new());
+        let materialize = |model: &ResolvedModelLaunch| {
+            registry
+                .materialize_workload(model, &target(), &model_artifacts(), "deployment-one")
+                .unwrap()
+        };
+        let mut expected = materialize(&resolved).arguments;
+        let argument = |value| PortableModelLaunchArgumentToken { value: Some(value) };
+        let inputs = ModelLaunchInputs {
+            custom_arguments: vec!["  PRIVATE  ".into(), "  PRIVATE  ".into()],
+            literals: vec![PrivateLaunchLiteral {
+                position: 3,
+                value: "--key=PRIVATE-{service:http.port}".into(),
+            }],
+        };
+        resolved
+            .plan
+            .arguments
+            .insert(1, argument(Value::CustomArgumentIndex(0)));
+        resolved
+            .plan
+            .arguments
+            .insert(3, argument(Value::PrivateLiteral(Default::default())));
+        resolved
+            .plan
+            .arguments
+            .push(argument(Value::CustomArgumentIndex(1)));
+        assert!(resolved.bind(None).is_err());
+        resolved.bind(Some(&inputs)).unwrap();
+
+        let private = |text: &str| WorkloadValue::private(Some(SecretValue::new(text)));
+        expected.insert(0, private(&inputs.custom_arguments[0]));
+        expected.insert(2, private(&inputs.literals[0].value));
+        expected.push(private(&inputs.custom_arguments[1]));
+        let workload = materialize(&resolved);
+        assert_eq!(workload.arguments, expected);
+        assert!(!format!("{workload:?}").contains("PRIVATE"));
     }
 
     #[test]

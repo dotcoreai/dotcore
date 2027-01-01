@@ -206,7 +206,7 @@ async fn hugging_face_token_management_follows_site_policy_and_never_reveals_the
             assert!(!format!("{error:?}").contains("PRIVATE"));
         }
         let root = backend.stop().await;
-        let saved = dotcore_site::validation::decode_site(&root.join("site.yaml")).unwrap();
+        let (_, saved) = dotcore::testing::read_site_pair(&root.join("site.yaml"));
         assert_eq!(
             saved.hugging_face_token.as_deref(),
             Some("hf_z9replacement")

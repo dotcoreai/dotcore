@@ -52,6 +52,13 @@ const MIB_PER_GIB: u64 = 1024;
 pub(crate) fn translate(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
 ) -> Result<PortableModelLaunchPlan, OmlxPlanError> {
+    translate_with_custom(snapshot, &[])
+}
+
+pub(crate) fn translate_with_custom(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    custom: &[String],
+) -> Result<PortableModelLaunchPlan, OmlxPlanError> {
     let state = resolved_state(snapshot)?;
     let fixed = state
         .fixed_settings
@@ -63,7 +70,7 @@ pub(crate) fn translate(
         .ok_or(OmlxPlanError::NoModelArtifact)?;
     // The launcher parses with argparse, where any token could name or abbreviate an option the
     // plan sets, and it takes no other arguments.
-    if let Some(token) = snapshot.custom_argument_tokens.first() {
+    if let Some(token) = custom.first() {
         return Err(OmlxPlanError::CustomArgument(
             crate::model::engine::custom_argument_flag(token).to_owned(),
         ));
@@ -497,12 +504,12 @@ mod tests {
 
     #[test]
     fn custom_arguments_are_refused() {
-        let mut snapshot = local(local_model_snapshot("qwen3-5-4b"));
-        snapshot.custom_argument_tokens = vec!["--max-tokens=8".to_owned()];
+        let snapshot = local(local_model_snapshot("qwen3-5-4b"));
+        let custom = ["--max-tokens=8".to_owned()];
 
         assert_eq!(
             super::super::Omlx
-                .translate(&snapshot)
+                .translate(&snapshot, &custom)
                 .expect_err("custom argument")
                 .to_string(),
             "oMLX takes no custom arguments, but got \"--max-tokens\""

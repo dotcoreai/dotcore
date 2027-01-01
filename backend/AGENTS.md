@@ -60,7 +60,7 @@ backend/
 ## Design
 
 - The running server's in-memory site is the declarative authority (`docs/specs/sites.md`). Each owner updates only its section and notifies affected controllers to reconcile from memory. Report write failures without rolling back accepted changes. Membership is persist-or-reject because a join hands the node its identity. Never add a hidden desired-state store.
-- Use the shared site repository to read and write `site.yaml` and `secrets.json` together. Register new configuration secrets and their copies in launch arguments in `site/src/private_site/` so values stay out of ordinary YAML and diagnostics.
+- Keep configuration secrets and their launch argument copies out of `Site`, even in memory. Write private values alongside their declarations through the shared site repository.
 - Retained `state.pb` holds observed and historical model and application state in owner sections, never desired declarations or deployment configuration. Owner repositories share these stores rather than keeping separate files.
 - Lower crates never import higher ones (layers under Code map). Library crates stay invocation-neutral: docs and errors never name `dotc` commands or flags, and state remedies in domain terms ("reset the site"); the CLI adds command hints by matching typed errors or transport reason codes.
 - `core` modules import only lower rows of the module order. [`module_order.rs`](core/tests/backend/module_order.rs) holds the rows and enforces them; its allow list of today's violations only shrinks. A move or rename updates the rows in the same change.

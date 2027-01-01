@@ -18,8 +18,8 @@ use dotcore_domain::{
     },
     timing::{ReconcileCadence, ReconcileOutcome, Timing},
 };
-use dotcore_proto::dotcore::application::v1::{
-    ApplicationConfigurationAttachment, ApplicationSecretAttachment,
+use dotcore_proto::dotcore::application::{
+    private::v1::ApplicationSecretAttachment, v1::ApplicationConfigurationAttachment,
 };
 use dotcore_proto::dotcore::{
     application::v1::{
@@ -184,6 +184,7 @@ async fn new_deployment_reports_preparing_image_then_starting_steps() {
         .expect("desired deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -259,6 +260,7 @@ async fn resumed_deployment_prepares_its_image_again_and_its_step_only_moves_for
         .expect("paused record");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -323,7 +325,7 @@ async fn a_unit_that_exits_during_startup_fails_the_deployment_once_with_its_exi
     let current =
         TestCurrentApplicationRepository::open(&directory, "site-one").expect("current repository");
     let mut deployment = deployment(ApplicationDeploymentDesiredState::Present);
-    deployment.secret_attachments = vec![ApplicationSecretAttachment {
+    let attachments = vec![ApplicationSecretAttachment {
         service_name: "web".to_owned(),
         binding_name: "secret".to_owned(),
         environment_variable: "WEBUI_SECRET".to_owned(),
@@ -343,12 +345,27 @@ async fn a_unit_that_exits_during_startup_fails_the_deployment_once_with_its_exi
         .expect("graph")
         .parameters
         .extend([secret_parameter("typed"), secret_parameter("generated")]);
-    snapshot.parameter_values.extend([
-        string_parameter("typed", "typed-password-1"),
-        string_parameter("generated", "secret1xxxxxxxxxxxxxxxxxxxxxxxxx"),
-    ]);
+    let parameters = [
+        ("typed", "typed-password-1"),
+        ("generated", "secret1xxxxxxxxxxxxxxxxxxxxxxxxx"),
+    ]
+    .map(|(id, value)| {
+        dotcore_proto::dotcore::application::private::v1::ApplicationRedactionValue {
+            parameter_id: id.into(),
+            value: value.into(),
+        }
+    })
+    .to_vec();
     desired
-        .upsert(deployment.clone(), 0)
+        .upsert_private(
+            deployment.clone(),
+            dotcore_proto::dotcore::site::manager::v1::ApplicationSecrets {
+                deployment_id: deployment.application_deployment_id.clone(),
+                parameters,
+                attachments: attachments.clone(),
+            },
+            0,
+        )
         .expect("present desired deployment");
     // This start already reached its starting step, as recorded before a node restart.
     let booting = with_start_steps(
@@ -368,6 +385,7 @@ async fn a_unit_that_exits_during_startup_fails_the_deployment_once_with_its_exi
         .expect("booting record");
     let launch = workload_group_launch(
         &deployment,
+        &attachments,
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -685,6 +703,7 @@ async fn paused_reconciliation_exhaustively_maps_exact_unit_states_without_unsaf
             .expect("paused desired deployment");
         let launch = workload_group_launch(
             &deployment,
+            &[],
             Ipv4Addr::LOCALHOST,
             test_inference_route_resolver().as_ref(),
         )
@@ -801,6 +820,7 @@ async fn paused_reconciliation_stops_only_exact_owned_active_partial_or_stale_gr
             .expect("paused desired deployment");
         let launch = workload_group_launch(
             &deployment,
+            &[],
             Ipv4Addr::LOCALHOST,
             test_inference_route_resolver().as_ref(),
         )
@@ -846,6 +866,7 @@ async fn paused_unavailable_requires_a_later_conclusive_observation_before_pause
         .expect("paused desired deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -943,6 +964,7 @@ async fn paused_partial_unavailable_remains_pausing_until_no_verified_active_or_
         .expect("paused desired deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -1024,6 +1046,7 @@ async fn repeated_paused_reconciliation_only_retries_the_idempotent_group_stop()
         .expect("paused desired deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -1077,6 +1100,7 @@ async fn unchanged_reconciliation_keeps_timestamps_and_skips_the_current_state_w
         .expect("paused desired deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -1124,6 +1148,7 @@ async fn paused_reconciliation_reports_unsafe_ownership_evidence_without_runtime
     let deployment = deployment(ApplicationDeploymentDesiredState::Paused);
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -1248,6 +1273,7 @@ async fn paused_reconciliation_rehydrates_unknown_discovery_through_inspection()
     let deployment = deployment(ApplicationDeploymentDesiredState::Paused);
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -1340,6 +1366,7 @@ async fn resume_starts_only_the_complete_retained_group_and_present_recovers_dri
         .expect("present desired deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -1419,6 +1446,7 @@ async fn present_recovery_replaces_stale_groups_only_after_resume_changes_desire
         .expect("present desired deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -1513,6 +1541,7 @@ fn launch_keys_each_storage_attachment_by_its_retained_placement() {
 
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -1555,6 +1584,7 @@ fn launch_keys_each_storage_attachment_by_its_retained_placement() {
     deployment.storage_attachments[1].placement = StoragePlacement::Deployment as i32;
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -1617,6 +1647,7 @@ fn master_catalog_comfyui_launch_attaches_deployment_data_and_shared_models() {
 
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -1842,6 +1873,7 @@ async fn route_bound_teardown_finalizes_when_route_is_unavailable_and_runtime_is
         .expect("current deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -2049,6 +2081,7 @@ async fn teardown_retries_exact_network_only_residue_and_finalizes_records() {
         .expect("current deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -2153,6 +2186,7 @@ async fn teardown_retries_after_post_remove_inspection_finds_resources_remaining
         .expect("current deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -2272,6 +2306,7 @@ async fn teardown_retains_records_when_post_remove_inspection_is_uncertain_then_
         .expect("current deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -2392,6 +2427,7 @@ async fn teardown_confirms_absence_before_deleting_records_for_active_and_paused
             .expect("current deployment");
         let launch = workload_group_launch(
             &deployment,
+            &[],
             Ipv4Addr::LOCALHOST,
             test_inference_route_resolver().as_ref(),
         )
@@ -2484,6 +2520,7 @@ async fn teardown_deletes_application_data_and_retries_a_failed_removal_while_pa
             .expect("current deployment");
         let launch = workload_group_launch(
             &deployment,
+            &[],
             Ipv4Addr::LOCALHOST,
             test_inference_route_resolver().as_ref(),
         )
@@ -2586,6 +2623,7 @@ async fn present_completes_in_process_network_only_residue_after_failed_removal(
         .expect("current deployment");
     let launch = workload_group_launch(
         &teardown,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -2654,12 +2692,14 @@ fn display_name_never_changes_runtime_identity_or_generation() {
 
     let first_launch = workload_group_launch(
         &first,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
     .expect("first runtime launch");
     let renamed_launch = workload_group_launch(
         &renamed,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -2779,6 +2819,7 @@ fn launch_pins_only_site_host_names_from_site_host_sources() {
         ];
         workload_group_launch(
             &deployment,
+            &[],
             Ipv4Addr::LOCALHOST,
             test_inference_route_resolver().as_ref(),
         )
@@ -2909,6 +2950,7 @@ fn workload_launch_uses_persisted_configuration_attachments() {
 
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -2949,6 +2991,7 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
     }];
     let stale_launch = workload_group_launch(
         &persisted,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -2957,6 +3000,7 @@ fn changed_configuration_attachments_reject_stale_workload_observations() {
     changed.configuration_attachments[0].value = "http://192.0.2.11:6470/v1".to_owned();
     let expected_launch = workload_group_launch(
         &changed,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -3091,6 +3135,7 @@ fn launch_resolves_all_route_projections_once_from_one_current_result() {
 
     let launch = workload_group_launch(
         &selected,
+        &[],
         Ipv4Addr::LOCALHOST,
         &ChangingCurrentInferenceRouteResolver {
             calls: Arc::clone(&calls),
@@ -3146,6 +3191,7 @@ fn launch_resolves_all_route_projections_once_from_one_current_result() {
     let ordinary_calls = Arc::new(AtomicUsize::new(0));
     let ordinary_launch = workload_group_launch(
         &ordinary_only,
+        &[],
         Ipv4Addr::LOCALHOST,
         &ChangingCurrentInferenceRouteResolver {
             calls: Arc::clone(&ordinary_calls),
@@ -3184,6 +3230,7 @@ fn launch_resolves_all_route_projections_once_from_one_current_result() {
     let optional_calls = Arc::new(AtomicUsize::new(0));
     let optional_launch = workload_group_launch(
         &optional_unselected,
+        &[],
         Ipv4Addr::LOCALHOST,
         &ChangingCurrentInferenceRouteResolver {
             calls: Arc::clone(&optional_calls),
@@ -3240,12 +3287,14 @@ fn route_link_launches_with_current_name_and_retained_base_url() {
 
     let first = workload_group_launch(
         &selected,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver_for("route-one").as_ref(),
     )
     .expect("first workload launch");
     let renamed = workload_group_launch(
         &selected,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver_for("route-renamed").as_ref(),
     )
@@ -3289,6 +3338,7 @@ fn policy_only_route_changes_do_not_recreate_when_launch_projection_is_unchanged
 
     let generation_before = workload_group_launch(
         &selected,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver_for("route-one").as_ref(),
     )
@@ -3297,6 +3347,7 @@ fn policy_only_route_changes_do_not_recreate_when_launch_projection_is_unchanged
     .reconcile_generation;
     let generation_after = workload_group_launch(
         &selected,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver_for("route-one").as_ref(),
     )
@@ -3491,6 +3542,7 @@ async fn reconciliation_relaunches_only_when_the_linked_route_name_changes() {
     declaration.inference_route_id = Some("route-id".to_owned());
     let original_launch = workload_group_launch(
         &declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -3513,6 +3565,7 @@ async fn reconciliation_relaunches_only_when_the_linked_route_name_changes() {
         let removed_groups = Arc::new(Mutex::new(Vec::new()));
         let current_launch = workload_group_launch(
             &declaration,
+            &[],
             Ipv4Addr::LOCALHOST,
             test_inference_route_resolver_for(route_name).as_ref(),
         )
@@ -3642,6 +3695,7 @@ async fn reconciliation_replaces_changed_completed_non_route_projection() {
     }];
     let original_launch = workload_group_launch(
         &original_declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -3650,6 +3704,7 @@ async fn reconciliation_replaces_changed_completed_non_route_projection() {
     changed_declaration.configuration_attachments[0].value = "http://192.0.2.11:6470/v1".to_owned();
     let changed_launch = workload_group_launch(
         &changed_declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -3720,12 +3775,14 @@ async fn present_stale_group_is_removed_then_prepared_created_and_announced_once
     );
     let original_launch = workload_group_launch(
         &original_declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
     .expect("original launch");
     let current_launch = workload_group_launch(
         &declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -3802,6 +3859,7 @@ async fn teardown_of_a_stale_group_only_ensures_it_absent_and_never_replaces_it(
             ApplicationDeploymentDesiredState::Present,
             "http://192.0.2.10:6470/v1",
         ),
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -3882,12 +3940,14 @@ async fn paused_route_bound_stale_group_is_replaced_then_stopped_as_pausing() {
     declaration.inference_route_id = Some("route-id".to_owned());
     let original_launch = workload_group_launch(
         &declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
     .expect("original launch");
     let current_launch = workload_group_launch(
         &declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver_for("route-renamed").as_ref(),
     )
@@ -3964,6 +4024,7 @@ async fn paused_stale_replacement_forgets_the_announcement_before_its_create() {
     declaration.inference_route_id = Some("route-id".to_owned());
     let original_launch = workload_group_launch(
         &declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -4025,7 +4086,7 @@ fn unresolvable_linked_route_fails_launch_without_substituting_another_route() {
     ] {
         assert!(matches!(
             workload_group_launch(
-                &selected,
+                &selected,&[],
                 Ipv4Addr::LOCALHOST,
                 test_inference_route_resolver_with(Err(category)).as_ref(),
             ),
@@ -4173,10 +4234,15 @@ fn canonical_generation_ignores_valid_ordering_and_changes_for_every_runtime_pro
         },
     ];
     let generation = |declaration: &ApplicationDeploymentDeclaration, host| {
-        workload_group_launch(declaration, host, test_inference_route_resolver().as_ref())
-            .expect("valid runtime launch")
-            .correlation
-            .reconcile_generation
+        workload_group_launch(
+            declaration,
+            &[],
+            host,
+            test_inference_route_resolver().as_ref(),
+        )
+        .expect("valid runtime launch")
+        .correlation
+        .reconcile_generation
     };
     let baseline_generation = generation(&baseline, Ipv4Addr::LOCALHOST);
 
@@ -4519,6 +4585,7 @@ fn launch_gates_only_services_a_sibling_waits_on_with_ready() {
 
     let launch = workload_group_launch(
         &desired,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -4567,6 +4634,7 @@ fn launch_gates_only_services_a_sibling_waits_on_with_ready() {
 fn single_service_with_readiness_launches_without_a_gate() {
     let launch = workload_group_launch(
         &http_readiness_deployment(),
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -4599,6 +4667,7 @@ fn launch_rejects_a_graph_that_no_longer_matches_the_retained_selection() {
 
     let error = workload_group_launch(
         &selected,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -4766,6 +4835,7 @@ async fn booting_group_starts_until_ready_and_becomes_unavailable_when_it_stops_
         .expect("present desired deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -4857,18 +4927,27 @@ async fn creation_failure_is_local_redacted_logged_retried_and_does_not_block_la
         .expect("declaration repository");
     let current =
         TestCurrentApplicationRepository::open(&directory, "site-one").expect("current repository");
-    let mut first = deployment(ApplicationDeploymentDesiredState::Present);
-    first.secret_attachments = vec![ApplicationSecretAttachment {
+    let first = deployment(ApplicationDeploymentDesiredState::Present);
+    let attachments = vec![ApplicationSecretAttachment {
         service_name: "web".to_owned(),
         binding_name: "secret".to_owned(),
         environment_variable: "WEBUI_SECRET".to_owned(),
         value: LAUNCH_SECRET_VALUE.to_owned(),
     }];
     let mut second = first.clone();
-    second.secret_attachments.clear();
     second.application_deployment_id = "open-webui-2".to_owned();
     second.application_deployment_name = "open-webui-2".to_owned();
-    desired.upsert(first.clone(), 0).expect("first desired");
+    desired
+        .upsert_private(
+            first.clone(),
+            dotcore_proto::dotcore::site::manager::v1::ApplicationSecrets {
+                deployment_id: first.application_deployment_id.clone(),
+                attachments,
+                ..Default::default()
+            },
+            0,
+        )
+        .expect("first desired");
     desired.upsert(second.clone(), 1).expect("second desired");
     for value in [&first, &second] {
         current
@@ -5180,6 +5259,7 @@ fn a_locked_nix_service_launches_only_a_pin_among_its_catalog_store_paths() {
         selection.launch_identity = launch_identity.to_owned();
         workload_group_launch(
             &declaration,
+            &[],
             Ipv4Addr::LOCALHOST,
             test_inference_route_resolver().as_ref(),
         )
@@ -5209,6 +5289,7 @@ fn retained_service_selection_is_the_only_runtime_image_authority() {
 
     let launch = workload_group_launch(
         &declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -5235,6 +5316,7 @@ fn retained_target_platform_and_launch_identity_define_canonical_generation() {
     let generation = |declaration: &ApplicationDeploymentDeclaration| {
         workload_group_launch(
             declaration,
+            &[],
             Ipv4Addr::LOCALHOST,
             test_inference_route_resolver().as_ref(),
         )
@@ -5302,6 +5384,7 @@ fn retained_device_set_reaches_the_group_launch_and_keeps_the_device_less_wire_f
 
     let deviceless_launch = workload_group_launch(
         &declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -5320,6 +5403,7 @@ fn retained_device_set_reaches_the_group_launch_and_keeps_the_device_less_wire_f
         .accelerator_device_ids = vec!["nvidia.com/gpu=0".to_owned()];
     let launch = workload_group_launch(
         &gpus,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )

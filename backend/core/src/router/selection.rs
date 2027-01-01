@@ -1741,6 +1741,11 @@ mod tests {
 
         let mut site = crate::test_support::routed_site(&["local"]);
         let mut upstream = crate::model::test_support::valid_upstream_desired_deployment();
+        upstream
+            .upstream_desired_configuration
+            .as_mut()
+            .unwrap()
+            .has_api_key = false;
         let id = upstream.model_deployment_id.clone();
         upstream.lifecycle_generation = 2;
         upstream.lifecycle_transition = ModelDeploymentLifecycleTransition::Create as i32;

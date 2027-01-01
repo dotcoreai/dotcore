@@ -115,17 +115,19 @@ impl NodeModelLogs {
             Err(SiteRepositoryError::NoAcceptedView) => Vec::new(),
             Err(error) => return Err(DeploymentLogError::configuration(error)),
         };
-        Ok(ProtectedLogValues::new(
-            assigned
-                .iter()
-                .filter(|deployment| deployment.model_deployment_id == deployment_id)
-                .flat_map(|deployment| {
-                    crate::model::engine::resolved_launch::secret_engine_parameter_values(
-                        deployment,
-                    )
-                    .into_values()
-                }),
-        ))
+        let Some(deployment) = assigned
+            .iter()
+            .find(|d| d.model_deployment_id == deployment_id)
+        else {
+            return Ok(ProtectedLogValues::default());
+        };
+        let assignment = self
+            .input
+            .assignment(deployment)
+            .map_err(DeploymentLogError::configuration)?;
+        Ok(ProtectedLogValues::new(super::launch::protected_values(
+            &assignment,
+        )))
     }
 
     /// Whether `deployment_id` is assigned but withheld from the realizer: its engine is not
@@ -451,15 +453,10 @@ mod tests {
         let directory = tempfile::tempdir().expect("preparation log directory");
         let calls = Arc::new(Mutex::new(Vec::new()));
         let desired = TestDesired::new(calls.clone());
-        desired
-            .state
-            .lock()
-            .expect("desired")
-            .model_deployments
-            .push(test_strata_desired_deployment_with_api_key(
-                "fixture-model",
-                "node-engine-secret-key",
-            ));
+        let (d, private) =
+            test_strata_desired_deployment_with_api_key("fixture-model", "node-engine-secret-key");
+        desired.store(private);
+        desired.state.lock().unwrap().model_deployments.push(d);
         let mut runtimes = RuntimeTargetMapBuilder::new();
         runtimes
             .insert(

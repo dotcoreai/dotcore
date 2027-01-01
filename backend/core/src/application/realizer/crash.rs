@@ -75,14 +75,18 @@ impl ApplicationRealizer {
     pub(super) async fn fail_crashed(
         &self,
         token: &LifecycleOperationToken,
-        desired: &ApplicationDeploymentDeclaration,
+        assignment: &dotcore_proto::dotcore::application::private::v1::ApplicationAssignment,
         execution_target_id: &str,
         launch: &WorkloadGroupLaunch,
         stopped: &StoppedUnits<'_>,
         failure: CrashFailure,
     ) -> Result<ApplicationDeploymentState, DeploymentReconcileFailure> {
+        let desired = assignment
+            .declaration
+            .as_ref()
+            .expect("classified assignment");
         let output = self
-            .exited_unit_output(desired, execution_target_id, launch, stopped.unit)
+            .exited_unit_output(assignment, execution_target_id, launch, stopped.unit)
             .await;
         if !stopped.all_stopped {
             self.runtimes
@@ -114,11 +118,15 @@ impl ApplicationRealizer {
     /// or cannot read it in time.
     async fn exited_unit_output(
         &self,
-        desired: &ApplicationDeploymentDeclaration,
+        assignment: &dotcore_proto::dotcore::application::private::v1::ApplicationAssignment,
         execution_target_id: &str,
         launch: &WorkloadGroupLaunch,
         unit_name: &WorkloadUnitName,
     ) -> Option<String> {
+        let desired = assignment
+            .declaration
+            .as_ref()
+            .expect("classified assignment");
         let selection = RuntimeLogSourceSelection::new(vec![RuntimeLogSource {
             name: unit_name.0.clone(),
             label: unit_name.0.clone(),
@@ -146,7 +154,7 @@ impl ApplicationRealizer {
                 "Last output of the stopped application unit is unavailable"
             );
         }
-        failure_output_tail(history?.entries, &deployment_protected_values(desired))
+        failure_output_tail(history?.entries, &deployment_protected_values(assignment))
     }
 }
 

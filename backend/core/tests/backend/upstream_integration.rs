@@ -3210,10 +3210,18 @@ async fn direct_yaml_upstream_starts_without_site_init_or_runtime_discovery() {
     let site_path = fixture.join("site.yaml");
     let mut site: dotcore_proto::dotcore::site::v1::Site =
         dotcore_site::validation::decode_site(&site_path).expect("Site");
-    site.model_deployments.push(direct_deployment(&upstream));
+    let (declaration, private) = direct_deployment(&upstream);
+    site.model_deployments.push(declaration);
     site.inference_routes
         .push(direct_route("yaml-model", "deployment-1"));
-    dotcore::testing::write_site(&site_path, &site);
+    dotcore::testing::write_site_pair(
+        &site_path,
+        &site,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            models: vec![private],
+            ..Default::default()
+        }),
+    );
     let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
     let mut model = backend.model_client();
     let deployment = wait_for_lifecycle(
@@ -3263,10 +3271,18 @@ async fn direct_yaml_rejects_a_simulated_and_upstream_duplicate_route() {
     let site_path = fixture.join("site.yaml");
     let mut site: dotcore_proto::dotcore::site::v1::Site =
         dotcore_site::validation::decode_site(&site_path).expect("Site");
-    site.model_deployments.push(direct_deployment(&upstream));
+    let (declaration, private) = direct_deployment(&upstream);
+    site.model_deployments.push(declaration);
     site.inference_routes
         .push(direct_route("fixture-model", "deployment-1"));
-    dotcore::testing::write_site(&site_path, &site);
+    dotcore::testing::write_site_pair(
+        &site_path,
+        &site,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            models: vec![private],
+            ..Default::default()
+        }),
+    );
 
     let result = support::prepare_backend(configuration, std::future::pending()).await;
     let error = match result {
@@ -3294,10 +3310,18 @@ async fn startup_rejects_over_permissive_private_configuration() {
     let site_path = fixture.join("site.yaml");
     let mut site: dotcore_proto::dotcore::site::v1::Site =
         dotcore_site::validation::decode_site(&site_path).expect("Site");
-    site.model_deployments.push(direct_deployment(&upstream));
+    let (declaration, private) = direct_deployment(&upstream);
+    site.model_deployments.push(declaration);
     site.inference_routes
         .push(direct_route("unsafe-model", "deployment-1"));
-    dotcore::testing::write_site(&site_path, &site);
+    dotcore::testing::write_site_pair(
+        &site_path,
+        &site,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            models: vec![private],
+            ..Default::default()
+        }),
+    );
     fs::set_permissions(
         fixture.join("secrets.json"),
         fs::Permissions::from_mode(0o644),
@@ -4010,27 +4034,35 @@ fn endpoint_configuration_at(base_url: String, model: &str) -> UpstreamModelDesi
 
 fn direct_deployment(
     upstream: &ScriptedUpstream,
-) -> dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration {
+) -> (
+    dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    dotcore_proto::dotcore::site::manager::v1::ModelSecrets,
+) {
+    let (stored, private) =
+        dotcore::testing::upstream_fixture_parts("deployment-1", &endpoint_configuration(upstream));
     let template = dotcore_catalog::test_support::openai_compatible_template();
-    dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration {
-        model_deployment_id: "deployment-1".to_owned(),
-        snapshot: Some(dotcore_proto::dotcore::model::v1::ModelDeploymentSnapshot {
-            source: Some(
-                dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Upstream(
-                    dotcore_proto::dotcore::model::v1::UpstreamModelDeploymentSnapshot {
-                        upstream_model_template: Some(template),
-                    },
+    (
+        dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration {
+            model_deployment_id: "deployment-1".to_owned(),
+            snapshot: Some(dotcore_proto::dotcore::model::v1::ModelDeploymentSnapshot {
+                source: Some(
+                    dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Upstream(
+                        dotcore_proto::dotcore::model::v1::UpstreamModelDeploymentSnapshot {
+                            upstream_model_template: Some(template),
+                        },
+                    ),
                 ),
-            ),
-        }),
-        desired_state: dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present
-            as i32,
-        upstream_desired_configuration: Some(endpoint_configuration(upstream)),
-        lifecycle_generation: 1,
-        lifecycle_transition:
-            dotcore_proto::dotcore::model::v1::ModelDeploymentLifecycleTransition::Create as i32,
-        ..Default::default()
-    }
+            }),
+            desired_state: dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present
+                as i32,
+            upstream_desired_configuration: Some(stored),
+            lifecycle_generation: 1,
+            lifecycle_transition:
+                dotcore_proto::dotcore::model::v1::ModelDeploymentLifecycleTransition::Create as i32,
+            ..Default::default()
+        },
+        private,
+    )
 }
 
 fn direct_route(route_name: &str, model_deployment_id: &str) -> InferenceRoute {

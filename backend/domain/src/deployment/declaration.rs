@@ -84,8 +84,8 @@ mod tests {
     use dotcore_proto::dotcore::{
         catalog::v1::{ModelImageInputCapacity, ModelInputCapabilities},
         model::v1::{
-            ModelDeploymentSnapshot, UpstreamModelDeploymentSnapshot,
-            UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
+            ModelDeploymentSnapshot, StoredUpstreamConfiguration, UpstreamModelDeploymentSnapshot,
+            UpstreamModelInputCapabilities,
         },
     };
 
@@ -192,7 +192,7 @@ mod tests {
             snapshot: Some(ModelDeploymentSnapshot {
                 source: Some(Source::Upstream(UpstreamModelDeploymentSnapshot::default())),
             }),
-            upstream_desired_configuration: Some(UpstreamModelDesiredConfiguration {
+            upstream_desired_configuration: Some(StoredUpstreamConfiguration {
                 input_capabilities: Some(UpstreamModelInputCapabilities {
                     supports_text,
                     supports_image,

@@ -1355,7 +1355,7 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
     let records = node.records();
     node.set_engine((41, 700), 1_000, 100);
 
-    let mut declaration = desired();
+    let mut declaration = declaration();
     let Some(ModelDeploymentSnapshotSource::Local(local)) = declaration
         .snapshot
         .as_mut()
@@ -1368,7 +1368,7 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
 
     records.started(
         node.mark(),
-        &declaration,
+        &assigned(declaration),
         &docker_target(),
         &engine(41, 700),
     );
@@ -1392,7 +1392,7 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
     let declaration = dotcore_proto::yaml::from_str(&persisted).expect("read retained declaration");
     records.started(
         node.mark(),
-        &declaration,
+        &assigned(declaration),
         &docker_target(),
         &engine(42, 900),
     );
@@ -1476,19 +1476,20 @@ async fn a_crash_restart_is_a_new_launch_with_its_own_started_context() {
 async fn a_context_read_that_completes_after_restart_cannot_label_the_replacement() {
     let node = Node::new(None);
     let records = node.records();
-    let desired = desired();
+    let assignment = desired();
+    let desired = assignment.declaration.as_ref().unwrap();
     let before = engine(41, 700);
-    records.started(node.mark(), &desired, &docker_target(), &before);
+    records.started(node.mark(), &assignment, &docker_target(), &before);
     let old = records
-        .startup_attempt(&desired, &before)
+        .startup_attempt(desired, &before)
         .expect("first start");
     node.reading(1).await;
 
     let after = engine(41, 900);
     node.set_engine((41, 900), 2_000, 150);
-    records.started(node.mark(), &desired, &docker_target(), &after);
+    records.started(node.mark(), &assignment, &docker_target(), &after);
     let current = records
-        .startup_attempt(&desired, &after)
+        .startup_attempt(desired, &after)
         .expect("replacement start");
     let report = |tokens| StartupReport {
         context: Some(StartedContext {
@@ -1500,7 +1501,7 @@ async fn a_context_read_that_completes_after_restart_cannot_label_the_replacemen
     };
     records.record_startup(&desired.model_deployment_id, &old, report(16384), true);
     records.record_startup(&desired.model_deployment_id, &current, report(32768), false);
-    records.ready_for(&desired, &after, |_, _| None);
+    records.ready_for(desired, &after, |_, _| None);
 
     let launches = node.launches(2).await;
     let completed = |index| {
@@ -1753,7 +1754,7 @@ async fn a_new_start_is_recorded_while_the_prior_starts_refusal_is_pending() {
 
 #[tokio::test]
 async fn an_engine_cache_takes_the_state_its_start_saw_and_an_engine_without_one_keeps_none() {
-    let cached = desired_with_engine_cache();
+    let cached = assigned(desired_with_engine_cache());
     let cases = [
         (
             &cached,
@@ -2709,6 +2710,102 @@ fn a_launch_whose_newest_line_is_on_or_before_an_unread_day_is_never_taken_as_op
 }
 
 #[tokio::test]
+async fn started_and_rediscovered_launch_lines_keep_safe_arguments_and_mask_copies() {
+    use dotcore_proto::dotcore::model::{
+        private::v1::{EngineSecret, ModelLaunchInputs},
+        v1::{PortableModelLaunchArgumentToken, portable_model_launch_argument_token::Value},
+    };
+    use prost::Message as _;
+
+    let custom = [
+        "--seed",
+        "7",
+        "--api-key",
+        "PRIVATE-key",
+        "--label=copy-PRIVATE-key",
+        "--cache=/private/cache",
+        "--label=PRIVATE-engine",
+        "--seed",
+        "7",
+    ];
+    let mut declaration = declaration();
+    let Some(ModelDeploymentSnapshotSource::Local(local)) = declaration
+        .snapshot
+        .as_mut()
+        .and_then(|snapshot| snapshot.source.as_mut())
+    else {
+        panic!("local snapshot expected");
+    };
+    local
+        .desired_launch_plan
+        .as_mut()
+        .unwrap()
+        .arguments
+        .extend(
+            (0..custom.len() as u32).map(|index| PortableModelLaunchArgumentToken {
+                value: Some(Value::CustomArgumentIndex(index)),
+            }),
+        );
+    let assignment = ModelAssignment {
+        declaration: Some(declaration),
+        launch_inputs: Some(ModelLaunchInputs {
+            custom_arguments: custom.map(str::to_owned).into(),
+            ..Default::default()
+        }),
+        redaction: vec![EngineSecret {
+            parameter_id: "key".into(),
+            value: "PRIVATE-engine".into(),
+        }],
+    };
+
+    for started in [true, false] {
+        let node = Node::new(None);
+        let records = node.records();
+        node.set_engine((41, 700), 1_000, 100);
+        if started {
+            records.started(node.mark(), &assignment, &docker_target(), &engine(41, 700));
+        } else {
+            records.observed(
+                &node.collection(),
+                &assignment,
+                &docker_target(),
+                &engine(41, 700),
+            );
+        }
+        node.reading(1).await;
+        records.ended("deployment", LaunchEnd::Stopped, None);
+        let lines = node.launches(1).await;
+        let line = &lines[0].0;
+        assert!(
+            !line
+                .encode_to_vec()
+                .windows(7)
+                .any(|bytes| bytes == b"PRIVATE")
+        );
+        let Some(Line::Launch(launch)) = &line.line else {
+            panic!("launch line expected");
+        };
+        assert_eq!(launch.started_at_unix_ms.is_some(), started);
+        let actual = launch.inputs.as_ref().unwrap();
+        let expected = [
+            "--seed",
+            "7",
+            "--api-key",
+            "<redacted>",
+            "--label=copy-[REDACTED]",
+            "--cache=<path>",
+            "--label=[REDACTED]",
+            "--seed",
+            "7",
+        ];
+        assert_eq!(actual.custom_argument_tokens, expected);
+        let mut command = inputs().launch_argument_tokens;
+        command.extend(expected.map(str::to_owned));
+        assert_eq!(actual.launch_argument_tokens, command);
+    }
+}
+
+#[tokio::test]
 async fn an_engine_found_running_records_nothing_of_the_memory_before_it_started() {
     let node = Node::new(None);
     let records = node.records();
@@ -2772,11 +2869,11 @@ async fn a_replaced_launch_ends_unknown_in_its_generation_and_stopped_by_a_new_o
     // Its startup ends unseen too when a new generation replaces it, which Dotcore stopped.
     let next_generation = ModelDeploymentDeclaration {
         lifecycle_generation: 4,
-        ..desired()
+        ..declaration()
     };
     records.started(
         node.mark(),
-        &next_generation,
+        &assigned(next_generation),
         &docker_target(),
         &engine(43, 100),
     );
@@ -3156,7 +3253,7 @@ pub(in crate::model::realizer) fn recording_attribution(
     let attribution = AcceleratorAttribution::new(Arc::clone(&node.source))
         .with_launch_recording(Some(node.recording()));
     attribution.engine_observed(
-        desired,
+        &assigned(desired.clone()),
         &docker_target(),
         &WorkloadObservation::Running(workload),
     );
@@ -3833,7 +3930,18 @@ fn machine() -> Machine {
     }
 }
 
-fn desired() -> ModelDeploymentDeclaration {
+fn desired() -> ModelAssignment {
+    assigned(declaration())
+}
+
+fn assigned(declaration: ModelDeploymentDeclaration) -> ModelAssignment {
+    ModelAssignment {
+        declaration: Some(declaration),
+        ..Default::default()
+    }
+}
+
+fn declaration() -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
         lifecycle_generation: 3,
         ..crate::model::test_support::test_desired_deployment(
@@ -3845,7 +3953,7 @@ fn desired() -> ModelDeploymentDeclaration {
 
 /// The test deployment, on an engine that keeps a cache shared by its artifact's deployments.
 fn desired_with_engine_cache() -> ModelDeploymentDeclaration {
-    let mut desired = desired();
+    let mut desired = declaration();
     let Some(ModelDeploymentSnapshotSource::Local(local)) = desired
         .snapshot
         .as_mut()

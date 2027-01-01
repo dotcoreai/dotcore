@@ -20,7 +20,6 @@ use dotcore_proto::{
         RemoveApplicationDeploymentRequest,
     },
     dotcore::inference::v1::ListRoutesRequest,
-    dotcore::site::v1::Site,
     google::protobuf::Timestamp,
     timestamp::timestamp_from,
 };
@@ -595,14 +594,19 @@ async fn the_app_key_is_admitted_after_restart_and_ends_at_removal_but_not_pause
         .deployment
         .expect("created app");
     let app_id = app.application_deployment_id;
-    let site: Site = dotcore_site::validation::decode_site(&root.join("site.yaml"))
-        .expect("synthetic site declarations");
-    let key = dotcore_domain::deployment::secret::SecretValue::new(
+    let (site, private) = dotcore::testing::read_site_pair(&root.join("site.yaml"));
+    assert!(
         site.application_deployments
+            .iter()
+            .any(|app| app.application_deployment_id == app_id)
+    );
+    let key = dotcore_domain::deployment::secret::SecretValue::new(
+        private
+            .applications
             .into_iter()
-            .find(|record| record.application_deployment_id == app_id)
+            .find(|record| record.deployment_id == app_id)
             .expect("persisted app")
-            .secret_attachments
+            .attachments
             .into_iter()
             .find(|attachment| attachment.environment_variable == "OPENAI_API_KEY")
             .expect("app inference secret")

@@ -300,9 +300,21 @@ pub(super) fn unpublish_node(
     _lock: &SiteInputLock,
     plan: &NodeRemovalPlan,
 ) -> Result<(), NodeRemovalError> {
+    let (site, previous) = crate::private_site::load(&site_root.join(SITE_FILE))
+        .map_err(NodeRemovalError::SiteUnreadable)?;
+    let mut updated = plan.updated_site.clone();
+    if site.secret_generation != updated.secret_generation {
+        return Err(NodeRemovalError::Storage(anyhow::anyhow!(
+            "site changed since planning removal"
+        )));
+    }
+    let secrets = crate::private_site::retained(&updated, &previous);
+    crate::private_site::select(&mut updated, &previous, &secrets)
+        .map_err(NodeRemovalError::InvalidSite)?;
     match crate::private_site::publish(
         &site_root.join(SITE_FILE),
-        &plan.updated_site,
+        &updated,
+        &secrets,
         &AtomicSiteFileWriter,
     ) {
         Ok(()) => {}

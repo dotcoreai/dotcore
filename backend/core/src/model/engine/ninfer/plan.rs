@@ -77,6 +77,16 @@ const ADAPTER_OWNED_FLAGS: [&str; 23] = [
 pub(crate) fn translate(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
 ) -> Result<PortableModelLaunchPlan, NinferPlanError> {
+    let mut plan = translate_with_custom(snapshot, &[])?;
+    plan.arguments
+        .extend(crate::model::engine::resolved_launch::retained_custom_arguments(snapshot));
+    Ok(plan)
+}
+
+pub(crate) fn translate_with_custom(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    custom: &[String],
+) -> Result<PortableModelLaunchPlan, NinferPlanError> {
     let state = resolved_state(snapshot)?;
     let fixed = state
         .fixed_settings
@@ -169,13 +179,10 @@ pub(crate) fn translate(
         arguments.push(literal("--preserve-thinking"));
     }
 
-    validate_custom_argument_tokens(&snapshot.custom_argument_tokens)?;
-    arguments.extend(
-        snapshot
-            .custom_argument_tokens
-            .iter()
-            .map(|token| literal(token)),
-    );
+    validate_custom_argument_tokens(custom)?;
+    arguments.extend(crate::model::engine::resolved_launch::custom_references(
+        custom.len(),
+    ));
     Ok(PortableModelLaunchPlan {
         arguments,
         format_version: PLAN_FORMAT_VERSION,
@@ -683,11 +690,8 @@ mod tests {
             (PARALLEL_REQUESTS_PARAMETER_ID, 2),
             ("host-context-mib", 0),
         ]));
-        local.custom_argument_tokens = vec![
-            "--media-cache-mib=64".to_owned(),
-            "  spaced $(value)  ".to_owned(),
-        ];
-        refresh_launch_plan(&mut local);
+        let custom = ["--media-cache-mib=64".into(), "  spaced $(value)  ".into()];
+        local.desired_launch_plan = Some(super::translate_with_custom(&local, &custom).unwrap());
 
         let argv = argv(local.desired_launch_plan.as_ref().expect("plan"));
 
@@ -716,8 +720,8 @@ mod tests {
                 "--proposal-head",
                 "optimized",
                 "--preserve-thinking",
-                "--media-cache-mib=64",
-                "  spaced $(value)  ",
+                "<custom:0>",
+                "<custom:1>",
             ]
         );
         validate_snapshot(&local).expect("canonical overridden plan");
@@ -936,11 +940,13 @@ mod tests {
             "--api-key",
             "--api-key=secret",
         ] {
-            let mut local = local("qwen3-8-27b", local_model_snapshot("qwen3-8-27b"));
-            local.custom_argument_tokens = vec![token.to_owned()];
+            let local = local("qwen3-8-27b", local_model_snapshot("qwen3-8-27b"));
+            let custom = [token.to_owned()];
 
             assert_eq!(
-                translate(&local).expect_err("owned flag").to_string(),
+                super::translate_with_custom(&local, &custom)
+                    .expect_err("owned flag")
+                    .to_string(),
                 format!(
                     "ninfer custom argument {:?} conflicts with resolved settings",
                     crate::model::engine::custom_argument_flag(token)
@@ -1049,6 +1055,7 @@ mod tests {
         plan.arguments
             .iter()
             .map(|argument| match argument.value.as_ref() {
+                Some(ArgumentValue::CustomArgumentIndex(i)) => format!("<custom:{i}>"),
                 Some(ArgumentValue::Literal(value)) => value.clone(),
                 Some(ArgumentValue::ArtifactBindingId(id)) if id == "model" => {
                     super::super::workload::CONTAINER_MODEL_PATH.to_owned()

@@ -21,7 +21,22 @@ pub use dotcore_domain::{
     },
 };
 pub use dotcore_site::node::control::NodeLivenessAges;
-pub use dotcore_site::test_support::write_site;
+pub use dotcore_site::test_support::{read_site_pair, write_site, write_site_pair};
+
+/// Makes one synthetic provider configuration and its separately owned private inputs.
+pub fn upstream_fixture_parts(
+    id: &str,
+    input: &dotcore_proto::dotcore::model::v1::UpstreamModelDesiredConfiguration,
+) -> (
+    dotcore_proto::dotcore::model::v1::StoredUpstreamConfiguration,
+    dotcore_proto::dotcore::site::manager::v1::ModelSecrets,
+) {
+    let (stored, private) = crate::model::repository::upstream_parts(id, input, None).unwrap();
+    (
+        stored,
+        private.expect("credential-bearing provider fixture"),
+    )
+}
 
 pub use crate::{
     access::ShareString,

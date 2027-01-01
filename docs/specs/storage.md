@@ -317,7 +317,8 @@ The artifact manager also owns catalog declarations ([catalog](catalog.md)).
 
 - Give each owner its own repository for its records.
 - Keep records independent of the storage implementation.
-- Persist site configuration and its [private values](access.md#secrets) as one recoverable change.
+- Save the site's declarations as received, without having to remove secrets. Save their
+  [private values](access.md#secrets) separately as part of the same recoverable change.
   After an interruption, load only the values selected by the durable configuration. Refuse to
   start if a required value is missing, mismatched or stored insecurely.
 - Report a write failure without undoing the accepted in-memory change

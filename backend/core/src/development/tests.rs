@@ -113,13 +113,13 @@ async fn facade_launches_exact_materialized_workload_and_reports_private_facts()
     assert_eq!(facts.workload_id, launch.correlation_workload_id());
     assert_eq!(
         facts.workload_id.0,
-        "dotcore_development-6aedcbb34d83dcf1611bb92f048869885b01538d68d95978_runner-5441427ad44c87d0862f074f160f4685e86327a2f8a8b6b572d6ef0d_15200675548115511691"
+        "dotcore_development-6aedcbb34d83dcf1611bb92f048869885b01538d68d95978_runner-5441427ad44c87d0862f074f160f4685e86327a2f8a8b6b572d6ef0d_11563384212875009554"
     );
     assert_eq!(
         facts.correlation,
         WorkloadCorrelation {
             owner_id: "runner-5441427ad44c87d0862f074f160f4685e86327a2f8a8b6b572d6ef0d".to_owned(),
-            reconcile_generation: 15_200_675_548_115_511_691,
+            reconcile_generation: 11_563_384_212_875_009_554,
         }
     );
     assert_eq!(facts.correlation, launch.correlation);
@@ -4325,7 +4325,7 @@ async fn teardown_validates_exact_facts_proves_absence_and_is_idempotent() {
     assert_eq!(
         removed.workload_id.as_deref(),
         Some(
-            "dotcore_development-6aedcbb34d83dcf1611bb92f048869885b01538d68d95978_runner-5441427ad44c87d0862f074f160f4685e86327a2f8a8b6b572d6ef0d_15200675548115511691"
+            "dotcore_development-6aedcbb34d83dcf1611bb92f048869885b01538d68d95978_runner-5441427ad44c87d0862f074f160f4685e86327a2f8a8b6b572d6ef0d_11563384212875009554"
         )
     );
     assert_eq!(
@@ -4378,7 +4378,7 @@ async fn stopped_workload_retains_exact_log_custody_after_process_exit() {
 
     assert_eq!(
         workload_id.0,
-        "dotcore_development-6aedcbb34d83dcf1611bb92f048869885b01538d68d95978_runner-5441427ad44c87d0862f074f160f4685e86327a2f8a8b6b572d6ef0d_15200675548115511691"
+        "dotcore_development-6aedcbb34d83dcf1611bb92f048869885b01538d68d95978_runner-5441427ad44c87d0862f074f160f4685e86327a2f8a8b6b572d6ef0d_11563384212875009554"
     );
     assert_eq!(transaction.handle().process_id, Some(4242));
     assert_eq!(
@@ -4416,7 +4416,7 @@ async fn launch_failures_record_attempts_and_leave_exact_recoverable_custody() {
             "start",
             (
                 Some(
-                    "dotcore_development-6aedcbb34d83dcf1611bb92f048869885b01538d68d95978_runner-5441427ad44c87d0862f074f160f4685e86327a2f8a8b6b572d6ef0d_15200675548115511691",
+                    "dotcore_development-6aedcbb34d83dcf1611bb92f048869885b01538d68d95978_runner-5441427ad44c87d0862f074f160f4685e86327a2f8a8b6b572d6ef0d_11563384212875009554",
                 ),
                 Some("sha256:development-container"),
             ),
@@ -4427,7 +4427,7 @@ async fn launch_failures_record_attempts_and_leave_exact_recoverable_custody() {
             "inspect",
             (
                 Some(
-                    "dotcore_development-6aedcbb34d83dcf1611bb92f048869885b01538d68d95978_runner-5441427ad44c87d0862f074f160f4685e86327a2f8a8b6b572d6ef0d_15200675548115511691",
+                    "dotcore_development-6aedcbb34d83dcf1611bb92f048869885b01538d68d95978_runner-5441427ad44c87d0862f074f160f4685e86327a2f8a8b6b572d6ef0d_11563384212875009554",
                 ),
                 None,
             ),

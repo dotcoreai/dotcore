@@ -60,6 +60,16 @@ const BYTES_PER_MIB: u64 = 1024 * 1024;
 pub(crate) fn translate(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
 ) -> Result<PortableModelLaunchPlan, LlamaCppPlanError> {
+    let mut plan = translate_with_custom(snapshot, &[])?;
+    plan.arguments
+        .extend(crate::model::engine::resolved_launch::retained_custom_arguments(snapshot));
+    Ok(plan)
+}
+
+pub(crate) fn translate_with_custom(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    custom: &[String],
+) -> Result<PortableModelLaunchPlan, LlamaCppPlanError> {
     let state = resolved_state(snapshot)?;
     let fixed = state
         .fixed_settings
@@ -220,12 +230,15 @@ pub(crate) fn translate(
     }
     validate_custom_argument_tokens(
         snapshot,
+        custom,
         kv_cache.is_some(),
         fixed,
         full_gpu,
         checkpoints.is_some(),
     )?;
-    arguments.extend(literals_from(&snapshot.custom_argument_tokens));
+    arguments.extend(crate::model::engine::resolved_launch::custom_references(
+        custom.len(),
+    ));
     Ok(PortableModelLaunchPlan {
         arguments,
         format_version: PLAN_FORMAT_VERSION,
@@ -237,10 +250,7 @@ pub(crate) fn translate(
 pub(crate) fn custom_arguments_keep_kv_in_host(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
 ) -> bool {
-    snapshot
-        .custom_argument_tokens
-        .iter()
-        .any(|token| matches!(token.as_str(), "-nkvo" | "--no-kv-offload"))
+    snapshot.disables_kv_offload
 }
 
 /// Validates that a retained plan is the canonical plan for its versioned resolved state.
@@ -424,13 +434,14 @@ pub(super) fn speculative_type(method: i32) -> Option<&'static str> {
 /// still supply those flags through custom arguments.
 fn validate_custom_argument_tokens(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    custom: &[String],
     owns_kv_cache_precision: bool,
     fixed: &LlamaCppFixedModelSettings,
     owns_fit: bool,
     owns_checkpoints: bool,
 ) -> Result<(), LlamaCppPlanError> {
     let owns_prompt_cache = declares_parameter(snapshot, PROMPT_CACHE_MEMORY_PARAMETER_ID);
-    for token in &snapshot.custom_argument_tokens {
+    for token in custom {
         // llama.cpp treats underscores as hyphens in long option names, not their values.
         let flag = crate::model::engine::custom_argument_flag(token);
         let normalized =
@@ -643,10 +654,6 @@ fn literals<const N: usize>(values: [&str; N]) -> Vec<PortableModelLaunchArgumen
     values.into_iter().map(literal).collect()
 }
 
-fn literals_from(values: &[String]) -> Vec<PortableModelLaunchArgumentToken> {
-    values.iter().map(|value| literal(value)).collect()
-}
-
 fn literal(value: &str) -> PortableModelLaunchArgumentToken {
     token(ArgumentValue::Literal(value.to_owned()))
 }
@@ -761,28 +768,36 @@ mod tests {
             "--swa-checkpoints=8",
             "--swa_checkpoints",
         ] {
-            let mut metal = checkpoint_snapshot(true, Some(0));
-            metal.custom_argument_tokens = vec![token.to_owned()];
-            assert!(matches!(translate(&metal),
+            let metal = checkpoint_snapshot(true, Some(0));
+            let custom = [token.to_owned()];
+            assert!(matches!(super::translate_with_custom(&metal,&custom),
                 Err(LlamaCppPlanError::ConflictingCustomArgument(flag)) if flag == token));
 
             for (is_metal, count) in [(true, None), (false, Some(3))] {
-                let mut local = checkpoint_snapshot(is_metal, count);
+                let local = checkpoint_snapshot(is_metal, count);
                 let mut expected =
                     translate(&checkpoint_snapshot(is_metal, None)).expect("default");
-                expected.arguments.push(literal(token));
-                local.custom_argument_tokens = vec![token.to_owned()];
-                assert_eq!(translate(&local).expect("custom checkpoint flag"), expected);
+                expected
+                    .arguments
+                    .extend(crate::model::engine::resolved_launch::custom_references(1));
+                let custom = [token.to_owned()];
+                assert_eq!(
+                    super::translate_with_custom(&local, &custom).expect("custom checkpoint flag"),
+                    expected
+                );
             }
         }
 
-        let mut metal = checkpoint_snapshot(true, Some(3));
-        metal.custom_argument_tokens = vec!["--checkpoint-min-step".to_owned(), "64".to_owned()];
+        let metal = checkpoint_snapshot(true, Some(3));
+        let custom = ["--checkpoint-min-step".to_owned(), "64".to_owned()];
         assert!(
-            translate(&metal)
+            super::translate_with_custom(&metal, &custom)
                 .expect("spacing")
                 .arguments
-                .ends_with(&literals(["--checkpoint-min-step", "64"]))
+                .ends_with(
+                    &crate::model::engine::resolved_launch::custom_references(2)
+                        .collect::<Vec<_>>()
+                )
         );
     }
 
@@ -901,7 +916,7 @@ mod tests {
             }
             _ => panic!("local snapshot"),
         };
-        local.custom_argument_tokens = vec![
+        let custom = [
             "--port".to_owned(),
             "9000".to_owned(),
             "--port".to_owned(),
@@ -910,21 +925,16 @@ mod tests {
             "$(touch /tmp/not-executed); --shell-shaped".to_owned(),
         ];
 
-        let plan = translate(local).expect("portable plan");
+        let plan = super::translate_with_custom(local, &custom).expect("portable plan");
 
         assert_eq!(
             plan.arguments[18..]
                 .iter()
                 .map(|argument| argument.value.clone().expect("argument value"))
                 .collect::<Vec<_>>(),
-            [
-                ArgumentValue::Literal("--port".to_owned()),
-                ArgumentValue::Literal("9000".to_owned()),
-                ArgumentValue::Literal("--port".to_owned()),
-                ArgumentValue::Literal("8081".to_owned()),
-                ArgumentValue::Literal("  spaced value  ".to_owned()),
-                ArgumentValue::Literal("$(touch /tmp/not-executed); --shell-shaped".to_owned()),
-            ]
+            (0..6)
+                .map(ArgumentValue::CustomArgumentIndex)
+                .collect::<Vec<_>>()
         );
     }
 
@@ -973,10 +983,10 @@ mod tests {
                 ) => local,
                 _ => panic!("local snapshot"),
             };
-            local.custom_argument_tokens = vec![token.to_owned()];
+            let custom = [token.to_owned()];
 
             assert_eq!(
-                translate(local)
+                super::translate_with_custom(local, &custom)
                     .expect_err("snapshot-owned custom argument")
                     .to_string(),
                 format!(
@@ -1102,13 +1112,14 @@ mod tests {
         let tokens = ["-cram", "--cache-ram", "--cache-ram=-1", "--cache_ram=512"];
 
         for token in tokens {
-            local.custom_argument_tokens = vec![token.to_owned()];
-            let plan = translate(local).expect("a release without the bound accepts it");
+            let custom = [token.to_owned()];
+            let plan = super::translate_with_custom(local, &custom)
+                .expect("a release without the bound accepts it");
             assert_eq!(
                 plan.arguments
                     .last()
                     .and_then(|argument| argument.value.clone()),
-                Some(ArgumentValue::Literal(token.to_owned()))
+                Some(ArgumentValue::CustomArgumentIndex(0))
             );
         }
 
@@ -1128,9 +1139,9 @@ mod tests {
                 group_id: None,
             });
         for token in tokens {
-            local.custom_argument_tokens = vec![token.to_owned()];
+            let custom = [token.to_owned()];
             assert_eq!(
-                translate(local)
+                super::translate_with_custom(local, &custom)
                     .expect_err("schema-owned prompt cache bound")
                     .to_string(),
                 format!(
@@ -1289,10 +1300,10 @@ mod tests {
             "-ub512",
             "--ubatch-size",
         ] {
-            let mut local = single_micro_batch_snapshot();
-            local.custom_argument_tokens = vec![token.to_owned()];
+            let local = single_micro_batch_snapshot();
+            let custom = [token.to_owned()];
             assert_eq!(
-                translate(&local)
+                super::translate_with_custom(&local, &custom)
                     .expect_err("single micro-batch custom argument")
                     .to_string(),
                 format!(
@@ -1309,10 +1320,13 @@ mod tests {
                 ) => local,
                 _ => panic!("local snapshot"),
             };
-            local.custom_argument_tokens = vec![token.to_owned()];
+            let custom = [token.to_owned()];
             assert_eq!(
-                argument_values(&translate(local).expect("portable plan")).last(),
-                Some(&ArgumentValue::Literal(token.to_owned()))
+                argument_values(
+                    &super::translate_with_custom(local, &custom).expect("portable plan")
+                )
+                .last(),
+                Some(&ArgumentValue::CustomArgumentIndex(0))
             );
         }
     }
@@ -1471,10 +1485,10 @@ mod tests {
             "-fitc",
             "--fit-ctx=4096",
         ] {
-            let mut local = full_gpu_snapshot(false, None, None);
-            local.custom_argument_tokens = vec![token.to_owned()];
+            let local = full_gpu_snapshot(false, None, None);
+            let custom = [token.to_owned()];
             assert_eq!(
-                translate(&local)
+                super::translate_with_custom(&local, &custom)
                     .expect_err("full GPU owns fit")
                     .to_string(),
                 format!(
@@ -1491,11 +1505,14 @@ mod tests {
             else {
                 panic!("local snapshot");
             };
-            local.custom_argument_tokens = vec![token.to_owned()];
+            let custom = [token.to_owned()];
             assert_eq!(
-                argument_values(&translate(local).expect("by context leaves fit to the operator"))
-                    .last(),
-                Some(&ArgumentValue::Literal(token.to_owned()))
+                argument_values(
+                    &super::translate_with_custom(local, &custom)
+                        .expect("by context leaves fit to the operator")
+                )
+                .last(),
+                Some(&ArgumentValue::CustomArgumentIndex(0))
             );
         }
     }
@@ -1523,9 +1540,9 @@ mod tests {
             "--kv-unified-per-slot",
             "--kv-unified-per-slot=8192",
         ] {
-            local.custom_argument_tokens = vec![token.to_owned()];
+            let custom = [token.to_owned()];
             assert_eq!(
-                translate(local)
+                super::translate_with_custom(local, &custom)
                     .expect_err("shared-parameter flag")
                     .to_string(),
                 format!(
@@ -1776,26 +1793,27 @@ mod tests {
             _ => panic!("local snapshot"),
         };
         for token in tokens {
-            local.custom_argument_tokens = vec![token.to_owned(), "q8_0".to_owned()];
-            local.desired_launch_plan = Some(translate(local).expect("undeclared option"));
+            let custom = [token.to_owned(), "q8_0".to_owned()];
+            local.desired_launch_plan =
+                Some(super::translate_with_custom(local, &custom).expect("undeclared option"));
             validate_snapshot(local).expect("retained plan with custom cache-type arguments");
             assert_eq!(
                 argument_values(local.desired_launch_plan.as_ref().expect("plan"))
                     .split_last_chunk::<2>()
                     .map(|(_, last)| last.clone()),
                 Some([
-                    ArgumentValue::Literal(token.to_owned()),
-                    ArgumentValue::Literal("q8_0".to_owned()),
+                    ArgumentValue::CustomArgumentIndex(0),
+                    ArgumentValue::CustomArgumentIndex(1),
                 ])
             );
         }
 
         for precision in ["f16", "q8_0"] {
-            let mut snapshot = kv_cache_snapshot(precision, true);
+            let snapshot = kv_cache_snapshot(precision, true);
             for token in tokens {
-                snapshot.custom_argument_tokens = vec![token.to_owned()];
+                let custom = [token.to_owned()];
                 assert_eq!(
-                    translate(&snapshot)
+                    super::translate_with_custom(&snapshot, &custom)
                         .expect_err("option-owned cache type")
                         .to_string(),
                     format!(

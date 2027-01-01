@@ -166,7 +166,7 @@ pub(crate) fn disconnected_node_logs() -> crate::deployment_logs::NodeDeployment
 
 /// The owners' site declaration rules, for unit tests that load or validate a site.
 pub(crate) fn site_declaration_rules() -> SiteDeclarationRules {
-    crate::model::site_declaration_rules()
+    crate::composition::site_rules()
 }
 
 /// A secret generator whose values tests can predict: the `n`th call returns `secret<n>` padded

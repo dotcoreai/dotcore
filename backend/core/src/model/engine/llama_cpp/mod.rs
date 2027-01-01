@@ -133,8 +133,9 @@ impl EngineDefinition for LlamaCpp {
     fn translate(
         &self,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
+        custom: &[String],
     ) -> anyhow::Result<PortableModelLaunchPlan> {
-        plan::translate(snapshot).map_err(|error| match error {
+        plan::translate_with_custom(snapshot, custom).map_err(|error| match error {
             plan::LlamaCppPlanError::ConflictingCustomArgument(token) => {
                 CustomArgumentConflict::new("llama.cpp", &token).into()
             }

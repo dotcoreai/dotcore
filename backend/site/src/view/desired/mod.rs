@@ -6,8 +6,7 @@
 //! only after identity, content, and immutable installed-target validation, and a rejected status
 //! never stops view refresh.
 
-use std::sync::Arc;
-
+use crate::view::fencing::NodeViewError;
 use dotcore_domain::deployment::secret::SecretValue;
 use dotcore_proto::dotcore::{
     application::{
@@ -19,13 +18,14 @@ use dotcore_proto::dotcore::{
         v1::{ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState},
     },
     model::{
-        private::v1::{ModelAssignment, ModelControllerStatusSection, ModelDesiredViewSection},
+        private::v1::{ModelControllerStatusSection, ModelDesiredViewSection},
         v1::{
             ModelDeploymentDeclaration, ModelDeploymentDesiredState,
             ModelDeploymentLifecycleTransition, model_deployment_snapshot,
         },
     },
     site::{
+        manager::v1::SiteSecrets,
         private::v1::{
             ControllerStatusReceipt, DesiredViewRejectionCode, DesiredViewSection,
             DesiredViewSectionKind, NodeControlOpen, NodeControllerStatus,
@@ -37,6 +37,7 @@ use dotcore_proto::dotcore::{
     },
 };
 use prost::Message;
+use std::sync::Arc;
 use tonic::Status;
 use tracing::{debug, warn};
 
@@ -173,17 +174,46 @@ impl ManagerNodeViewPublisher {
         &self,
         node_id: &str,
     ) -> Result<PublishedViewInput, DesiredViewDistributionError> {
-        let site = self.site.snapshot()?;
-        if !site.nodes.iter().any(|node| node.node_id == node_id) {
-            return Err(DesiredViewDistributionError::UndeclaredNode);
+        let (site_id, projection, private) = self.site.with_private(|site, secrets| {
+            if !site.nodes.iter().any(|node| node.node_id == node_id) {
+                return Err(DesiredViewDistributionError::UndeclaredNode);
+            }
+            let projection = project_requested_node(site, node_id)?;
+            let applications = application_declarations(site, node_id)
+                .into_iter()
+                .map(|declaration| {
+                    application_inputs(
+                        ApplicationAssignment {
+                            declaration: Some(declaration),
+                            ..Default::default()
+                        },
+                        secrets,
+                    )
+                })
+                .collect::<Vec<_>>();
+            Ok((
+                site.site_id.clone(),
+                model_inputs(projection, secrets)?,
+                applications,
+            ))
+        })??;
+        // Route projection may read the site again. Don't call its owner under the site mutex.
+        let declarations = private
+            .iter()
+            .filter_map(|a| a.declaration.clone())
+            .collect::<Vec<_>>();
+        let mut assignments = self.application.assignments(&declarations);
+        for assignment in &mut assignments {
+            let inputs = private
+                .iter()
+                .find(|a| a.declaration == assignment.declaration)
+                .ok_or(NodeViewError::InvalidIdentity)?;
+            assignment.launch_secrets.clone_from(&inputs.launch_secrets);
+            assignment.redaction.clone_from(&inputs.redaction);
         }
-        let assignments = self
-            .application
-            .assignments(&application_declarations(&site, node_id));
-        let projection =
-            project_requested_node(&site, node_id)?.with_application_assignments(assignments)?;
+        let projection = projection.with_application_assignments(assignments)?;
         Ok(PublishedViewInput {
-            site_id: site.site_id,
+            site_id,
             projection,
         })
     }
@@ -223,7 +253,7 @@ impl ManagerNodeViewPublisher {
                     return Err(denied());
                 }
                 self.site
-                    .with_site(|site| {
+                    .with_private(|site, secrets| {
                         if site.site_id != reference.site_id
                             || !site.nodes.iter().any(|node| node.node_id == node_id)
                             || !site.model_deployments.iter().any(assigned)
@@ -235,7 +265,7 @@ impl ManagerNodeViewPublisher {
                         if reference.view_revision != revision {
                             return Err(Status::aborted("newer node view required for download"));
                         }
-                        Ok(site.hugging_face_token.clone().map(SecretValue::new))
+                        Ok(secrets.hugging_face_token.clone().map(SecretValue::new))
                     })
                     .map_err(|_| Status::unavailable("site download credentials unavailable"))?
             })
@@ -650,7 +680,7 @@ fn project_requested_node(
         .filter(|target| projected_target(target))
         .cloned()
         .collect();
-    NodeViewProjection::new(targets, base.model_deployments().to_vec()).map_err(Into::into)
+    NodeViewProjection::new(targets, base.model_deployments()).map_err(Into::into)
 }
 
 /// Application declarations placed on one `SiteNode`, in site order.
@@ -690,14 +720,7 @@ pub(crate) fn node_desired_view(
     node_id: &str,
 ) -> NodeDesiredView {
     let digest = projection.digest();
-    let assignments = projection
-        .model_deployments()
-        .iter()
-        .cloned()
-        .map(|declaration| ModelAssignment {
-            declaration: Some(declaration),
-        })
-        .collect();
+    let assignments = projection.model_assignments().to_vec();
     let mut required_sections = vec![RequiredDesiredViewSection {
         kind: DesiredViewSectionKind::Model as i32,
         schema_version: MODEL_SECTION_SCHEMA_VERSION,
@@ -756,16 +779,20 @@ pub(crate) fn node_desired_view(
 /// as a teardown never grows the measured view.
 pub(crate) fn reject_node_view_growth(
     current: &Site,
+    previous: &SiteSecrets,
     candidate: &Site,
+    secrets: &SiteSecrets,
 ) -> Result<(), crate::repository::SiteRepositoryError> {
     for node in &candidate.nodes {
-        let Some(grown) = node_view_size(candidate, &node.node_id) else {
+        let Some(grown) = node_view_size(candidate, secrets, &node.node_id) else {
             continue;
         };
         if grown.within_limits() {
             continue;
         }
-        if node_view_size(current, &node.node_id).is_some_and(|retained| !grown.grows(&retained)) {
+        if node_view_size(current, previous, &node.node_id)
+            .is_some_and(|retained| !grown.grows(&retained))
+        {
             continue;
         }
         warn!(
@@ -815,7 +842,45 @@ impl NodeViewSize {
 /// identities, sequences, lifecycle fields, and linked-route names; `None` when the site does not
 /// project for that node. The measurement is an upper bound that no lifecycle transition or
 /// route rename changes.
-fn node_view_size(site: &Site, node_id: &str) -> Option<NodeViewSize> {
+fn model_inputs(
+    projection: NodeViewProjection,
+    secrets: &SiteSecrets,
+) -> Result<NodeViewProjection, NodeViewError> {
+    let mut assignments = projection.model_assignments().to_vec();
+    for assignment in &mut assignments {
+        let declaration = assignment
+            .declaration
+            .as_ref()
+            .ok_or(NodeViewError::InvalidIdentity)?;
+        if let Some(values) = secrets
+            .models
+            .iter()
+            .find(|m| m.deployment_id == declaration.model_deployment_id)
+        {
+            assignment.launch_inputs.clone_from(&values.launch_inputs);
+            assignment.redaction.clone_from(&values.parameters);
+        }
+    }
+    projection.with_model_assignments(assignments)
+}
+
+fn application_inputs(
+    mut assignment: ApplicationAssignment,
+    secrets: &SiteSecrets,
+) -> ApplicationAssignment {
+    if let Some(declaration) = &assignment.declaration
+        && let Some(values) = secrets
+            .applications
+            .iter()
+            .find(|a| a.deployment_id == declaration.application_deployment_id)
+    {
+        assignment.launch_secrets.clone_from(&values.attachments);
+        assignment.redaction.clone_from(&values.parameters);
+    }
+    assignment
+}
+
+fn node_view_size(site: &Site, secrets: &SiteSecrets, node_id: &str) -> Option<NodeViewSize> {
     let requested = project_requested_node(site, node_id).ok()?;
     let projection = NodeViewProjection::new(
         requested.execution_targets().to_vec(),
@@ -831,9 +896,11 @@ fn node_view_size(site: &Site, node_id: &str) -> Option<NodeViewSize> {
         application_declarations(site, node_id)
             .into_iter()
             .map(widest_application_assignment)
+            .map(|a| application_inputs(a, secrets))
             .collect(),
     )
     .ok()?;
+    let projection = model_inputs(projection, secrets).ok()?;
     let manager_session =
         ManagerSession::parse("f".repeat(32)).expect("fixed-width manager session is valid");
     let node_incarnation =
@@ -888,6 +955,7 @@ fn widest_application_assignment(
     ApplicationAssignment {
         declaration: Some(declaration),
         linked_route,
+        ..Default::default()
     }
 }
 

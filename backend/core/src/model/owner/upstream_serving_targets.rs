@@ -22,6 +22,7 @@ use crate::upstream_endpoint::UpstreamEndpoint;
 /// last showed, and takes no image input until it has shown one.
 pub(super) fn upstream_serving_targets(
     deployment: &ModelDeploymentDeclaration,
+    desired: &UpstreamModelDesiredConfiguration,
     sharing_site: Option<&SharingSiteObservation>,
 ) -> Result<Vec<ServingTarget>, ModelLifecycleError> {
     let upstream = deployment
@@ -39,10 +40,6 @@ pub(super) fn upstream_serving_targets(
         .upstream_model_template
         .as_ref()
         .ok_or_else(|| configuration("Upstream model snapshot has no upstream model template"))?;
-    let desired = deployment
-        .upstream_desired_configuration
-        .as_ref()
-        .ok_or_else(|| configuration("Upstream model has no desired configuration"))?;
     let endpoint = desired
         .endpoint
         .as_ref()
@@ -117,7 +114,7 @@ struct UpstreamServingGenerationProjection {
     snapshot: Option<UpstreamModelDeploymentSnapshot>,
 
     #[prost(message, optional, tag = "3")]
-    desired_configuration: Option<UpstreamModelDesiredConfiguration>,
+    desired_configuration: Option<dotcore_proto::dotcore::model::v1::StoredUpstreamConfiguration>,
 }
 
 #[cfg(test)]
@@ -141,7 +138,7 @@ mod tests {
 
     #[test]
     fn upstream_generation_excludes_presentation_name() {
-        let deployment = upstream_deployment("test-secret", "upstream-model");
+        let (deployment, _) = upstream_deployment("test-secret", "upstream-model");
         let generation = upstream_reconcile_generation(&deployment);
         let mut renamed = deployment;
         renamed.model_deployment_name = "Renamed upstream deployment".to_owned();
@@ -151,10 +148,11 @@ mod tests {
 
     #[test]
     fn renaming_upstream_deployment_preserves_its_target_generation_and_lease() {
-        let deployment = upstream_deployment("test-secret", "upstream-model");
+        let (deployment, input) = upstream_deployment("test-secret", "upstream-model");
         let (publisher, sources) = ServingTargetsPublisher::new();
-        publisher
-            .publish(upstream_serving_targets(&deployment, None).expect("initial upstream target"));
+        publisher.publish(
+            upstream_serving_targets(&deployment, &input, None).expect("initial upstream target"),
+        );
         let mut initial = sources.snapshot();
         let target = initial.targets.remove(0);
         let lease = sources.lease_for(&target).expect("initial target lease");
@@ -168,7 +166,7 @@ mod tests {
         );
         publisher.upsert_deployment(
             &ModelDeploymentId(deployment.model_deployment_id.clone()),
-            upstream_serving_targets(&renamed, None).expect("renamed upstream target"),
+            upstream_serving_targets(&renamed, &input, None).expect("renamed upstream target"),
         );
 
         assert_eq!(sources.snapshot().targets, vec![target.clone()]);
@@ -177,21 +175,20 @@ mod tests {
         assert_eq!(*revocation.borrow(), None);
 
         let mut edited = renamed;
-        edited
-            .upstream_desired_configuration
-            .as_mut()
-            .expect("upstream desired configuration")
-            .endpoint
-            .as_mut()
-            .expect("upstream endpoint")
-            .base_url = "https://replacement.example/v1".to_owned();
+        let mut input = input;
+        input.api_key = "replacement-key".into();
+        edited.upstream_desired_configuration = Some(
+            crate::model::repository::upstream_parts(&edited.model_deployment_id, &input, None)
+                .unwrap()
+                .0,
+        );
         assert_ne!(
             upstream_reconcile_generation(&edited),
             upstream_reconcile_generation(&deployment)
         );
         publisher.upsert_deployment(
             &ModelDeploymentId(deployment.model_deployment_id),
-            upstream_serving_targets(&edited, None).expect("edited upstream target"),
+            upstream_serving_targets(&edited, &input, None).expect("edited upstream target"),
         );
         assert_eq!(
             *revocation.borrow_and_update(),
@@ -201,8 +198,8 @@ mod tests {
 
     #[test]
     fn upstream_target_carries_complete_metadata_and_redacts_private_dispatch() {
-        let deployment = upstream_deployment("test-secret", "upstream-model");
-        let targets = upstream_serving_targets(&deployment, None).expect("upstream target");
+        let (deployment, input) = upstream_deployment("test-secret", "upstream-model");
+        let targets = upstream_serving_targets(&deployment, &input, None).expect("upstream target");
         let [ServingTarget::Upstream(target)] = targets.as_slice() else {
             panic!("expected upstream target");
         };
@@ -222,8 +219,9 @@ mod tests {
         assert!(!format!("{target:?}").contains("test-secret"));
         assert!(!format!("{:?}", target.dispatch()).contains("test-secret"));
 
-        let replacement = upstream_deployment("replacement-secret", "replacement-model");
-        let replacement = upstream_serving_targets(&replacement, None).expect("replacement target");
+        let (replacement, input) = upstream_deployment("replacement-secret", "replacement-model");
+        let replacement =
+            upstream_serving_targets(&replacement, &input, None).expect("replacement target");
         let [ServingTarget::Upstream(replacement)] = replacement.as_slice() else {
             panic!("expected replacement upstream target");
         };
@@ -233,40 +231,53 @@ mod tests {
         );
     }
 
-    fn upstream_deployment(api_key: &str, upstream_model_id: &str) -> ModelDeploymentDeclaration {
-        ModelDeploymentDeclaration {
-            model_deployment_id: "upstream-deployment".to_owned(),
-            snapshot: Some(ModelDeploymentSnapshot {
-                source: Some(ModelDeploymentSnapshotSource::Upstream(
-                    UpstreamModelDeploymentSnapshot {
-                        upstream_model_template: Some(UpstreamModelTemplate {
-                            upstream_model_template_id: "openai-compatible".to_owned(),
-                            display_name: "OpenAI-compatible".to_owned(),
-                            wire_protocol: UpstreamWireProtocol::OpenaiCompatible as i32,
-                        }),
-                    },
-                )),
+    fn upstream_deployment(
+        api_key: &str,
+        upstream_model_id: &str,
+    ) -> (
+        ModelDeploymentDeclaration,
+        UpstreamModelDesiredConfiguration,
+    ) {
+        let input = UpstreamModelDesiredConfiguration {
+            upstream_model_id: upstream_model_id.to_owned(),
+            api_key: api_key.to_owned(),
+            input_capabilities: Some(UpstreamModelInputCapabilities {
+                supports_text: true,
+                supports_image: true,
             }),
-            desired_state: ModelDeploymentDesiredState::Present as i32,
-            upstream_desired_configuration: Some(UpstreamModelDesiredConfiguration {
-                upstream_model_id: upstream_model_id.to_owned(),
-                api_key: api_key.to_owned(),
-                input_capabilities: Some(UpstreamModelInputCapabilities {
-                    supports_text: true,
-                    supports_image: true,
-                }),
-                endpoint: Some(OpenAiCompatibleEndpointConfiguration {
-                    base_url: "https://endpoint.example/v1".to_owned(),
-                    allow_insecure_http: false,
-                    tailcat_address: String::new(),
-                }),
-                boundary: Some(UpstreamModelBoundary {
-                    locality: UpstreamModelLocality::PublicExternal as i32,
-                    trust_domain: "endpoint.example".to_owned(),
-                    data_egress_class: UpstreamModelDataEgressClass::PublicInternet as i32,
-                }),
+            endpoint: Some(OpenAiCompatibleEndpointConfiguration {
+                base_url: "https://endpoint.example/v1".to_owned(),
+                allow_insecure_http: false,
+                tailcat_address: String::new(),
             }),
-            ..Default::default()
-        }
+            boundary: Some(UpstreamModelBoundary {
+                locality: UpstreamModelLocality::PublicExternal as i32,
+                trust_domain: "endpoint.example".to_owned(),
+                data_egress_class: UpstreamModelDataEgressClass::PublicInternet as i32,
+            }),
+        };
+        let config = crate::model::repository::upstream_parts("upstream-deployment", &input, None)
+            .unwrap()
+            .0;
+        (
+            ModelDeploymentDeclaration {
+                model_deployment_id: "upstream-deployment".to_owned(),
+                snapshot: Some(ModelDeploymentSnapshot {
+                    source: Some(ModelDeploymentSnapshotSource::Upstream(
+                        UpstreamModelDeploymentSnapshot {
+                            upstream_model_template: Some(UpstreamModelTemplate {
+                                upstream_model_template_id: "openai-compatible".to_owned(),
+                                display_name: "OpenAI-compatible".to_owned(),
+                                wire_protocol: UpstreamWireProtocol::OpenaiCompatible as i32,
+                            }),
+                        },
+                    )),
+                }),
+                desired_state: ModelDeploymentDesiredState::Present as i32,
+                upstream_desired_configuration: Some(config),
+                ..Default::default()
+            },
+            input,
+        )
     }
 }

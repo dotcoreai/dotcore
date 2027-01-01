@@ -6,7 +6,7 @@
 //! state, so model deployment product state is visible only through this
 //! controller.
 
-use dotcore_site::{repository::ApplicationRouteReference, validation::SiteDeclarationRules};
+use dotcore_site::repository::ApplicationRouteReference;
 
 mod advisory;
 pub(crate) mod compatibility;
@@ -46,10 +46,4 @@ pub use recommendation::{
 /// reports the application deployment that uses an inference route the teardown would remove.
 pub type ModelTeardownApplicationRouteBlocker = ApplicationRouteReference;
 
-/// The inference controller's rules for model declarations in the desired site, which site loading
-/// and validation apply without naming the controller.
-pub(crate) fn site_declaration_rules() -> SiteDeclarationRules {
-    SiteDeclarationRules {
-        validate_local_model_declaration: engine::engine_pin::validate_node_resolved_declaration,
-    }
-}
+pub(crate) use engine::engine_pin::validate_node_resolved_declaration;

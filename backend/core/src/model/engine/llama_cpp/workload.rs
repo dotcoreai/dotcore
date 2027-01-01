@@ -380,23 +380,39 @@ mod tests {
             }
             _ => panic!("local snapshot"),
         };
-        local.custom_argument_tokens = vec![
+        let custom_arguments = vec![
             "--threads=4".to_owned(),
             "--threads".to_owned(),
             "2".to_owned(),
             String::new(),
             "  shell $(echo inert)  ".to_owned(),
         ];
-        let plan = super::super::plan::translate(local).expect("translated plan");
-
-        let materialized =
-            materialize_plan(&plan, None, &prepared([("model", "/cache/model.gguf")]))
-                .expect("materialized plan");
-
+        local.desired_launch_plan =
+            Some(super::super::plan::translate_with_custom(local, &custom_arguments).unwrap());
+        let mut model = resolved(snapshot);
+        model
+            .bind(Some(
+                &dotcore_proto::dotcore::model::private::v1::ModelLaunchInputs {
+                    custom_arguments,
+                    ..Default::default()
+                },
+            ))
+            .unwrap();
+        let materialized = crate::model::engine::EngineIntegrationRegistry::production()
+            .materialize_workload(
+                &model,
+                &target(),
+                &prepared([("model", "/cache/model.gguf")]),
+                "deployment",
+            )
+            .unwrap();
         assert_eq!(
             materialized.arguments[17..]
                 .iter()
-                .map(|argument| argument.as_literal().expect("literal custom argument"))
+                .map(|argument| match argument.segments() {
+                    [dotcore_runtime::WorkloadValueSegment::Private(Some(value))] => value.expose(),
+                    _ => panic!("expected private argument"),
+                })
                 .collect::<Vec<_>>(),
             [
                 "--threads=4",

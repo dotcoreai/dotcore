@@ -102,7 +102,13 @@ fn startup_log_protection_selects_sensitive_environment_values() {
     ]);
     assert_eq!(
         super::protected_startup_values(
-            &test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present),
+            &dotcore_proto::dotcore::model::private::v1::ModelAssignment {
+                declaration: Some(
+                    test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present)
+                        .clone()
+                ),
+                ..Default::default()
+            },
             &environment
         )
         .values(),
@@ -127,7 +133,13 @@ fn startup_log_protection_selects_run_together_sensitive_names() {
         ),
     ]);
     let protected = super::protected_startup_values(
-        &test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present),
+        &dotcore_proto::dotcore::model::private::v1::ModelAssignment {
+            declaration: Some(
+                test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present)
+                    .clone(),
+            ),
+            ..Default::default()
+        },
         &environment,
     );
     assert_eq!(
@@ -155,7 +167,13 @@ fn startup_log_protection_selects_literal_parts_of_symbolic_sensitive_values() {
     ]);
     assert_eq!(
         super::protected_startup_values(
-            &test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present),
+            &dotcore_proto::dotcore::model::private::v1::ModelAssignment {
+                declaration: Some(
+                    test_desired_deployment("fixture-model", ModelDeploymentDesiredState::Present)
+                        .clone()
+                ),
+                ..Default::default()
+            },
             &environment
         )
         .values(),
@@ -535,7 +553,13 @@ async fn protected_launch_values_never_leave_the_node_in_a_realization_failure()
             WorkloadValue::literal("fixture-model".to_owned()),
         ),
     ]);
-    let protected: ProtectedLogValues = super::protected_startup_values(&deployment, &environment);
+    let protected: ProtectedLogValues = super::protected_startup_values(
+        &dotcore_proto::dotcore::model::private::v1::ModelAssignment {
+            declaration: Some(deployment.clone()),
+            ..Default::default()
+        },
+        &environment,
+    );
     let error = ModelLifecycleError::configuration(format!(
         "engine rejected HF_TOKEN={SECRET} for fixture-model"
     ));
@@ -3838,6 +3862,10 @@ async fn a_workload_is_created_without_waiting_for_the_telemetry_memory_probe() 
         .inner
         .transition_workload(
             &desired,
+            &dotcore_proto::dotcore::model::private::v1::ModelAssignment {
+                declaration: Some(desired.clone()),
+                ..Default::default()
+            },
             target,
             &launch,
             WorkloadTransition::Create {
@@ -4317,8 +4345,9 @@ async fn a_secret_engine_value_reaches_no_log_failure_text_telemetry_or_command(
     };
     let calls = Arc::new(Mutex::new(Vec::new()));
     let desired = TestDesired::new(calls.clone());
-    let deployment =
+    let (deployment, private) =
         crate::model::test_support::test_strata_desired_deployment_with_api_key("model", SENTINEL);
+    desired.store(private);
     let identity = crate::model::test_support::expected_identity(
         &test_site(),
         &deployment,
@@ -7361,6 +7390,10 @@ async fn replacement_session_rejects_suspended_create_and_start_completions() {
                     .inner
                     .transition_workload(
                         &desired_deployment,
+                        &dotcore_proto::dotcore::model::private::v1::ModelAssignment {
+                            declaration: Some(desired_deployment.clone()),
+                            ..Default::default()
+                        },
                         &target,
                         &launch,
                         super::workload_transition::workload_transition(
@@ -7633,7 +7666,7 @@ async fn a_full_gpu_deployment_without_a_context_per_request_serves_what_the_eng
         });
     local.desired_launch_plan = Some(
         crate::model::test_support::test_engine_integrations()
-            .translate(local)
+            .translate(local, &[])
             .expect("full GPU launch plan"),
     );
     site.model_deployments.push(desired_deployment.clone());

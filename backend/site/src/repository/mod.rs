@@ -18,6 +18,7 @@ use dotcore_proto::dotcore::{
         ModelDeploymentDeclaration, ModelDeploymentDesiredState, ModelDeploymentLifecycleTransition,
     },
     scheduling::v1::SchedulingRule,
+    site::manager::v1::{ApplicationSecrets, ModelSecrets, SiteSecrets},
     site::v1::{ConsoleSettings, RouteIdentityAllocator, SchedulingRuleIdentityAllocator, Site},
 };
 use tracing::{error, info, warn};
@@ -26,7 +27,7 @@ use super::{
     deployment_identity,
     persistence::{AtomicSiteFileWriter, SiteFileWriter},
     route_identity,
-    validation::{SiteDeclarationRules, load_validated_site, validate_site},
+    validation::{SiteDeclarationRules, validate_site},
     view::desired::reject_node_view_growth,
 };
 
@@ -133,6 +134,86 @@ impl SiteRepository {
         })
     }
 
+    /// Reads one model's private values only if the supplied declaration is still current.
+    pub fn model_secrets(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<Option<ModelSecrets>, SiteRepositoryError> {
+        let state = lock(&self.state)?;
+        if !state.site.model_deployments.contains(declaration) {
+            return Err(SiteRepositoryError::Unavailable);
+        }
+        Ok(state
+            .secrets
+            .models
+            .iter()
+            .find(|m| m.deployment_id == declaration.model_deployment_id)
+            .cloned())
+    }
+
+    /// Reads one application's private values with its exact accepted declaration.
+    pub fn application_secrets(
+        &self,
+        declaration: &ApplicationDeploymentDeclaration,
+    ) -> Result<Option<ApplicationSecrets>, SiteRepositoryError> {
+        let state = lock(&self.state)?;
+        if !state.site.application_deployments.contains(declaration) {
+            return Err(SiteRepositoryError::Unavailable);
+        }
+        Ok(state
+            .secrets
+            .applications
+            .iter()
+            .find(|a| a.deployment_id == declaration.application_deployment_id)
+            .cloned())
+    }
+
+    /// Checks an application's inference key under the same guard as the access decision.
+    pub fn with_application_key<T>(
+        &self,
+        id: &str,
+        read: impl FnOnce(&str) -> T,
+    ) -> Result<Option<T>, SiteRepositoryError> {
+        use dotcore_proto::dotcore::catalog::v1::application_secret_binding::Source;
+
+        self.with_private(|site, private| {
+            let declaration = site
+                .application_deployments
+                .iter()
+                .find(|app| app.application_deployment_id == id)?;
+            if !matches!(
+                declaration.desired_state(),
+                ApplicationDeploymentDesiredState::Present
+                    | ApplicationDeploymentDesiredState::Paused
+            ) {
+                return None;
+            }
+            let graph = declaration.snapshot.as_ref()?.graph.as_ref()?;
+            let values = private
+                .applications
+                .iter()
+                .find(|app| app.deployment_id == id)?;
+            let attachment = values.attachments.iter().find(|attachment| {
+                graph.services.iter().any(|service| {
+                    service.service_name == attachment.service_name
+                        && service.secret_bindings.iter().any(|binding| {
+                            binding.binding_name == attachment.binding_name
+                                && matches!(binding.source, Some(Source::InferenceApiKey(_)))
+                        })
+                })
+            })?;
+            Some(read(&attachment.value))
+        })
+    }
+
+    pub(crate) fn with_private<T>(
+        &self,
+        read: impl FnOnce(&Site, &SiteSecrets) -> T,
+    ) -> Result<T, SiteRepositoryError> {
+        let state = lock(&self.state)?;
+        Ok(read(&state.site, &state.secrets))
+    }
+
     /// Runs an owner-defined application declaration mutation through the shared transaction seam.
     pub fn mutate_application_deployments<T, E: std::error::Error + 'static>(
         &self,
@@ -148,9 +229,38 @@ impl SiteRepository {
         Ok(result)
     }
 
+    /// Creates a deployment and its immutable private inputs in the same transaction.
+    pub fn create_application<T, E: std::error::Error + 'static>(
+        &self,
+        private: ApplicationSecrets,
+        operation: impl FnOnce(&mut Vec<ApplicationDeploymentDeclaration>) -> Result<T, E>,
+    ) -> Result<T, ScopedSiteMutationError<E>> {
+        let mut current = lock(&self.state).map_err(ScopedSiteMutationError::Repository)?;
+        let mut candidate = current.site.clone();
+        let result = operation(&mut candidate.application_deployments)
+            .map_err(ScopedSiteMutationError::Owner)?;
+        validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
+        let mut secrets = current.secrets.clone();
+        if !private.parameters.is_empty() || !private.attachments.is_empty() {
+            secrets.applications.push(private);
+        }
+        self.persist_pair(&mut current, candidate, secrets)
+            .map_err(ScopedSiteMutationError::Repository)?;
+        Ok(result)
+    }
+
     /// Runs an owner-defined model declaration mutation through the shared transaction seam.
     pub fn mutate_model_deployments<T, E: std::error::Error + 'static>(
         &self,
+        operation: impl FnOnce(&mut ModelSiteTransaction<'_>) -> Result<T, E>,
+    ) -> Result<T, ScopedSiteMutationError<E>> {
+        self.mutate_model_configuration(None, operation)
+    }
+
+    /// Replaces the named model's credentials atomically with its endpoint configuration.
+    pub fn mutate_model_configuration<T, E: std::error::Error + 'static>(
+        &self,
+        replacement: Option<(&str, Option<ModelSecrets>)>,
         operation: impl FnOnce(&mut ModelSiteTransaction<'_>) -> Result<T, E>,
     ) -> Result<T, ScopedSiteMutationError<E>> {
         let mut current = lock(&self.state).map_err(ScopedSiteMutationError::Repository)?;
@@ -161,7 +271,20 @@ impl SiteRepository {
         };
         let result = operation(&mut transaction).map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        self.persist_mutation(&mut current, candidate)
+        let mut secrets = crate::private_site::retained(&candidate, &current.secrets);
+        if let Some((id, value)) = replacement {
+            if value.as_ref().is_some_and(|r| r.deployment_id != id) {
+                return Err(ScopedSiteMutationError::Repository(
+                    SiteRepositoryError::invalid_site("incorrect private model owner"),
+                ));
+            }
+            secrets.models.retain(|r| r.deployment_id != id);
+            secrets.models.extend(value);
+            secrets
+                .models
+                .sort_by(|a, b| a.deployment_id.cmp(&b.deployment_id));
+        }
+        self.persist_pair(&mut current, candidate, secrets)
             .map_err(ScopedSiteMutationError::Repository)?;
         Ok(result)
     }
@@ -218,13 +341,13 @@ impl SiteRepository {
         &self,
         token: Option<String>,
     ) -> Result<(), SiteRepositoryError> {
-        self.mutate_without_reconciliation(|candidate| {
-            candidate.hugging_face_token = token;
-            Ok::<_, std::convert::Infallible>(())
-        })
-        .map_err(|error| match error {
-            ScopedSiteMutationError::Repository(error) => error,
-        })
+        let mut current = lock(&self.state)?;
+        let mut candidate = current.site.clone();
+        let mut secrets = current.secrets.clone();
+        secrets.hugging_face_token = token;
+        crate::private_site::select(&mut candidate, &current.secrets, &secrets)?;
+        current.secrets = secrets;
+        self.write_accepted(&mut current, candidate)
     }
 
     /// Accepts one owner-prepared deployment and the routes `expose` declares for it as one
@@ -233,6 +356,7 @@ impl SiteRepository {
     pub fn accept_model_deployment_exposure<E: std::error::Error + 'static>(
         &self,
         deployment: ModelDeploymentDeclaration,
+        private: Option<ModelSecrets>,
         expose: impl FnOnce(&mut RouteSiteTransaction<'_>) -> Result<(), E>,
     ) -> Result<(), ScopedSiteMutationError<E>> {
         let mut current = lock(&self.state).map_err(ScopedSiteMutationError::Repository)?;
@@ -241,7 +365,12 @@ impl SiteRepository {
         expose(&mut RouteSiteTransaction::new(&mut candidate))
             .map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        self.persist_mutation(&mut current, candidate)
+        let mut secrets = current.secrets.clone();
+        secrets.models.extend(private);
+        secrets
+            .models
+            .sort_by(|a, b| a.deployment_id.cmp(&b.deployment_id));
+        self.persist_pair(&mut current, candidate, secrets)
             .map_err(ScopedSiteMutationError::Repository)
     }
 
@@ -467,10 +596,17 @@ impl SiteRepository {
         writer: Arc<dyn SiteFileWriter>,
         rules: SiteDeclarationRules,
     ) -> Result<Self, SiteRepositoryError> {
-        let site = load_validated_site(path, &rules)?;
+        let (mut site, secrets) = crate::private_site::load(path)?;
+        rules.validate_private(&site, &secrets)?;
+        validate_site(&site, &rules)?;
+        route_identity::cover_declared_routes(&mut site);
         Ok(Self {
             path: path.to_owned(),
-            state: Arc::new(Mutex::new(SiteState { site, dirty: false })),
+            state: Arc::new(Mutex::new(SiteState {
+                site,
+                secrets,
+                dirty: false,
+            })),
             writer,
             listeners: Arc::new(Mutex::new(Vec::new())),
             change_observers: Arc::new(Mutex::new(Vec::new())),
@@ -488,8 +624,16 @@ impl SiteRepository {
         let mut candidate = current.site.clone();
         let result = operation(&mut candidate).map_err(ScopedSiteMutationError::Owner)?;
         validate_site(&candidate, &self.rules).map_err(ScopedSiteMutationError::Repository)?;
-        reject_node_view_growth(&current.site, &candidate)
+        crate::private_site::validate_pair(&candidate, &current.secrets)
+            .map_err(SiteRepositoryError::InvalidSite)
             .map_err(ScopedSiteMutationError::Repository)?;
+        reject_node_view_growth(
+            &current.site,
+            &current.secrets,
+            &candidate,
+            &current.secrets,
+        )
+        .map_err(ScopedSiteMutationError::Repository)?;
         self.write_accepted(&mut current, candidate)
             .map_err(ScopedSiteMutationError::Repository)?;
         Ok(result)
@@ -515,7 +659,23 @@ impl SiteRepository {
         current: &mut SiteState,
         candidate: Site,
     ) -> Result<(), SiteRepositoryError> {
-        reject_node_view_growth(&current.site, &candidate)?;
+        let secrets = crate::private_site::retained(&candidate, &current.secrets);
+        self.persist_pair(current, candidate, secrets)
+    }
+
+    fn persist_pair(
+        &self,
+        current: &mut SiteState,
+        mut candidate: Site,
+        secrets: SiteSecrets,
+    ) -> Result<(), SiteRepositoryError> {
+        candidate
+            .secret_generation
+            .clone_from(&current.site.secret_generation);
+        crate::private_site::select(&mut candidate, &current.secrets, &secrets)?;
+        self.rules.validate_private(&candidate, &secrets)?;
+        reject_node_view_growth(&current.site, &current.secrets, &candidate, &secrets)?;
+        current.secrets = secrets;
         let persistence = self.write_accepted(current, candidate);
         self.notify_change(&current.site);
         persistence
@@ -532,9 +692,12 @@ impl SiteRepository {
         candidate: Site,
         accepted: impl FnOnce(),
     ) -> Result<(), SiteRepositoryError> {
-        reject_node_view_growth(&current.site, &candidate)?;
+        let mut candidate = candidate;
+        let secrets = crate::private_site::retained(&candidate, &current.secrets);
+        crate::private_site::select(&mut candidate, &current.secrets, &secrets)?;
+        reject_node_view_growth(&current.site, &current.secrets, &candidate, &secrets)?;
         if let Err(error) =
-            crate::private_site::publish(&self.path, &candidate, self.writer.as_ref())
+            crate::private_site::publish(&self.path, &candidate, &secrets, self.writer.as_ref())
         {
             error!(
                 event_kind = "site_store_write_rejected",
@@ -561,6 +724,7 @@ impl SiteRepository {
             return Err(SiteRepositoryError::Storage(error));
         }
         current.site = candidate;
+        current.secrets = secrets;
         current.dirty = false;
         info!(
             event_kind = "site_store_write_succeeded",
@@ -599,8 +763,12 @@ impl SiteRepository {
     ) -> Result<(), SiteRepositoryError> {
         current.dirty = true;
         current.site = candidate;
-        let persistence =
-            crate::private_site::publish(&self.path, &current.site, self.writer.as_ref());
+        let persistence = crate::private_site::publish(
+            &self.path,
+            &current.site,
+            &current.secrets,
+            self.writer.as_ref(),
+        );
         match &persistence {
             Ok(()) => {
                 current.dirty = false;
@@ -767,6 +935,7 @@ impl Clone for SiteRepository {
 
 struct SiteState {
     site: Site,
+    secrets: SiteSecrets,
     /// Whether accepted memory may differ from the last confirmed `site.yaml` write.
     dirty: bool,
 }

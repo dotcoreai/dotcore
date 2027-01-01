@@ -750,9 +750,15 @@ fn matching_initialization_preserves_the_hugging_face_token_but_replacement_refu
         [InitialApplicationRuntime::Simulated],
     );
     let path = root.join(SITE_FILE);
-    let mut site = inputs.site().clone();
-    site.hugging_face_token = Some("PRIVATE-hub".into());
-    crate::test_support::write_site(&path, &site);
+    let repository = crate::repository::SiteRepository::load(
+        &path,
+        crate::test_support::site_declaration_rules(),
+    )
+    .unwrap();
+    repository
+        .update_hugging_face_token(Some("PRIVATE-hub".into()))
+        .unwrap();
+    let site = repository.snapshot().unwrap();
 
     assert!(matches!(
         writer.initialize(&root, &inputs, &request, false).unwrap(),

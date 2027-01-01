@@ -71,6 +71,13 @@ const MAXIMUM_EXPERT_CACHE_SLOTS: u64 = i32::MAX as u64;
 pub(crate) fn translate(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
 ) -> Result<PortableModelLaunchPlan, BasaltPlanError> {
+    translate_with_custom(snapshot, &[])
+}
+
+pub(crate) fn translate_with_custom(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    custom: &[String],
+) -> Result<PortableModelLaunchPlan, BasaltPlanError> {
     let state = resolved_state(snapshot)?;
     let fixed = state
         .fixed_settings
@@ -98,7 +105,7 @@ pub(crate) fn translate(
     }
     // The server hands every word it doesn't know to its engine, where any token could set an
     // option the plan owns.
-    if let Some(token) = snapshot.custom_argument_tokens.first() {
+    if let Some(token) = custom.first() {
         return Err(BasaltPlanError::CustomArgument(
             crate::model::engine::custom_argument_flag(token).to_owned(),
         ));
@@ -1379,11 +1386,11 @@ mod tests {
 
     #[test]
     fn custom_arguments_are_refused() {
-        let mut local = local(local_model_snapshot("qwen4-35b-a3b"));
-        local.custom_argument_tokens = vec!["--ple-io=ram".to_owned()];
+        let local = local(local_model_snapshot("qwen4-35b-a3b"));
+        let custom = ["--ple-io=ram".to_owned()];
 
         assert!(matches!(
-            translate(&local),
+            super::translate_with_custom(&local,&custom),
             Err(BasaltPlanError::CustomArgument(flag)) if flag == "--ple-io"
         ));
     }

@@ -260,11 +260,15 @@ impl ModelRealizerInner {
             )
             .await?;
         self.commit_operation(operation, || ())?;
+        let assignment = self
+            .desired
+            .assignment(desired)
+            .map_err(crate::model::deployment_state::desired_error)?;
         self.restart_stopped_workload(
-            desired,
+            &assignment,
             target,
             operation,
-            &protected_startup_values(desired, &launch.spec.environment),
+            &protected_startup_values(&assignment, &launch.spec.environment),
             &target.execution_target_id,
             launch,
             workload,
@@ -350,10 +354,15 @@ impl ModelRealizerInner {
         let integrations = Arc::clone(&self.engine_integrations);
         let target_id = target.execution_target_id.clone();
         let workload_id = workload.workload_id.clone();
-        let protected = protected_startup_values(desired, &launch.spec.environment);
+        let protected = self
+            .desired
+            .assignment(desired)
+            .ok()
+            .map(|assignment| protected_startup_values(&assignment, &launch.spec.environment));
         let desired = desired.clone();
         Box::new(move |window| {
             Box::pin(async move {
+                let protected = protected?;
                 // Some runtimes truncate history bounds to whole seconds. Read through that
                 // second so the final moments of the old attempt aren't lost, then use exact edges.
                 let before =
@@ -391,7 +400,10 @@ impl ModelRealizerInner {
         else {
             return StoppedOutput::default();
         };
-        let protected = protected_startup_values(desired, &launch.spec.environment);
+        let Ok(assignment) = self.desired.assignment(desired) else {
+            return StoppedOutput::default();
+        };
+        let protected = protected_startup_values(&assignment, &launch.spec.environment);
         let launch = crate::model::realizer::launch::resolved_launch(desired).ok();
         stopped_output(history, &protected, &|output| {
             let launch = launch.as_ref()?;

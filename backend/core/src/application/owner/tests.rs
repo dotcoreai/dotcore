@@ -9,7 +9,7 @@ use std::{
 };
 
 use dotcore_catalog::{CatalogBuilder, OciArtifactPolicy};
-use dotcore_proto::dotcore::application::v1::ApplicationSecretAttachment;
+use dotcore_proto::dotcore::application::private::v1::ApplicationSecretAttachment;
 use dotcore_proto::dotcore::{
     application::private::v1::{ApplicationLifecycleObservation, ApplicationStatusStage},
     application::v1::{
@@ -139,6 +139,7 @@ async fn pause_and_resume_operations_are_idempotent_and_clear_public_endpoint() 
         .expect("desired deployment");
     let launch = workload_group_launch(
         &deployment,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -1318,14 +1319,16 @@ async fn worker_deployment_retains_its_manager_inference_connection_until_remova
         vec![("base-url", "http://100.64.0.76:6421/v1")]
     );
 
+    let private = desired.private_values(&declared).unwrap();
     let launch = workload_group_launch(
         &declared,
+        &private.attachments,
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
     .expect("worker launch");
     let unit = &launch.units[&WorkloadUnitName("web".to_owned())];
-    let key = &declared.secret_attachments[0].value;
+    let key = &private.attachments[0].value;
     let environment = exposed_environment(unit);
     assert!(environment["OPENAI_API_KEY"] == *key);
     assert_eq!(
@@ -1493,6 +1496,7 @@ async fn created_deployments_hold_distinct_published_ports_through_teardown_and_
     assert_eq!(retained.published_port, second.published_port);
     let launch = workload_group_launch(
         &retained,
+        &[],
         Ipv4Addr::new(10, 0, 0, 2),
         test_inference_route_resolver().as_ref(),
     )
@@ -1704,6 +1708,7 @@ async fn route_input_uses_its_literal_without_a_route_link() {
     );
     let launch = workload_group_launch(
         &declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -3153,6 +3158,7 @@ async fn deployment_creation_resolves_parameter_overrides_over_defaults() {
     );
     let launch = workload_group_launch(
         &declaration,
+        &[],
         Ipv4Addr::LOCALHOST,
         test_inference_route_resolver().as_ref(),
     )
@@ -3400,13 +3406,14 @@ async fn inference_keys_are_distinct_and_only_retained_as_secret_attachments() {
             })
             .expect("created declaration");
 
-        let key = &declaration.secret_attachments[2].value;
+        let private = desired.private_values(declaration).unwrap();
+        let key = &private.attachments[2].value;
         assert!(key.starts_with(&format!(
             "dotcore_app-{}_",
             created.application_deployment_id
         )));
-        assert!(key != &declaration.secret_attachments[0].value);
-        assert!(key == &declaration.secret_attachments[3].value);
+        assert!(key != &private.attachments[0].value);
+        assert!(key == &private.attachments[3].value);
         assert!(previous_key.as_ref() != Some(key));
         assert!(
             !dotcore_proto::yaml::to_string(&created)
@@ -3421,16 +3428,24 @@ async fn inference_keys_are_distinct_and_only_retained_as_secret_attachments() {
         );
 
         if let Some(previous) = &previous_key {
-            let mut mismatched = declaration.clone();
-            mismatched.secret_attachments[3].value.clone_from(previous);
+            let mut mismatched = private.clone();
+            mismatched.attachments[3].value.clone_from(previous);
             assert!(matches!(
-                crate::application::repository::validate_declaration(&mismatched),
+                crate::application::repository::validate_secret_attachments(
+                    declaration,
+                    &mismatched.parameters,
+                    &mismatched.attachments
+                ),
                 Err(ApplicationRepositoryError::InvalidState)
             ));
 
-            mismatched.secret_attachments[2].value.clone_from(previous);
+            mismatched.attachments[2].value.clone_from(previous);
             assert!(matches!(
-                crate::application::repository::validate_declaration(&mismatched),
+                crate::application::repository::validate_secret_attachments(
+                    declaration,
+                    &mismatched.parameters,
+                    &mismatched.attachments
+                ),
                 Err(ApplicationRepositoryError::InvalidState)
             ));
         }
@@ -3497,11 +3512,12 @@ async fn deployment_creation_generates_missing_secrets_once_and_keeps_typed_ones
         .expect("generated declaration")
         .clone();
     // The bcrypt form is a hash computed at create that verifies against the generated value.
-    let password_hash = declaration.secret_attachments[1].value.clone();
+    let private = desired.private_values(&declaration).unwrap();
+    let password_hash = private.attachments[1].value.clone();
     assert!(password_hash.starts_with("$2b$10$"));
     assert!(bcrypt::verify(&generated_password, &password_hash).expect("verifiable hash"));
     assert_eq!(
-        declaration.secret_attachments,
+        private.attachments,
         [
             ApplicationSecretAttachment {
                 service_name: "web".to_owned(),
@@ -3528,15 +3544,17 @@ async fn deployment_creation_generates_missing_secrets_once_and_keeps_typed_ones
             .collect::<Vec<_>>(),
         [("USERNAME", "admin")]
     );
-    let launch = |declaration: &ApplicationDeploymentDeclaration| {
+    let launch = |declaration: &ApplicationDeploymentDeclaration,
+                  attachments: &[ApplicationSecretAttachment]| {
         workload_group_launch(
             declaration,
+            attachments,
             Ipv4Addr::LOCALHOST,
             test_inference_route_resolver().as_ref(),
         )
         .expect("workload launch")
     };
-    let first_launch = launch(&declaration);
+    let first_launch = launch(&declaration, &private.attachments);
     assert_eq!(
         exposed_environment(&first_launch.units[&WorkloadUnitName("web".to_owned())]),
         BTreeMap::from([
@@ -3545,21 +3563,23 @@ async fn deployment_creation_generates_missing_secrets_once_and_keeps_typed_ones
             ("USERNAME".to_owned(), "admin".to_owned()),
         ])
     );
-    assert_eq!(launch(&declaration), first_launch);
+    assert_eq!(launch(&declaration, &private.attachments), first_launch);
     // Launch types never show a secret in their `Debug` form.
     let launch_debug = format!("{first_launch:?}");
     assert!(!launch_debug.contains(&generated_password));
     assert!(!launch_debug.contains(&password_hash));
     // The generation is published in container names and labels, so secret values never shape
     // it; the variables receiving them still do.
-    let generation = |declaration: &ApplicationDeploymentDeclaration| {
-        launch(declaration).correlation.reconcile_generation
-    };
-    let mut other_secrets = declaration.clone();
-    other_secrets.secret_attachments[0].value = "other-password".to_owned();
-    other_secrets.secret_attachments[1].value =
-        bcrypt::hash("other-password", 4).expect("other hash");
-    assert_eq!(generation(&other_secrets), generation(&declaration));
+    let generation = first_launch.correlation.reconcile_generation;
+    let mut other_secrets = private.clone();
+    other_secrets.attachments[0].value = "other-password".to_owned();
+    other_secrets.attachments[1].value = bcrypt::hash("other-password", 4).expect("other hash");
+    assert_eq!(
+        launch(&declaration, &other_secrets.attachments)
+            .correlation
+            .reconcile_generation,
+        generation
+    );
     let mut renamed_variable = declaration.clone();
     renamed_variable
         .snapshot
@@ -3571,7 +3591,12 @@ async fn deployment_creation_generates_missing_secrets_once_and_keeps_typed_ones
         .services[0]
         .secret_bindings[0]
         .environment_variable = "RENAMED_PASSWORD".to_owned();
-    assert_ne!(generation(&renamed_variable), generation(&declaration));
+    assert_ne!(
+        launch(&renamed_variable, &private.attachments)
+            .correlation
+            .reconcile_generation,
+        generation
+    );
     drop(controller);
 
     // A restarted control plane reads the retained value and hash back, and never generates or
@@ -3579,12 +3604,21 @@ async fn deployment_creation_generates_missing_secrets_once_and_keeps_typed_ones
     let path = directory.join("site.yaml");
     let mut persisted_site = site();
     persisted_site.application_deployments = declarations.clone();
-    dotcore_site::test_support::write_site(&path, &persisted_site);
-    let reloaded = ApplicationDeclarationRepository::snapshot(
-        &SiteRepository::load(&path, crate::test_support::site_declaration_rules())
-            .expect("reloaded site repository"),
-    )
-    .expect("validated declarations after reload");
+    let applications = declarations
+        .iter()
+        .map(|d| desired.private_values(d).unwrap())
+        .collect();
+    dotcore_site::test_support::write_site_pair(
+        &path,
+        &persisted_site,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            applications,
+            ..Default::default()
+        }),
+    );
+    let repo = SiteRepository::load(&path, crate::test_support::site_declaration_rules()).unwrap();
+    let reloaded = ApplicationDeclarationRepository::snapshot(&repo)
+        .expect("validated declarations after reload");
     assert_eq!(reloaded.deployments, declarations);
     let reloaded_declaration = reloaded
         .deployments
@@ -3593,7 +3627,13 @@ async fn deployment_creation_generates_missing_secrets_once_and_keeps_typed_ones
             declaration.application_deployment_id == generated.application_deployment_id
         })
         .expect("reloaded declaration");
-    let reloaded_launch = launch(reloaded_declaration);
+    let reloaded_launch = launch(
+        reloaded_declaration,
+        &repo
+            .private_values(reloaded_declaration)
+            .unwrap()
+            .attachments,
+    );
     assert_eq!(reloaded_launch, first_launch);
     assert_eq!(
         reloaded_launch.correlation.reconcile_generation,
@@ -3631,12 +3671,14 @@ async fn typed_values_with_equals_signs_and_72_byte_passwords_reach_the_launch()
             })
             .expect("created declaration");
 
-        let password_hash = declaration.secret_attachments[1].value.clone();
+        let private = desired.private_values(&declaration).unwrap();
+        let password_hash = private.attachments[1].value.clone();
         assert!(bcrypt::verify(password, &password_hash).expect("verifiable hash"));
         assert_eq!(
             exposed_environment(
                 &workload_group_launch(
                     &declaration,
+                    &private.attachments,
                     Ipv4Addr::LOCALHOST,
                     test_inference_route_resolver().as_ref(),
                 )
@@ -3666,6 +3708,7 @@ async fn a_switched_group_keeps_values_and_reaches_the_service_only_while_its_sw
         exposed_environment(
             &workload_group_launch(
                 declaration,
+                &desired.private_values(declaration).unwrap().attachments,
                 Ipv4Addr::LOCALHOST,
                 test_inference_route_resolver().as_ref(),
             )
@@ -3703,7 +3746,7 @@ async fn a_switched_group_keeps_values_and_reaches_the_service_only_while_its_sw
             .collect::<Vec<_>>(),
         [("LOGIN", "false")]
     );
-    assert_eq!(off.secret_attachments, []);
+    assert_eq!(desired.private_values(&off).unwrap().attachments, []);
     assert_eq!(
         environment(&off),
         BTreeMap::from([("LOGIN".to_owned(), "false".to_owned())])
@@ -3755,11 +3798,12 @@ async fn a_switched_group_keeps_values_and_reaches_the_service_only_while_its_sw
         [
             boolean_parameter("login", true),
             string_parameter("username", "admin"),
-            string_parameter("password", &on_password),
         ]
     );
-    let password_hash = on
-        .secret_attachments
+    let password_hash = desired
+        .private_values(&on)
+        .unwrap()
+        .attachments
         .iter()
         .find(|attachment| attachment.binding_name == "password-hash")
         .expect("bcrypt attachment")

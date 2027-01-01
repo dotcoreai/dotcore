@@ -13,19 +13,20 @@ use std::{
 
 use dotcore_domain::test_support::{canonical_tempdir, tracing::capture_records};
 use dotcore_proto::dotcore::{
-    application::v1::{
-        ApplicationDeploymentDeclaration, ApplicationSecretAttachment,
-        ResolvedApplicationDeploymentSnapshot,
-    },
+    application::private::v1::{ApplicationRedactionValue, ApplicationSecretAttachment},
+    application::v1::{ApplicationDeploymentDeclaration, ResolvedApplicationDeploymentSnapshot},
     catalog::v1::{
-        ApplicationGraph, EngineParameterSchema, ParameterDefinition, ParameterValue,
-        ParameterValues, parameter_definition::ParameterType, parameter_value,
+        ApplicationGraph, ApplicationSecretBinding, ApplicationService, EngineParameterSchema,
+        ParameterDefinition, ParameterValue, ParameterValues, application_secret_binding,
+        parameter_definition::ParameterType, parameter_value,
     },
+    model::private::v1::{EngineSecret, ModelLaunchInputs, PrivateLaunchLiteral},
     model::v1::{
         ModelDeploymentDeclaration, ModelDeploymentSnapshot, PortableModelLaunchArgumentToken,
         PortableModelLaunchPlan, ResolvedLocalModelDeploymentSnapshot,
         model_deployment_snapshot::Source, portable_model_launch_argument_token::Value,
     },
+    site::manager::v1::{ApplicationSecrets, ModelSecrets, UpstreamCredentials},
 };
 
 use super::*;
@@ -39,25 +40,33 @@ use crate::{
 fn secrets_round_trip_in_place_without_disclosing_copies() {
     let (_root, path) = fixture();
     let site = all_secrets();
-    let (result, records, _) = capture_records(|| publish(&path, &site, &AtomicSiteFileWriter));
+    assert_ordinary(&site.0);
+    let (result, records, _) =
+        capture_records(|| publish_fixture(&path, &site, &AtomicSiteFileWriter));
     result.unwrap();
     let ordinary = fs::read_to_string(&path).unwrap();
     assert!(!ordinary.contains("PRIVATE"));
     assert!(ordinary.contains("public-value"));
     assert!(ordinary.contains("after-symbol"));
     assert!(!format!("{records:?}").contains("PRIVATE"));
-    assert_eq!(read(&path).unwrap().site, site);
+    assert_eq!(load(&path).unwrap(), site);
 
     let private = path.with_file_name(PRIVATE_FILE);
     assert_eq!(fs::metadata(&private).unwrap().mode() & 0o777, 0o600);
     let before = fs::read(&private).unwrap();
     let mut changed = site;
-    changed.model_deployments[0].model_deployment_name = "Renamed".into();
-    publish(&path, &changed, &AtomicSiteFileWriter).unwrap();
+    changed.0.model_deployments[0].model_deployment_name = "Renamed".into();
+    publish_fixture(&path, &changed, &AtomicSiteFileWriter).unwrap();
     assert_eq!(fs::read(&private).unwrap(), before);
-    assert_eq!(read(&path).unwrap().site, changed);
+    assert_eq!(load(&path).unwrap(), changed);
 
-    publish(&path, &empty(), &AtomicSiteFileWriter).unwrap();
+    publish(
+        &path,
+        &empty(),
+        &SiteSecrets::default(),
+        &AtomicSiteFileWriter,
+    )
+    .unwrap();
     assert!(!private.exists());
     assert_eq!(read(&path).unwrap().site, empty());
 }
@@ -85,6 +94,7 @@ fn private_write_failure_identifies_the_site_store_without_values() {
             .contains("write site secrets")
     );
     assert!(!format!("{records:?}").contains("PRIVATE"));
+    assert_ordinary(&repository.snapshot().unwrap());
     assert!(records.iter().any(|record| matches!(
         record,
         dotcore_domain::test_support::tracing::Record::Event { fields, .. }
@@ -98,19 +108,21 @@ fn private_write_failure_identifies_the_site_store_without_values() {
 fn missing_misbound_inline_and_corrupt_values_fail_closed_without_echoing_input() {
     let (_root, path) = fixture();
     let original = all_secrets();
-    publish(&path, &original, &AtomicSiteFileWriter).unwrap();
+    publish_fixture(&path, &original, &AtomicSiteFileWriter).unwrap();
     let ordinary = fs::read_to_string(&path).unwrap();
     let private = path.with_file_name(PRIVATE_FILE);
     let bytes = fs::read_to_string(&private).unwrap();
     let generation = read(&path).unwrap().selected.unwrap().id;
     for damaged in [
-        ordinary.replace("@secret:0", "@secret:1"),
-        ordinary.replace("@secret:1", ""),
+        ordinary.replace("customArgumentIndex: 1", "customArgumentIndex: 0"),
+        ordinary.replace("hasApiKey: true", "hasApiKey: false"),
         ordinary.replace("app-one", "different"),
         ordinary.replace("example-site", "different"),
         ordinary.replace(&generation, "missing"),
-        ordinary.replace("@secret:0", "PRIVATE-inline"),
-        yaml::to_string(&original).unwrap(),
+        format!("{ordinary}huggingFaceToken: PRIVATE-inline\n"),
+        ordinary
+            .replace("public-value", "value")
+            .replace("parameterId: public", "parameterId: key"),
         "siteId: example-site\nsecretGeneration: !PRIVATE-marker invalid".to_owned(),
     ] {
         assert_ne!(ordinary, damaged);
@@ -119,7 +131,7 @@ fn missing_misbound_inline_and_corrupt_values_fail_closed_without_echoing_input(
     }
     // A number in a string field can otherwise appear verbatim in the schema diagnostic.
     let numeric = "983165083";
-    let mut malformed = serde_json::to_value(&original).unwrap();
+    let mut malformed = serde_json::to_value(&original.0).unwrap();
     malformed["modelDeployments"][0]["upstreamDesiredConfiguration"]["apiKey"] =
         serde_json::json!(983165083);
     fs::write(&path, yaml::to_string(&malformed).unwrap()).unwrap();
@@ -139,7 +151,15 @@ fn missing_misbound_inline_and_corrupt_values_fail_closed_without_echoing_input(
         assert_ne!(bytes, damaged);
         fs::write(&private, damaged).unwrap();
         assert_rejected(&path);
-        assert!(publish(&path, &empty(), &AtomicSiteFileWriter).is_err());
+        assert!(
+            publish(
+                &path,
+                &empty(),
+                &SiteSecrets::default(),
+                &AtomicSiteFileWriter
+            )
+            .is_err()
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), ordinary);
     }
     fs::remove_file(private).unwrap();
@@ -147,16 +167,15 @@ fn missing_misbound_inline_and_corrupt_values_fail_closed_without_echoing_input(
 }
 
 #[test]
-fn invalid_declarations_and_duplicate_slots_never_publish_or_disclose_values() {
+fn invalid_declarations_and_duplicate_bindings_never_publish_or_disclose_values() {
     let (_root, path) = fixture();
     let mut duplicate = all_secrets();
-    let app = &mut duplicate.application_deployments[0];
-    app.secret_attachments
-        .push(app.secret_attachments[0].clone());
+    let app = &mut duplicate.1.applications[0];
+    app.attachments.push(app.attachments[0].clone());
     let mut invalid = all_secrets();
-    invalid.model_deployments[0].desired_state = i32::MAX;
+    invalid.0.model_deployments[0].desired_state = i32::MAX;
     for site in [duplicate, invalid] {
-        let error = publish(&path, &site, &AtomicSiteFileWriter).unwrap_err();
+        let error = publish_fixture(&path, &site, &AtomicSiteFileWriter).unwrap_err();
         assert!(!format!("{error:#?}").contains("PRIVATE"));
         assert_eq!(read(&path).unwrap().site, empty());
     }
@@ -165,7 +184,7 @@ fn invalid_declarations_and_duplicate_slots_never_publish_or_disclose_values() {
 #[test]
 fn only_an_owner_private_regular_file_in_a_protected_directory_is_accepted() {
     let (root, path) = fixture();
-    publish(&path, &all_secrets(), &AtomicSiteFileWriter).unwrap();
+    publish_fixture(&path, &all_secrets(), &AtomicSiteFileWriter).unwrap();
     let private = path.with_file_name(PRIVATE_FILE);
     let permissions =
         |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
@@ -194,18 +213,18 @@ fn interruption_at_every_io_boundary_keeps_exactly_the_old_or_new_pair() {
             let (_root, path) = fixture();
             let old = upstream("PRIVATE-old");
             let new = upstream("PRIVATE-replacement");
-            publish(&path, &old, &AtomicSiteFileWriter).unwrap();
+            publish_fixture(&path, &old, &AtomicSiteFileWriter).unwrap();
             let fault = Fault {
                 failure,
                 after,
                 calls: AtomicUsize::new(0),
             };
-            let (result, records, _) = capture_records(|| publish(&path, &new, &fault));
+            let (result, records, _) = capture_records(|| publish_fixture(&path, &new, &fault));
             assert!(fault.calls.load(Ordering::Relaxed) > failure);
             assert!(!format!("{records:?}").contains("PRIVATE"));
             let committed = failure > 9 || (failure == 9 && after);
             let expected = if committed { &new } else { &old };
-            assert_eq!(&read(&path).unwrap().site, expected);
+            assert_eq!(&load(&path).unwrap(), expected);
             if failure > 10 {
                 result.expect("a cleanup failure cannot reject a committed change");
                 assert!(format!("{records:?}").contains("site_secret_cleanup_failed"));
@@ -215,7 +234,7 @@ fn interruption_at_every_io_boundary_keeps_exactly_the_old_or_new_pair() {
                 assert!(matches!(result, Err(SiteStorageError::Storage(_))));
             }
             recover(&path, &crate::test_support::site_declaration_rules()).unwrap();
-            assert_eq!(&read(&path).unwrap().site, expected);
+            assert_eq!(&load(&path).unwrap(), expected);
             assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);
             assert!(!read(&path).unwrap().stale);
         }
@@ -226,7 +245,7 @@ fn interruption_at_every_io_boundary_keeps_exactly_the_old_or_new_pair() {
 fn uncertain_removal_cannot_resurrect_values_or_prune_before_recovery_sync() {
     let (_root, path) = fixture();
     let private = path.with_file_name(PRIVATE_FILE);
-    publish(&path, &upstream("PRIVATE-old"), &AtomicSiteFileWriter).unwrap();
+    publish_fixture(&path, &upstream("PRIVATE-old"), &AtomicSiteFileWriter).unwrap();
     let before = fs::read(&private).unwrap();
     // No staging write for a removal. The YAML sync fails after its rename.
     let fail = |failure| Fault {
@@ -234,10 +253,10 @@ fn uncertain_removal_cannot_resurrect_values_or_prune_before_recovery_sync() {
         after: false,
         calls: AtomicUsize::new(0),
     };
-    assert!(publish(&path, &empty(), &fail(5)).is_err());
+    assert!(publish(&path, &empty(), &SiteSecrets::default(), &fail(5)).is_err());
     assert_eq!(read(&path).unwrap().site, empty());
     for _ in 0..2 {
-        assert!(publish(&path, &upstream("PRIVATE-third"), &fail(0)).is_err());
+        assert!(publish_fixture(&path, &upstream("PRIVATE-third"), &fail(0)).is_err());
         assert_eq!(fs::read(&private).unwrap(), before);
     }
     recover(&path, &crate::test_support::site_declaration_rules()).unwrap();
@@ -274,7 +293,7 @@ fn private_publication_survives_a_restrictive_umask() {
             & 0o7777,
         0o600
     );
-    assert_eq!(read(&path).unwrap().site, all_secrets());
+    assert_eq!(load(&path).unwrap(), all_secrets());
 }
 
 #[test]
@@ -286,7 +305,20 @@ fn restrictive_umask_helper() {
         after: false,
         calls: AtomicUsize::new(0),
     };
-    publish(&path, &all_secrets(), &writer).unwrap();
+    publish_fixture(&path, &all_secrets(), &writer).unwrap();
+}
+
+pub(crate) fn assert_ordinary(site: &Site) {
+    let encoded = [
+        yaml::to_string(site).unwrap().into_bytes(),
+        serde_json::to_vec(site).unwrap(),
+        prost::Message::encode_to_vec(site),
+    ];
+    assert_eq!(
+        encoded.map(|bytes| bytes.windows(7).any(|part| part == b"PRIVATE")),
+        [false; 3],
+        "accepted Site disclosed credentials (YAML, JSON, protobuf)"
+    );
 }
 
 fn assert_rejected(path: &Path) {
@@ -317,29 +349,58 @@ fn empty() -> Site {
     }
 }
 
-fn upstream(value: &str) -> Site {
-    let mut model = crate::test_support::upstream_model_deployment("upstream");
-    model.model_deployment_name = format!("name-{}", value.len());
-    model
-        .upstream_desired_configuration
-        .as_mut()
-        .unwrap()
-        .api_key = value.into();
-    Site {
-        model_deployments: vec![model],
-        ..empty()
-    }
+fn publish_fixture(
+    path: &Path,
+    pair: &(Site, SiteSecrets),
+    writer: &dyn SiteFileWriter,
+) -> Result<(), SiteStorageError> {
+    publish(path, &pair.0, &pair.1, writer)
 }
 
-fn all_secrets() -> Site {
-    let mut site = upstream("PRIVATE-key");
-    site.hugging_face_token = Some("PRIVATE-hub".into());
+fn upstream(value: &str) -> (Site, SiteSecrets) {
+    let mut model = crate::test_support::upstream_model_deployment("upstream");
+    model.model_deployment_name = format!("name-{}", value.len());
+    let config = model.upstream_desired_configuration.as_mut().unwrap();
+    config.has_api_key = true;
+    let credentials = UpstreamCredentials {
+        revision: config.credential_revision.clone(),
+        api_key: Some(value.into()),
+        tailcat_address: None,
+    };
+    let site = Site {
+        model_deployments: vec![model],
+        secret_generation: Some(format!("{:032x}", value.len())),
+        ..empty()
+    };
+    let secrets = SiteSecrets {
+        models: vec![ModelSecrets {
+            deployment_id: "upstream".into(),
+            upstream: Some(credentials),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    (site, secrets)
+}
+
+pub(crate) fn all_secrets() -> (Site, SiteSecrets) {
+    let (mut site, mut secrets) = upstream("PRIVATE-key");
+    secrets.hugging_face_token = Some("PRIVATE-hub".into());
     let mut friend = crate::test_support::upstream_model_deployment("friend");
     let config = friend.upstream_desired_configuration.as_mut().unwrap();
-    config.api_key = "PRIVATE-share".into();
+    config.has_api_key = true;
     let endpoint = config.endpoint.as_mut().unwrap();
     endpoint.base_url.clear();
-    endpoint.tailcat_address = "PRIVATE-address".into();
+    endpoint.shared = true;
+    secrets.models.push(ModelSecrets {
+        deployment_id: "friend".into(),
+        upstream: Some(UpstreamCredentials {
+            revision: config.credential_revision.clone(),
+            api_key: Some("PRIVATE-share".into()),
+            tailcat_address: Some("PRIVATE-address".into()),
+        }),
+        ..Default::default()
+    });
     site.model_deployments.push(friend);
 
     let definition = |id: &str| ParameterDefinition {
@@ -357,41 +418,18 @@ fn all_secrets() -> Site {
             ..Default::default()
         }),
         engine_parameter_values: Some(ParameterValues {
-            values: vec![
-                parameter("key", "PRIVATE-engine"),
-                parameter("public", "public-value"),
-            ],
+            values: vec![parameter("public", "public-value")],
         }),
-        profile_engine_parameter_defaults: Some(ParameterValues {
-            values: vec![parameter("key", "PRIVATE-default")],
-        }),
-        custom_argument_tokens: [
-            "--api-key",
-            "PRIVATE-custom",
-            "PRIVATE-second",
-            "-hft",
-            "PRIVATE-short",
-            "--copy=PRIVATE-plan-second",
-            "--other=PRIVATE-engine",
-            "--copy=PRIVATE-launch",
-            "@secret:0",
-            "--example=@secret:3",
-        ]
-        .map(str::to_owned)
-        .into(),
+        private_profile_default_ids: vec!["key".into()],
         desired_launch_plan: Some(PortableModelLaunchPlan {
             arguments: [
-                Value::Literal("--hf-token=PRIVATE-launch".into()),
-                Value::Literal("--api-key".into()),
-                Value::Literal("PRIVATE-first".into()),
-                Value::Literal("PRIVATE-plan-second".into()),
-                Value::Literal("-hft=PRIVATE-alias".into()),
-                Value::Literal("--copy=PRIVATE-short".into()),
-                Value::Literal("--secret".into()),
+                Value::PrivateLiteral(Default::default()),
+                Value::CustomArgumentIndex(0),
+                Value::CustomArgumentIndex(1),
                 Value::ServiceHost("host".into()),
                 Value::Literal("after-symbol".into()),
-                Value::Literal("repeat=PRIVATE-custom".into()),
-                Value::Literal("copy=PRIVATE-engine".into()),
+                Value::CustomArgumentIndex(2),
+                Value::PrivateLiteral(Default::default()),
             ]
             .map(|value| PortableModelLaunchArgumentToken { value: Some(value) })
             .into(),
@@ -406,6 +444,33 @@ fn all_secrets() -> Site {
         }),
         ..Default::default()
     });
+    secrets.models.push(ModelSecrets {
+        deployment_id: "local".into(),
+        parameters: vec![EngineSecret {
+            parameter_id: "key".into(),
+            value: "PRIVATE-engine".into(),
+        }],
+        profile_defaults: vec![EngineSecret {
+            parameter_id: "key".into(),
+            value: "PRIVATE-default".into(),
+        }],
+        launch_inputs: Some(ModelLaunchInputs {
+            custom_arguments: ["--unknown", "PRIVATE-custom", "--copy=PRIVATE-engine"]
+                .map(str::to_owned)
+                .into(),
+            literals: vec![
+                PrivateLaunchLiteral {
+                    position: 0,
+                    value: "--hf-token=PRIVATE-launch".into(),
+                },
+                PrivateLaunchLiteral {
+                    position: 6,
+                    value: "copy=PRIVATE-engine".into(),
+                },
+            ],
+        }),
+        ..Default::default()
+    });
     for id in ["app-one", "app-two"] {
         site.application_deployments
             .push(ApplicationDeploymentDeclaration {
@@ -413,27 +478,46 @@ fn all_secrets() -> Site {
                 snapshot: Some(ResolvedApplicationDeploymentSnapshot {
                     graph: Some(ApplicationGraph {
                         parameters: vec![definition("key"), definition("password")],
+                        services: ["one", "two"]
+                            .map(|service| ApplicationService {
+                                service_name: service.into(),
+                                secret_bindings: vec![ApplicationSecretBinding {
+                                    binding_name: "same-binding".into(),
+                                    environment_variable: "PASSWORD".into(),
+                                    source: Some(application_secret_binding::Source::ParameterId(
+                                        "password".into(),
+                                    )),
+                                    ..Default::default()
+                                }],
+                                ..Default::default()
+                            })
+                            .into(),
                         ..Default::default()
                     }),
-                    parameter_values: vec![
-                        parameter("password", &format!("PRIVATE-password-{id}\n")),
-                        parameter("label", "public-value"),
-                        parameter("key", &format!("PRIVATE-inference-{id}")),
-                    ],
+                    parameter_values: vec![parameter("label", "public-value")],
                     ..Default::default()
                 }),
-                secret_attachments: ["one", "two"]
-                    .map(|service| ApplicationSecretAttachment {
-                        service_name: service.into(),
-                        binding_name: "same-binding".into(),
-                        environment_variable: "PASSWORD".into(),
-                        value: format!("PRIVATE-hash-{id}-{service}"),
-                    })
-                    .into(),
                 ..Default::default()
             });
+        secrets.applications.push(ApplicationSecrets {
+            deployment_id: id.into(),
+            parameters: ["password", "key"]
+                .map(|p| ApplicationRedactionValue {
+                    parameter_id: p.into(),
+                    value: format!("PRIVATE-{p}-{id}"),
+                })
+                .into(),
+            attachments: ["one", "two"]
+                .map(|service| ApplicationSecretAttachment {
+                    service_name: service.into(),
+                    binding_name: "same-binding".into(),
+                    environment_variable: "PASSWORD".into(),
+                    value: format!("PRIVATE-hash-{id}-{service}"),
+                })
+                .into(),
+        });
     }
-    site
+    (site, secrets)
 }
 
 struct Fault {

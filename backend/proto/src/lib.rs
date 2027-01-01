@@ -248,6 +248,16 @@ pub mod dotcore {
     }
 
     pub mod site {
+        pub mod manager {
+            pub mod v1 {
+                tonic::include_proto!("dotcore.site.manager.v1");
+                include!(concat!(
+                    env!("OUT_DIR"),
+                    "/dotcore.site.manager.v1.serde.rs"
+                ));
+            }
+        }
+
         pub mod private {
             pub mod v1 {
                 tonic::include_proto!("dotcore.site.private.v1");

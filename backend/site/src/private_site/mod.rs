@@ -1,10 +1,9 @@
 //! The manager's on-disk site declarations and private configuration.
 //!
-//! One ordinary declaration selects the complete set of secret values it needs. The repository
-//! and owners see only the joined site, never the storage references or a second authority.
+//! The ordinary site selects one private generation. Staging preserves the version selected
+//! on disk until the replacement is durable, even when accepted memory is several writes ahead.
 
 use std::{
-    collections::BTreeSet,
     fs::{self, OpenOptions},
     io::{self, Read},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -12,8 +11,12 @@ use std::{
 };
 
 use anyhow::{Context, anyhow, ensure};
+use dotcore_proto::dotcore::site::manager::v1::{
+    SecretGeneration as Generation, SiteSecrets, SiteSecretsFile,
+};
 use dotcore_proto::{dotcore::site::v1::Site, yaml};
-use serde::{Deserialize, Serialize};
+use prost::Message;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -24,9 +27,55 @@ use crate::{
 };
 
 const PRIVATE_FILE: &str = "secrets.json";
-const REFERENCE: &str = "@secret:";
+mod bindings;
 
-mod slots;
+pub use bindings::validate_application_inputs;
+pub(crate) use bindings::{validate_model_inputs, validate_pair};
+
+pub(crate) fn load(path: &Path) -> Result<(Site, SiteSecrets), SiteRepositoryError> {
+    let loaded = read(path)?;
+    Ok((
+        loaded.site,
+        loaded.selected.and_then(|g| g.secrets).unwrap_or_default(),
+    ))
+}
+
+/// Selects the accepted version before publication. Ordinary changes keep the opaque selector.
+pub(crate) fn select(
+    site: &mut Site,
+    previous: &SiteSecrets,
+    secrets: &SiteSecrets,
+) -> Result<(), SiteRepositoryError> {
+    if previous != secrets {
+        site.secret_generation = if secrets == &SiteSecrets::default() {
+            None
+        } else {
+            Some(new_revision().map_err(SiteRepositoryError::InvalidSite)?)
+        };
+    }
+    validate_pair(site, secrets).map_err(SiteRepositoryError::InvalidSite)
+}
+
+pub(crate) fn new_revision() -> anyhow::Result<String> {
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).context("generate private revision")?;
+    Ok(hex::encode(nonce))
+}
+
+pub(crate) fn retained(site: &Site, previous: &SiteSecrets) -> SiteSecrets {
+    let mut secrets = previous.clone();
+    secrets.models.retain(|record| {
+        site.model_deployments
+            .iter()
+            .any(|d| d.model_deployment_id == record.deployment_id)
+    });
+    secrets.applications.retain(|record| {
+        site.application_deployments
+            .iter()
+            .any(|d| d.application_deployment_id == record.deployment_id)
+    });
+    secrets
+}
 
 pub(crate) fn decode(path: &Path) -> Result<Site, SiteRepositoryError> {
     Ok(read(path)?.site)
@@ -34,9 +83,8 @@ pub(crate) fn decode(path: &Path) -> Result<Site, SiteRepositoryError> {
 
 /// Initial publication includes only a new site's declarations, never a populated site.
 pub(crate) fn initial_yaml(site: &Site) -> Result<String, SiteRepositoryError> {
-    let mut initial = site.clone();
-    slots::join(&mut initial, &[]).map_err(SiteRepositoryError::InvalidSite)?;
-    yaml::to_string(&initial).map_err(SiteRepositoryError::SerializeYaml)
+    validate_pair(site, &SiteSecrets::default()).map_err(SiteRepositoryError::InvalidSite)?;
+    yaml::to_string(site).map_err(SiteRepositoryError::SerializeYaml)
 }
 
 /// Publishes one whole site under the manager's write lock. A private staging failure never
@@ -44,10 +92,12 @@ pub(crate) fn initial_yaml(site: &Site) -> Result<String, SiteRepositoryError> {
 pub(crate) fn publish(
     path: &Path,
     site: &Site,
+    secrets: &SiteSecrets,
     writer: &dyn SiteFileWriter,
 ) -> Result<(), SiteStorageError> {
     let fs = writer.filesystem();
-    let (yaml, selected, compact) = stage(path, site, fs).map_err(SiteStorageError::Storage)?;
+    let (yaml, selected, compact) =
+        stage(path, site, secrets, fs).map_err(SiteStorageError::Storage)?;
     writer.replace(path, &yaml)?;
     if compact {
         report_cleanup(compact_file(path, &site.site_id, selected, fs));
@@ -63,6 +113,9 @@ pub(crate) fn recover(
 ) -> Result<Site, SiteRepositoryError> {
     let loaded = read(path)?;
     validate_site(&loaded.site, rules)?;
+    if let Some(private) = loaded.selected.as_ref().and_then(|g| g.secrets.as_ref()) {
+        rules.validate_private(&loaded.site, private)?;
+    }
     report_cleanup(clean_temporary_files(path));
     if loaded.stale {
         report_cleanup((|| {
@@ -90,7 +143,7 @@ fn read(path: &Path) -> Result<Loaded, SiteRepositoryError> {
         }
         other => SiteRepositoryError::Yaml(other),
     })?;
-    let declaration = Declaration::deserialize(&input).map_err(|source| {
+    let site = Site::deserialize(&input).map_err(|source| {
         // The schema decoder quotes unexpected values. Only retain its detailed diagnostic
         // when no part of the input could be an inline credential.
         if may_contain_inline_secrets(&input) {
@@ -101,7 +154,7 @@ fn read(path: &Path) -> Result<Loaded, SiteRepositoryError> {
             SiteRepositoryError::SchemaMismatch(source)
         }
     })?;
-    join(path, declaration).map_err(SiteRepositoryError::InvalidSite)
+    selected(path, site).map_err(SiteRepositoryError::InvalidSite)
 }
 
 fn may_contain_inline_secrets(input: &serde_json::Value) -> bool {
@@ -126,25 +179,26 @@ fn may_contain_inline_secrets(input: &serde_json::Value) -> bool {
     }
 }
 
-fn join(path: &Path, mut declaration: Declaration) -> anyhow::Result<Loaded> {
-    let mut generations = read_private(path, &declaration.site.site_id)?;
-    let selected = if let Some(id) = declaration.generation {
+fn selected(path: &Path, site: Site) -> anyhow::Result<Loaded> {
+    let mut generations = read_private(path, &site.site_id)?;
+    let selected = if let Some(id) = &site.secret_generation {
         let index = generations
             .iter()
-            .position(|generation| generation.id == id)
+            .position(|g| &g.id == id)
             .context("site requires a missing private generation")?;
         Some(generations.swap_remove(index))
     } else {
         None
     };
-    slots::join(
-        &mut declaration.site,
+    validate_pair(
+        &site,
         selected
             .as_ref()
-            .map_or(&[], |generation| generation.entries.as_slice()),
+            .and_then(|g| g.secrets.as_ref())
+            .unwrap_or(&SiteSecrets::default()),
     )?;
     Ok(Loaded {
-        site: declaration.site,
+        site,
         selected,
         stale: !generations.is_empty(),
     })
@@ -169,7 +223,7 @@ fn read_private(path: &Path, site_id: &str) -> anyhow::Result<Vec<Generation>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).context("read site secrets")?;
     // Decoder errors can include the offending input. Never retain one as a source.
-    let private: PrivateFile =
+    let private: SiteSecretsFile =
         serde_json::from_slice(&bytes).map_err(|_| anyhow!("cannot decode site secrets"))?;
     ensure!(
         private.site_id == site_id,
@@ -179,17 +233,16 @@ fn read_private(path: &Path, site_id: &str) -> anyhow::Result<Vec<Generation>> {
         (1..=2).contains(&private.generations.len())
             && private.generations.iter().all(|g| g.id.len() == 32
                 && g.id.bytes().all(|b| b.is_ascii_hexdigit())
-                && !g.entries.is_empty())
+                && g.secrets
+                    .as_ref()
+                    .is_some_and(|s| s != &SiteSecrets::default()))
             && private
                 .generations
                 .windows(2)
                 .all(|pair| pair[0].id != pair[1].id)
-            && private.checksum == checksum(site_id, &private.generations)?,
+            && private.checksum == checksum(&private),
         "site secrets are corrupt"
     );
-    for generation in &private.generations {
-        unique(&generation.entries)?;
-    }
     Ok(private.generations)
 }
 
@@ -215,20 +268,10 @@ fn owner() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-fn unique(entries: &[Entry]) -> anyhow::Result<()> {
-    let mut locations = BTreeSet::new();
-    ensure!(
-        entries
-            .iter()
-            .all(|entry| locations.insert(&entry.location)),
-        "duplicate site secret reference"
-    );
-    Ok(())
-}
-
 fn stage(
     path: &Path,
     site: &Site,
+    secrets: &SiteSecrets,
     fs: &dyn FileSystem,
 ) -> anyhow::Result<(String, Option<Generation>, bool)> {
     // Accepted memory may be several failed saves ahead of disk. Only disk tells us which
@@ -238,40 +281,33 @@ fn stage(
         loaded.site.site_id == site.site_id,
         "cannot publish a different site"
     );
-    let mut declaration = Declaration {
-        site: site.clone(),
-        generation: None,
-    };
-    let entries = slots::split(&mut declaration.site)?;
-    unique(&entries)?;
+    validate_pair(site, secrets)?;
     let mut generations = Vec::from_iter(loaded.selected);
     let mut compact = loaded.stale;
-    if loaded.stale || !entries.is_empty() || !generations.is_empty() {
+    if loaded.stale || site.secret_generation.is_some() || !generations.is_empty() {
         protected_directory(path)?;
         confirm_selector(path, fs)?;
     }
-    let changed =
-        !entries.is_empty() && generations.first().is_none_or(|old| old.entries != entries);
-    if entries.is_empty() {
+    let mut changed = false;
+    if let Some(id) = &site.secret_generation {
+        if let Some(old) = generations.first().filter(|old| old.id == *id) {
+            ensure!(
+                old.secrets.as_ref() == Some(secrets),
+                "private generation reused with different values"
+            );
+        } else {
+            changed = true;
+            compact = !generations.is_empty();
+            generations.push(Generation {
+                id: id.clone(),
+                secrets: Some(secrets.clone()),
+            });
+        }
+    } else {
         compact |= !generations.is_empty();
         generations.clear();
-    } else if changed {
-        let mut nonce = [0; 16];
-        getrandom::fill(&mut nonce).context("generate private site generation")?;
-        let generation = Generation {
-            id: hex::encode(nonce),
-            entries,
-        };
-        ensure!(
-            generations.iter().all(|g| g.id != generation.id),
-            "duplicate private generation"
-        );
-        compact = !generations.is_empty();
-        generations.push(generation);
     }
-    declaration.generation = generations.last().map(|g| g.id.clone());
-    let yaml =
-        yaml::to_string(&declaration).map_err(|_| anyhow!("cannot serialize site declaration"))?;
+    let yaml = yaml::to_string(site).map_err(|_| anyhow!("cannot serialize site declaration"))?;
     if changed {
         write_private(path, &site.site_id, &generations, fs)?;
     }
@@ -302,20 +338,22 @@ fn write_private(
     generations: &[Generation],
     fs: &dyn FileSystem,
 ) -> anyhow::Result<()> {
-    let bytes = serde_json::to_vec(&PrivateFile {
+    let mut file = SiteSecretsFile {
         site_id: site_id.to_owned(),
-        generations,
-        checksum: checksum(site_id, generations)?,
-    })
-    .map_err(|_| anyhow!("cannot serialize site secrets"))?;
+        generations: generations.to_vec(),
+        checksum: String::new(),
+    };
+    file.checksum = checksum(&file);
+    let bytes = serde_json::to_vec(&file).map_err(|_| anyhow!("cannot serialize site secrets"))?;
     atomic::persist_bytes(fs, &path.with_file_name(PRIVATE_FILE), &bytes)
         .context("write site secrets")
 }
 
-fn checksum(site_id: &str, generations: &[Generation]) -> anyhow::Result<String> {
-    let bytes = serde_json::to_vec(&(site_id, generations))
-        .map_err(|_| anyhow!("cannot check site secrets"))?;
-    Ok(hex::encode(Sha256::digest(bytes)))
+fn checksum(file: &SiteSecretsFile) -> String {
+    // No maps: the protobuf encoding preserves the ordered records across JSON decoding.
+    let mut input = file.clone();
+    input.checksum.clear();
+    hex::encode(Sha256::digest(input.encode_to_vec()))
 }
 
 fn report_cleanup(result: anyhow::Result<()>) {
@@ -349,73 +387,5 @@ fn clean_temporary_files(path: &Path) -> anyhow::Result<()> {
     }
     Ok(())
 }
-
-/// Storage-only extension to the ordinary declaration. A site without secrets has no selector.
-#[derive(Serialize, Deserialize)]
-struct Declaration {
-    #[serde(rename = "secretGeneration", skip_serializing_if = "Option::is_none")]
-    generation: Option<String>,
-    #[serde(flatten)]
-    site: Site,
-}
-
-/// The selected values and, during publication, at most one other generation.
-/// The integrity check stays private and is never used as an identifier.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PrivateFile<G = Vec<Generation>> {
-    site_id: String,
-    generations: G,
-    checksum: String,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Generation {
-    id: String,
-    entries: Vec<Entry>,
-}
-
-#[derive(Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    location: Location,
-    value: String,
-}
-
-#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(deny_unknown_fields)]
-struct Location {
-    deployment: Option<String>,
-    field: Field,
-}
-
-/// Each secret belongs to the site or to a specific field of one deployment.
-/// New fields need a slot in both directions and protection in malformed-input diagnostics.
-#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(deny_unknown_fields)]
-enum Field {
-    HuggingFaceToken,
-    UpstreamKey,
-
-    TailcatAddress,
-
-    EngineParameter(String),
-
-    ProfileDefault(String),
-
-    CustomArgument(usize),
-
-    LaunchLiteral(usize),
-
-    ApplicationParameter(String),
-
-    SecretAttachment {
-        service: String,
-        binding: String,
-        environment: String,
-    },
-}
-
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

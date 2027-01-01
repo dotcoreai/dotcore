@@ -47,7 +47,7 @@ async fn no_answer_or_stream_carries_a_secret_except_the_reveal() {
     let root = support::temporary_fast_fixture();
     let site_path = root.join("site.yaml");
     let mut site: Site = dotcore_proto::yaml::from_file(&site_path).expect("site fixture");
-    site.model_deployments = vec![
+    let entries = vec![
         upstream(
             "provider",
             PROVIDER_KEY,
@@ -67,7 +67,16 @@ async fn no_answer_or_stream_carries_a_secret_except_the_reveal() {
             },
         ),
     ];
-    dotcore::testing::write_site(&site_path, &site);
+    let (deployments, models) = entries.into_iter().unzip();
+    site.model_deployments = deployments;
+    dotcore::testing::write_site_pair(
+        &site_path,
+        &site,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            models,
+            ..Default::default()
+        }),
+    );
     let backend = support::RunningBackend::start(application_lifecycle_configuration(&root)).await;
     let mut applications = backend.application_client();
     let mut answers = Answers::default();
@@ -370,19 +379,13 @@ fn upstream(
     id: &str,
     api_key: &str,
     endpoint: OpenAiCompatibleEndpointConfiguration,
-) -> ModelDeploymentDeclaration {
-    ModelDeploymentDeclaration {
-        model_deployment_id: id.to_owned(),
-        model_deployment_name: id.to_owned(),
-        snapshot: Some(ModelDeploymentSnapshot {
-            source: Some(Source::Upstream(UpstreamModelDeploymentSnapshot {
-                upstream_model_template: Some(
-                    dotcore_catalog::test_support::openai_compatible_template(),
-                ),
-            })),
-        }),
-        desired_state: ModelDeploymentDesiredState::Present as i32,
-        upstream_desired_configuration: Some(UpstreamModelDesiredConfiguration {
+) -> (
+    ModelDeploymentDeclaration,
+    dotcore_proto::dotcore::site::manager::v1::ModelSecrets,
+) {
+    let (stored, private) = dotcore::testing::upstream_fixture_parts(
+        id,
+        &UpstreamModelDesiredConfiguration {
             upstream_model_id: "model".to_owned(),
             api_key: api_key.to_owned(),
             input_capabilities: Some(UpstreamModelInputCapabilities {
@@ -395,9 +398,25 @@ fn upstream(
                 trust_domain: "fixture".to_owned(),
                 data_egress_class: UpstreamModelDataEgressClass::PrivateNetwork as i32,
             }),
-        }),
-        lifecycle_generation: 1,
-        lifecycle_transition: ModelDeploymentLifecycleTransition::Create as i32,
-        ..Default::default()
-    }
+        },
+    );
+    (
+        ModelDeploymentDeclaration {
+            model_deployment_id: id.to_owned(),
+            model_deployment_name: id.to_owned(),
+            snapshot: Some(ModelDeploymentSnapshot {
+                source: Some(Source::Upstream(UpstreamModelDeploymentSnapshot {
+                    upstream_model_template: Some(
+                        dotcore_catalog::test_support::openai_compatible_template(),
+                    ),
+                })),
+            }),
+            desired_state: ModelDeploymentDesiredState::Present as i32,
+            upstream_desired_configuration: Some(stored),
+            lifecycle_generation: 1,
+            lifecycle_transition: ModelDeploymentLifecycleTransition::Create as i32,
+            ..Default::default()
+        },
+        private,
+    )
 }

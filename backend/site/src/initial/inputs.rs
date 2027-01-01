@@ -59,6 +59,7 @@ pub struct InitialSiteInputs {
 /// Rules for a freshly composed site, which declares no model deployment, so no owner rule is
 /// ever reached.
 const INITIAL_SITE_RULES: SiteDeclarationRules = SiteDeclarationRules {
+    validate_application_credentials: |_, _| false,
     validate_local_model_declaration: |_| {
         Err(dotcore_catalog::CatalogError::Invalid(anyhow::anyhow!(
             "initial site inputs declare no model deployment"
@@ -100,7 +101,7 @@ impl InitialSiteInputs {
             inference_routes: Vec::new(),
             hardware_observation: None,
             console_settings: None,
-            hugging_face_token: None,
+            secret_generation: None,
             scheduling_rules: Vec::new(),
             scheduling_rule_identity_allocator: None,
             model_shares: Vec::new(),
@@ -304,7 +305,7 @@ pub enum InitialSiteInputLoadError {
 pub(super) fn contains_runtime_declarations(site: &Site) -> bool {
     contains_workload_declarations(site)
         || !site.api_keys.is_empty()
-        || site.hugging_face_token.is_some()
+        || site.secret_generation.is_some()
 }
 
 pub(super) fn contains_workload_declarations(site: &Site) -> bool {

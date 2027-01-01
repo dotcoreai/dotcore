@@ -14,6 +14,11 @@ use crate::model::lifecycle::ModelLifecycleError;
 /// Implementations expose only the exact execution targets and declarations assigned to the
 /// reconciler. They cannot accept management mutations or project public status.
 pub(crate) trait ModelRealizationInput: Send + Sync {
+    fn assignment(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<dotcore_proto::dotcore::model::private::v1::ModelAssignment, SiteRepositoryError>;
+
     fn declaration_snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError>;
 
     fn model_deployments(&self) -> Result<Vec<ModelDeploymentDeclaration>, SiteRepositoryError>;

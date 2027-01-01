@@ -15,6 +15,7 @@ use dotcore_domain::{
     },
     timing::ReconcileOutcome,
 };
+use dotcore_proto::dotcore::application::private::v1::ApplicationAssignment;
 use dotcore_proto::dotcore::{
     deployment::v1::NodeResolvedLaunchIdentity, site::store::v1::NodeApplicationRealization,
 };
@@ -136,7 +137,9 @@ impl ApplicationRealizer {
                 desired_state = deployment.desired_state,
                 "Application teardown reconciliation decision"
             );
-            let pass = self.reconcile_teardown(&deployment, assignment).await;
+            let pass = self
+                .reconcile_teardown(&deployment, &ActionAssignment::from(assignment))
+                .await;
             let record = PassRecord::new(
                 current.get(&deployment.application_deployment_id),
                 assignment,
@@ -264,7 +267,7 @@ impl ApplicationRealizer {
             return DeploymentPass::reconciled(Ok(failed.clone()));
         }
         let Ok(token) = self.runtimes.capture_operation(
-            record.assignment,
+            &record.assignment,
             LifecycleOperationAttempt::Runtime {
                 reconcile_generation: deployment.lifecycle_generation,
             },
@@ -280,6 +283,7 @@ impl ApplicationRealizer {
         };
         let launch = match crate::application::realizer::launch::workload_group_launch(
             &effective,
+            &record.inputs.launch_secrets,
             self.publication_host,
             self.inference_route_resolver.as_ref(),
         ) {
@@ -580,7 +584,7 @@ impl ApplicationRealizer {
         let operation = match operation.map_or_else(
             || {
                 self.runtimes.capture_operation(
-                    record.assignment,
+                    &record.assignment,
                     LifecycleOperationAttempt::Runtime {
                         reconcile_generation: deployment.lifecycle_generation,
                     },
@@ -594,7 +598,13 @@ impl ApplicationRealizer {
                 return Ok(());
             }
         };
-        if self.publish_reconciliation(deployment, record.get().as_ref(), result, &operation)? {
+        if self.publish_reconciliation(
+            record.inputs,
+            deployment,
+            record.get().as_ref(),
+            result,
+            &operation,
+        )? {
             self.mark_reconciled(deployment, record);
         }
         Ok(())
@@ -610,7 +620,7 @@ impl ApplicationRealizer {
         if let Some(view) = record.view {
             self.node.reconciled.record(
                 &deployment.application_deployment_id,
-                record.assignment,
+                &record.assignment,
                 view,
             );
         }
@@ -620,6 +630,7 @@ impl ApplicationRealizer {
     /// Returns whether it published, which it does not when the node view lease refuses the write.
     fn publish_reconciliation(
         &self,
+        inputs: &ApplicationAssignment,
         deployment: &ApplicationDeploymentDeclaration,
         existing: Option<&CurrentApplicationDeployment>,
         reconciliation: Result<ApplicationDeploymentState, DeploymentReconcileFailure>,
@@ -627,7 +638,7 @@ impl ApplicationRealizer {
     ) -> Result<bool, ApplicationLifecycleError> {
         let previous = existing.and_then(|record| record.state.as_ref());
         let mut next = reconciliation.unwrap_or_else(|failure| {
-            let error = redacted_debug(&failure.source, deployment);
+            let error = redacted_debug(&failure.source, inputs);
             error!(event_kind = "application_reconciliation_failed", deployment_id = %deployment.application_deployment_id, failure_stage = failure.stage, failure_code = failure.failure.map(DeploymentFailureCode::code), error = %error, "Application deployment reconciliation failed");
             reconcile_failure_state(&failure)
         });
@@ -931,7 +942,7 @@ impl ApplicationRealizer {
             return self
                 .fail_crashed(
                     token,
-                    desired,
+                    record.inputs,
                     execution_target_id,
                     launch,
                     stopped,
@@ -1019,7 +1030,7 @@ impl ApplicationRealizer {
                 return Err(deployment_failure(stage, source));
             }
             Err(source) => {
-                let error = redacted_debug(&source, desired);
+                let error = redacted_debug(&source, record.inputs);
                 warn!(event_kind = "application_reconciliation_retryable_failure", deployment_id = %desired.application_deployment_id, failure_stage = stage, outcome = "failed", error = %error, "Application workload-group creation failed");
                 return Ok(workload_creation_failure_state(
                     launch,
@@ -1422,19 +1433,21 @@ impl DeploymentPass {
 /// replaces the record, so the outcome is written over it.
 pub(super) struct PassRecord<'a> {
     record: Mutex<Option<CurrentApplicationDeployment>>,
-    assignment: &'a ActionAssignment,
+    assignment: ActionAssignment,
+    inputs: &'a ApplicationAssignment,
     view: Option<&'a RealizedView>,
 }
 
 impl<'a> PassRecord<'a> {
     fn new(
         record: Option<&CurrentApplicationDeployment>,
-        assignment: &'a ActionAssignment,
+        inputs: &'a ApplicationAssignment,
         view: Option<&'a RealizedView>,
     ) -> Self {
         Self {
             record: Mutex::new(record.cloned()),
-            assignment,
+            assignment: ActionAssignment::from(inputs),
+            inputs,
             view,
         }
     }
@@ -1626,11 +1639,8 @@ fn runtime_failure_code(error: &ApplicationRuntimeError) -> Option<DeploymentFai
 
 /// Renders `error` for a log event with the deployment's launch attachments and secret parameter
 /// values removed, since a runtime error may quote the launch it rejected.
-fn redacted_debug(
-    error: &dyn std::fmt::Debug,
-    deployment: &ApplicationDeploymentDeclaration,
-) -> String {
-    super::node_logs::deployment_protected_values(deployment).redact(&format!("{error:?}"))
+fn redacted_debug(error: &dyn std::fmt::Debug, inputs: &ApplicationAssignment) -> String {
+    super::node_logs::deployment_protected_values(inputs).redact(&format!("{error:?}"))
 }
 
 /// Rechecks a deployment's retained target facts against the current site before any launch is

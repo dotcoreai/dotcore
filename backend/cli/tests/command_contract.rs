@@ -7377,10 +7377,27 @@ fn site_validate_success_prints_only_the_exact_machine_readable_records() {
 #[test]
 fn site_commands_read_a_site_that_holds_deployments() {
     let fixture = TemporarySite::new();
-    let valid = "siteId: cli-test-site\ndeploymentIdentityAllocator: { suffixKey: 0123456789abcdef, nextSequence: '1' }\nnodes:\n- nodeId: cli-test-node\n  host: 127.0.0.2\n  displayName: CLI test node\n  siteManager: {}\nmodelDeployments:\n- modelDeploymentId: upstream-one\n  snapshot:\n    upstream:\n      upstreamModelTemplate:\n        upstreamModelTemplateId: openai-compatible\n        displayName: OpenAI-compatible\n        wireProtocol: UPSTREAM_WIRE_PROTOCOL_OPENAI_COMPATIBLE\n  desiredState: MODEL_DEPLOYMENT_DESIRED_STATE_PRESENT\n  lifecycleGeneration: '1'\n  lifecycleTransition: MODEL_DEPLOYMENT_LIFECYCLE_TRANSITION_CREATE\n  upstreamDesiredConfiguration:\n    upstreamModelId: hosted-private-model\n    apiKey: test-upstream-key\n    inputCapabilities:\n      supportsText: true\n      supportsImage: true\n    endpoint:\n      baseUrl: https://endpoint.example/v1\n      allowInsecureHttp: false\n    boundary:\n      locality: UPSTREAM_MODEL_LOCALITY_PUBLIC_EXTERNAL\n      trustDomain: endpoint.example\n      dataEgressClass: UPSTREAM_MODEL_DATA_EGRESS_CLASS_PUBLIC_INTERNET\n";
+    let valid = "siteId: cli-test-site\ndeploymentIdentityAllocator: { suffixKey: 0123456789abcdef, nextSequence: '1' }\nnodes:\n- nodeId: cli-test-node\n  host: 127.0.0.2\n  displayName: CLI test node\n  siteManager: {}\nmodelDeployments:\n- modelDeploymentId: upstream-one\n  snapshot:\n    upstream:\n      upstreamModelTemplate:\n        upstreamModelTemplateId: openai-compatible\n        displayName: OpenAI-compatible\n        wireProtocol: UPSTREAM_WIRE_PROTOCOL_OPENAI_COMPATIBLE\n  desiredState: MODEL_DEPLOYMENT_DESIRED_STATE_PRESENT\n  lifecycleGeneration: '1'\n  lifecycleTransition: MODEL_DEPLOYMENT_LIFECYCLE_TRANSITION_CREATE\n  upstreamDesiredConfiguration:\n    upstreamModelId: hosted-private-model\n    hasApiKey: true\n    credentialRevision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    inputCapabilities:\n      supportsText: true\n      supportsImage: true\n    endpoint:\n      baseUrl: https://endpoint.example/v1\n      allowInsecureHttp: false\n    boundary:\n      locality: UPSTREAM_MODEL_LOCALITY_PUBLIC_EXTERNAL\n      trustDomain: endpoint.example\n      dataEgressClass: UPSTREAM_MODEL_DATA_EGRESS_CLASS_PUBLIC_INTERNET\n";
     let site_yaml = fixture.site_path().join("site.yaml");
     let site = dotcore_proto::yaml::from_str(valid).expect("upstream declaration");
-    dotcore::testing::write_site(&site_yaml, &site);
+    use dotcore_proto::dotcore::site::manager::v1::{
+        ModelSecrets, SiteSecrets, UpstreamCredentials,
+    };
+    let private = SiteSecrets {
+        models: vec![ModelSecrets {
+            deployment_id: "upstream-one".into(),
+            upstream: Some(UpstreamCredentials {
+                revision: "a".repeat(32),
+                api_key: Some("test-upstream-key".into()),
+                tailcat_address: None,
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    dotcore::testing::write_site_pair(&site_yaml, &site, Some(private.clone()));
+    let (site, stored) = dotcore::testing::read_site_pair(&site_yaml);
+    assert_eq!(stored, private);
     let valid = std::fs::read_to_string(&site_yaml).expect("saved declaration");
     assert!(!valid.contains("test-upstream-key"));
 
@@ -7448,8 +7465,8 @@ fn site_commands_read_a_site_that_holds_deployments() {
         valid
     );
     assert_eq!(
-        dotcore_site::validation::decode_site(&site_yaml).unwrap(),
-        site
+        dotcore::testing::read_site_pair(&site_yaml),
+        (site, private)
     );
 }
 

@@ -181,6 +181,7 @@ pub(crate) trait EngineDefinition: Send + Sync {
     fn translate(
         &self,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
+        custom: &[String],
     ) -> anyhow::Result<PortableModelLaunchPlan>;
 
     /// Whether the snapshot's custom arguments keep active requests' context in host memory, which

@@ -17,6 +17,10 @@ use dotcore_proto::dotcore::{
         ResolvedLocalModelDeploymentSnapshot, UpstreamModelDesiredConfiguration,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
+    model::v1::{
+        OpenAiCompatibleEndpointConfiguration, StoredUpstreamConfiguration, StoredUpstreamEndpoint,
+    },
+    site::manager::v1::{ModelSecrets, UpstreamCredentials},
 };
 use dotcore_site::{
     repository::{
@@ -38,6 +42,36 @@ use crate::route_manager::{RouteRepositoryError, expose_deployment};
 /// Implementations persist accepted declarations in the authoritative site. Node-local
 /// reconciliation receives only [`ModelRealizationInput`] and cannot call these methods.
 pub(crate) trait ModelDeclarationRepository: ModelRealizationInput {
+    fn private_values(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<ModelSecrets, SiteRepositoryError>;
+
+    fn upstream_input(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<UpstreamModelDesiredConfiguration, SiteRepositoryError> {
+        let config = declaration
+            .upstream_desired_configuration
+            .as_ref()
+            .ok_or(SiteRepositoryError::Unavailable)?;
+        let mut input = public_upstream(config);
+        if config.has_api_key {
+            let credentials = self
+                .private_values(declaration)?
+                .upstream
+                .filter(|c| c.revision == config.credential_revision)
+                .ok_or(SiteRepositoryError::Unavailable)?;
+            input.api_key = credentials
+                .api_key
+                .ok_or(SiteRepositoryError::Unavailable)?;
+            if let Some(endpoint) = &mut input.endpoint {
+                endpoint.tailcat_address = credentials.tailcat_address.unwrap_or_default();
+            }
+        }
+        Ok(input)
+    }
+
     /// Runs `read` with every declared deployment ID while holding the declaration guard, so no
     /// declaration mutation can interleave with it.
     fn with_declared_deployment_ids(
@@ -57,7 +91,7 @@ pub(crate) trait ModelDeclarationRepository: ModelRealizationInput {
         &self,
         deployment_id: String,
         placement: &ExactPlacement,
-        snapshot: ResolvedLocalModelDeploymentSnapshot,
+        snapshot: (ResolvedLocalModelDeploymentSnapshot, ModelSecrets),
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError>;
@@ -210,23 +244,26 @@ impl SiteModelDeclarationRepository {
     fn accept_exposed(
         &self,
         deployment: ModelDeploymentDeclaration,
+        private: Option<ModelSecrets>,
         exposure: &ModelDeploymentExposureIntent,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         self.site
-            .accept_model_deployment_exposure(deployment.clone(), |transaction| match exposure {
-                ModelDeploymentExposureIntent::Direct {
-                    route_name,
-                    allow_anonymous,
-                    confirm_anonymous_upstream,
-                } => expose_deployment(
-                    transaction,
-                    route_name.clone(),
-                    deployment.model_deployment_id.clone(),
-                    self.open_site,
-                    *allow_anonymous,
-                    *confirm_anonymous_upstream,
-                ),
-                ModelDeploymentExposureIntent::Hidden => Ok(()),
+            .accept_model_deployment_exposure(deployment.clone(), private, |transaction| {
+                match exposure {
+                    ModelDeploymentExposureIntent::Direct {
+                        route_name,
+                        allow_anonymous,
+                        confirm_anonymous_upstream,
+                    } => expose_deployment(
+                        transaction,
+                        route_name.clone(),
+                        deployment.model_deployment_id.clone(),
+                        self.open_site,
+                        *allow_anonymous,
+                        *confirm_anonymous_upstream,
+                    ),
+                    ModelDeploymentExposureIntent::Hidden => Ok(()),
+                }
             })
             .map_err(exposure_error)?;
         Ok(deployment)
@@ -234,6 +271,13 @@ impl SiteModelDeclarationRepository {
 }
 
 impl ModelDeclarationRepository for SiteModelDeclarationRepository {
+    fn private_values(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<ModelSecrets, SiteRepositoryError> {
+        Ok(self.site.model_secrets(declaration)?.unwrap_or_default())
+    }
+
     fn inference_routes(&self) -> Result<Vec<InferenceRoute>, ModelDeclarationError> {
         self.site
             .snapshot()
@@ -269,10 +313,15 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
         &self,
         deployment_id: String,
         placement: &ExactPlacement,
-        snapshot: ResolvedLocalModelDeploymentSnapshot,
+        snapshot: (ResolvedLocalModelDeploymentSnapshot, ModelSecrets),
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        let (snapshot, mut private) = snapshot;
+        let private = (private != ModelSecrets::default()).then(|| {
+            private.deployment_id = deployment_id.clone();
+            private
+        });
         let lifecycle_generation = self.reserve_initial_generation(&deployment_id)?;
         let deployment = ModelDeploymentDeclaration {
             model_deployment_id: deployment_id,
@@ -291,7 +340,7 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
             lifecycle_transition: ModelDeploymentLifecycleTransition::Create as i32,
             ..Default::default()
         };
-        self.accept_exposed(deployment, exposure)
+        self.accept_exposed(deployment, private, exposure)
     }
 
     /// Accepts an upstream deployment of `snapshot` under its reserved ID, with its private
@@ -304,6 +353,13 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
         exposure: &ModelDeploymentExposureIntent,
         name: Option<&str>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
+        let (configuration, private) = upstream_parts(
+            &deployment_id,
+            configuration.ok_or(ModelDeclarationError::InvalidState(
+                "missing upstream configuration",
+            ))?,
+            None,
+        )?;
         let lifecycle_generation = self.reserve_initial_generation(&deployment_id)?;
         let deployment = ModelDeploymentDeclaration {
             model_deployment_id: deployment_id,
@@ -316,13 +372,13 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
             requested_parallel_shape: ModelParallelShape::Unspecified as i32,
             snapshot: Some(snapshot),
             desired_state: ModelDeploymentDesiredState::Present as i32,
-            upstream_desired_configuration: configuration.cloned(),
+            upstream_desired_configuration: Some(configuration),
             lifecycle_generation,
             lifecycle_transition: ModelDeploymentLifecycleTransition::Create as i32,
             lifecycle_recovery_required: false,
             node_resolved_launch_identities: Vec::new(),
         };
-        self.accept_exposed(deployment, exposure)
+        self.accept_exposed(deployment, private, exposure)
     }
 
     fn update_upstream_model(
@@ -333,8 +389,11 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
         let current = self.declared_deployment(deployment_id)?;
         let generation = self.reserve_next_generation(&current)?;
+        let previous = self.private_values(&current)?;
+        let (stored, private) =
+            upstream_parts(deployment_id, configuration, Some((&current, &previous)))?;
         self.site
-            .mutate_model_deployments(|transaction| {
+            .mutate_model_configuration(Some((deployment_id, private)), |transaction| {
                 let deployment = transaction
                     .deployments
                     .iter_mut()
@@ -371,7 +430,7 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
                     }
                 }
                 deployment.lifecycle_generation = generation;
-                deployment.upstream_desired_configuration = Some(configuration.clone());
+                deployment.upstream_desired_configuration = Some(stored);
                 Ok(deployment.clone())
             })
             .map_err(scoped_error)
@@ -475,6 +534,21 @@ impl ModelDeclarationRepository for SiteModelDeclarationRepository {
 }
 
 impl ModelRealizationInput for SiteModelDeclarationRepository {
+    fn assignment(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<dotcore_proto::dotcore::model::private::v1::ModelAssignment, SiteRepositoryError>
+    {
+        let private = self.private_values(declaration)?;
+        Ok(
+            dotcore_proto::dotcore::model::private::v1::ModelAssignment {
+                declaration: Some(declaration.clone()),
+                launch_inputs: private.launch_inputs,
+                redaction: private.parameters,
+            },
+        )
+    }
+
     fn declaration_snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
         self.snapshot()
     }
@@ -485,6 +559,77 @@ impl ModelRealizationInput for SiteModelDeclarationRepository {
 
     fn register_change_listener(&self) -> Arc<Notify> {
         self.site.register_change_listener()
+    }
+}
+
+pub(crate) fn upstream_parts(
+    deployment_id: &str,
+    input: &UpstreamModelDesiredConfiguration,
+    previous: Option<(&ModelDeploymentDeclaration, &ModelSecrets)>,
+) -> Result<(StoredUpstreamConfiguration, Option<ModelSecrets>), ModelDeclarationError> {
+    let endpoint = input.endpoint.as_ref();
+    let tailcat_address = endpoint
+        .map(|e| e.tailcat_address.clone())
+        .filter(|a| !a.is_empty());
+    let api_key = (!input.api_key.is_empty()).then(|| input.api_key.clone());
+    let unchanged = previous.and_then(|(deployment, private)| {
+        let stored = deployment.upstream_desired_configuration.as_ref()?;
+        let old = private.upstream.as_ref();
+        (old.and_then(|c| c.api_key.as_ref()) == api_key.as_ref()
+            && old.and_then(|c| c.tailcat_address.as_ref()) == tailcat_address.as_ref())
+        .then(|| stored.credential_revision.clone())
+    });
+    let revision = if let Some(revision) = unchanged {
+        revision
+    } else {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).map_err(|source| {
+            SiteRepositoryError::InvalidSite(
+                anyhow::Error::new(source).context("allocate upstream credential revision"),
+            )
+        })?;
+        hex::encode(nonce)
+    };
+    let stored = StoredUpstreamConfiguration {
+        upstream_model_id: input.upstream_model_id.clone(),
+        credential_revision: revision.clone(),
+        has_api_key: api_key.is_some(),
+        input_capabilities: input.input_capabilities,
+        boundary: input.boundary.clone(),
+        endpoint: endpoint.map(|e| StoredUpstreamEndpoint {
+            base_url: e.base_url.clone(),
+            allow_insecure_http: e.allow_insecure_http,
+            shared: tailcat_address.is_some(),
+        }),
+    };
+    let private = (api_key.is_some() || tailcat_address.is_some()).then(|| ModelSecrets {
+        deployment_id: deployment_id.to_owned(),
+        upstream: Some(UpstreamCredentials {
+            revision,
+            api_key,
+            tailcat_address,
+        }),
+        ..Default::default()
+    });
+    Ok((stored, private))
+}
+
+pub(super) fn public_upstream(
+    stored: &StoredUpstreamConfiguration,
+) -> UpstreamModelDesiredConfiguration {
+    UpstreamModelDesiredConfiguration {
+        upstream_model_id: stored.upstream_model_id.clone(),
+        api_key: String::new(),
+        input_capabilities: stored.input_capabilities,
+        boundary: stored.boundary.clone(),
+        endpoint: stored
+            .endpoint
+            .as_ref()
+            .map(|e| OpenAiCompatibleEndpointConfiguration {
+                base_url: e.base_url.clone(),
+                allow_insecure_http: e.allow_insecure_http,
+                tailcat_address: String::new(),
+            }),
     }
 }
 
@@ -607,6 +752,43 @@ mod tests {
             upstream_request,
         },
     };
+
+    #[test]
+    fn revision_tracks_only_the_credential_not_the_request_or_global_site_version() {
+        use dotcore_proto::dotcore::model::v1::{
+            OpenAiCompatibleEndpointConfiguration, UpstreamModelDesiredConfiguration,
+        };
+        let mut input = UpstreamModelDesiredConfiguration {
+            api_key: "share-token".into(),
+            endpoint: Some(OpenAiCompatibleEndpointConfiguration {
+                tailcat_address: "private-address-one".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (stored, record) = super::upstream_parts("friend", &input, None).unwrap();
+        let record = record.unwrap();
+        let mut declaration = crate::model::test_support::valid_upstream_desired_deployment();
+        declaration.model_deployment_id = "friend".into();
+        declaration.upstream_desired_configuration = Some(stored.clone());
+        let replace = |input: &UpstreamModelDesiredConfiguration| {
+            super::upstream_parts("friend", input, Some((&declaration, &record))).unwrap()
+        };
+        input.upstream_model_id = "another-model".into();
+        let (unchanged, retained) = replace(&input);
+        assert_eq!(unchanged.credential_revision, stored.credential_revision);
+        assert_eq!(retained.as_ref(), Some(&record));
+        input.endpoint.as_mut().unwrap().tailcat_address = "private-address-two".into();
+        let (replacement, new_record) = replace(&input);
+        assert_ne!(replacement.credential_revision, stored.credential_revision);
+        let credentials = new_record.unwrap().upstream.unwrap();
+        assert_eq!(credentials.revision, replacement.credential_revision);
+        assert_eq!(
+            credentials.tailcat_address.as_deref(),
+            Some("private-address-two")
+        );
+        assert_eq!(credentials.api_key.as_deref(), Some("share-token"));
+    }
 
     #[test]
     fn unload_acceptance_error_preserves_application_route_blockers() {
@@ -829,6 +1011,7 @@ mod tests {
             .expect("recovered Resume projects");
         let encoded = ModelAssignment {
             declaration: Some(resumed.clone()),
+            ..Default::default()
         }
         .encode_to_vec();
 
@@ -853,12 +1036,14 @@ mod tests {
             ModelAssignment::decode(encoded.as_slice()).expect("assignment codec"),
             ModelAssignment {
                 declaration: Some(resumed),
+                ..Default::default()
             }
         );
         assert_eq!(
             encoded,
             ModelAssignment {
                 declaration: projection.model_deployments().first().cloned(),
+                ..Default::default()
             }
             .encode_to_vec()
         );

@@ -85,23 +85,32 @@ impl ModelDeploymentLogController for InferenceController {
                 .iter()
                 .find(|deployment| deployment.model_deployment_id == deployment_id.0)
                 .ok_or(DeploymentLogError::NotFound)?;
-            let values = deployment
-                .upstream_desired_configuration
-                .as_ref()
+            let private = shared
+                .desired
+                .private_values(deployment)
+                .map_err(DeploymentLogError::configuration)?;
+            let values = private
+                .parameters
                 .into_iter()
-                .flat_map(|configuration| {
-                    std::iter::once(configuration.api_key.clone()).chain(
-                        configuration.endpoint.iter().flat_map(|endpoint| {
-                            [endpoint.base_url.clone(), endpoint.tailcat_address.clone()]
-                        }),
-                    )
-                })
+                .map(|p| p.value)
                 .chain(
-                    crate::model::engine::resolved_launch::secret_engine_parameter_values(
-                        deployment,
-                    )
-                    .into_values(),
-                );
+                    private
+                        .upstream
+                        .into_iter()
+                        .flat_map(|c| c.api_key.into_iter().chain(c.tailcat_address)),
+                )
+                .chain(
+                    deployment
+                        .upstream_desired_configuration
+                        .iter()
+                        .filter_map(|c| c.endpoint.as_ref().map(|e| e.base_url.clone())),
+                )
+                .chain(private.launch_inputs.into_iter().flat_map(|inputs| {
+                    dotcore_catalog::launch_argument_secrets(&inputs.custom_arguments, None)
+                        .map(str::to_owned)
+                        .chain(inputs.literals.iter().map(|l| l.value.clone()))
+                        .collect::<Vec<_>>()
+                }));
             Ok(ProtectedLogValues::new(values))
         })
     }
@@ -160,33 +169,26 @@ mod tests {
         let desired = TestDesired::new(calls.clone());
         let mut upstream = valid_upstream_desired_deployment();
         upstream.model_deployment_id = "private-upstream".to_owned();
-        let configuration = upstream
-            .upstream_desired_configuration
-            .as_mut()
-            .expect("configuration");
-        configuration.api_key = "first-secret".to_owned();
-        configuration.endpoint.as_mut().expect("endpoint").base_url =
-            "https://private.example/v1".to_owned();
+        let mut input = crate::model::repository::public_upstream(
+            upstream.upstream_desired_configuration.as_ref().unwrap(),
+        );
+        input.api_key = "first-secret".into();
+        input.endpoint.as_mut().unwrap().base_url = "https://private.example/v1".into();
+        desired.set_upstream(&mut upstream, &input);
         let mut friend = valid_upstream_desired_deployment();
-        friend.model_deployment_id = "friend-model".to_owned();
-        let configuration = friend
-            .upstream_desired_configuration
-            .as_mut()
-            .expect("friend configuration");
-        configuration.api_key = "share-token".to_owned();
-        let endpoint = configuration.endpoint.as_mut().expect("friend endpoint");
-        endpoint.base_url = String::new();
-        endpoint.tailcat_address = "tailcat-address-secret".to_owned();
+        friend.model_deployment_id = "friend-model".into();
+        let mut share = crate::model::owner::test_support::friend_configuration();
+        share.api_key = "share-token".into();
+        desired.set_upstream(&mut friend, &share);
+        let (local, private) =
+            test_strata_desired_deployment_with_api_key("fixture-model", "local-engine-key");
+        desired.store(private);
         desired
             .state
             .lock()
-            .expect("desired")
+            .unwrap()
             .model_deployments
-            .extend([
-                upstream,
-                friend,
-                test_strata_desired_deployment_with_api_key("fixture-model", "local-engine-key"),
-            ]);
+            .extend([upstream, friend, local]);
         let controller = InferenceController::for_test(
             desired.clone(),
             TestCurrent::new(calls),
@@ -201,11 +203,11 @@ mod tests {
             .protected_log_values(id.clone())
             .await
             .expect("protected values");
-        desired.state.lock().expect("desired").model_deployments[0]
-            .upstream_desired_configuration
-            .as_mut()
-            .expect("configuration")
-            .api_key = "replacement-secret".to_owned();
+        input.api_key = "replacement-secret".into();
+        desired.set_upstream(
+            &mut desired.state.lock().unwrap().model_deployments[0],
+            &input,
+        );
         let replacement = controller
             .protected_log_values(id)
             .await

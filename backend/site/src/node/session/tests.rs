@@ -1272,6 +1272,8 @@ fn present(id: &str) -> ModelDeploymentDeclaration {
 
 fn application_assignment(id: &str) -> ApplicationAssignment {
     ApplicationAssignment {
+        launch_secrets: Vec::new(),
+        redaction: Vec::new(),
         declaration: Some(ApplicationDeploymentDeclaration {
             application_deployment_id: id.to_owned(),
             application_deployment_name: id.to_owned(),

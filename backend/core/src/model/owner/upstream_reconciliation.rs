@@ -358,7 +358,7 @@ impl UpstreamReconciler {
         health
             .values_mut()
             .filter(|entry| entry.refresh.is_some() && self.current_refresh_entry(entry))
-            .filter_map(|entry| entry.begin_probe(now, false))
+            .filter_map(|entry| entry.begin_probe(self.desired.as_ref(), now, false))
             .collect()
     }
 
@@ -397,7 +397,7 @@ impl UpstreamReconciler {
             && self.current_refresh_entry(entry)
         {
             entry.refresh.as_mut()?.confirming = true;
-            return entry.begin_probe(now, false);
+            return entry.begin_probe(self.desired.as_ref(), now, false);
         }
         entry.finish_refresh(now);
         None
@@ -472,9 +472,15 @@ impl UpstreamReconciler {
             if !entry.can_probe(now, true) {
                 continue;
             }
-            if let Some(work) = entry.begin_probe(now, true) {
+            if let Some(work) = entry.begin_probe(self.desired.as_ref(), now, true) {
                 due.push(work);
-            } else if VerificationTarget::of_deployment(deployment).is_err() {
+            } else if self
+                .desired
+                .upstream_input(deployment)
+                .ok()
+                .and_then(|input| VerificationTarget::of_configuration(&input).ok())
+                .is_none()
+            {
                 self.record_upstream_lifecycle(
                     deployment,
                     ModelDeploymentStatus::Unavailable,
@@ -627,8 +633,11 @@ impl UpstreamReconciler {
         now: Instant,
         revoked: bool,
     ) -> UpstreamHealthEntry {
-        let friend = VerificationTarget::of_deployment(deployment)
-            .is_ok_and(|target| target.endpoint().is_share());
+        let friend = deployment
+            .upstream_desired_configuration
+            .as_ref()
+            .and_then(|c| c.endpoint.as_ref())
+            .is_some_and(|e| e.shared);
         UpstreamHealthEntry {
             declaration: deployment.clone(),
             schedule: HealthSchedule::new(now, self.timing, friend),
@@ -656,7 +665,14 @@ impl UpstreamReconciler {
                         .flatten()
                         .filter(|entry| entry.declaration == *deployment && entry.ready())
                         .map(|entry| {
-                            upstream_serving_targets(deployment, entry.sharing_site.as_ref())
+                            upstream_serving_targets(
+                                deployment,
+                                &self
+                                    .desired
+                                    .upstream_input(deployment)
+                                    .map_err(desired_error)?,
+                                entry.sharing_site.as_ref(),
+                            )
                         })
                         .transpose()?;
                     Ok((deployment.clone(), target))
@@ -911,7 +927,12 @@ impl UpstreamHealthEntry {
             && ((allow_periodic && self.schedule.due(now)) || self.refresh.is_some())
     }
 
-    fn begin_probe(&mut self, now: Instant, allow_periodic: bool) -> Option<DueProbe> {
+    fn begin_probe(
+        &mut self,
+        desired: &dyn ModelDeclarationRepository,
+        now: Instant,
+        allow_periodic: bool,
+    ) -> Option<DueProbe> {
         if !self.can_probe(now, allow_periodic) {
             return None;
         }
@@ -930,7 +951,8 @@ impl UpstreamHealthEntry {
         if early.is_none() && !(allow_periodic && scheduled) {
             return None;
         }
-        let target = VerificationTarget::of_deployment(&self.declaration).ok()?;
+        let input = desired.upstream_input(&self.declaration).ok()?;
+        let target = VerificationTarget::of_configuration(&input).ok()?;
         let lease = Arc::new(());
         self.in_flight = Arc::downgrade(&lease);
         Some(DueProbe {
@@ -1301,7 +1323,9 @@ mod tests {
 
         let replacement = UpstreamModelDesiredConfiguration {
             api_key: "replacement-key".to_owned(),
-            ..Default::default()
+            ..desired
+                .upstream_input(&deployment)
+                .expect("current provider")
         };
         desired
             .update_upstream_model(
@@ -1364,10 +1388,7 @@ mod tests {
             .lease_for(&published.targets[0])
             .expect("target lease");
 
-        let mut replacement = deployment
-            .upstream_desired_configuration
-            .clone()
-            .expect("upstream configuration");
+        let mut replacement = desired.upstream_input(&deployment).unwrap();
         replacement.upstream_model_id = "replacement-model".to_owned();
         replacement.api_key = "replacement-key".to_owned();
         desired
@@ -1393,10 +1414,9 @@ mod tests {
             Some(ServingTargetsRevocationReason::RouteRevoked)
         );
 
-        let mut unavailable = deployment
-            .upstream_desired_configuration
-            .clone()
-            .expect("upstream configuration");
+        let mut unavailable = crate::model::repository::public_upstream(
+            deployment.upstream_desired_configuration.as_ref().unwrap(),
+        );
         unavailable.upstream_model_id = "unavailable-model".to_owned();
         unavailable.api_key = "unavailable-key".to_owned();
         desired
@@ -1460,14 +1480,15 @@ mod tests {
         ));
 
         let stale = vec![{
-            let target =
-                upstream_serving_targets(&deployment, None).expect("stale upstream target");
+            let target = upstream_serving_targets(
+                &deployment,
+                &desired.upstream_input(&deployment).unwrap(),
+                None,
+            )
+            .expect("stale upstream target");
             (deployment.clone(), Some(target))
         }];
-        let mut replacement = deployment
-            .upstream_desired_configuration
-            .clone()
-            .expect("upstream configuration");
+        let mut replacement = desired.upstream_input(&deployment).unwrap();
         replacement.upstream_model_id = "replacement-model".to_owned();
         replacement.api_key = "replacement-key".to_owned();
         let updated = controller
@@ -1502,8 +1523,12 @@ mod tests {
             .next()
             .expect("replacement deployment");
         let stale = vec![{
-            let target =
-                upstream_serving_targets(&replacement, None).expect("stale replacement target");
+            let target = upstream_serving_targets(
+                &replacement,
+                &desired.upstream_input(&replacement).unwrap(),
+                None,
+            )
+            .expect("stale replacement target");
             (replacement, Some(target))
         }];
         controller
@@ -1910,14 +1935,9 @@ mod tests {
         // A new share token is a new configuration, verified afresh.
         let mut configuration = friend_configuration();
         configuration.api_key = "share-2.token-secret".to_owned();
-        desired
-            .state
-            .lock()
-            .expect("desired state")
-            .model_deployments[0] = ModelDeploymentDeclaration {
-            upstream_desired_configuration: Some(configuration),
-            ..renamed
-        };
+        let mut updated = renamed;
+        desired.set_upstream(&mut updated, &configuration);
+        desired.state.lock().unwrap().model_deployments[0] = updated;
         transport.set(FRIEND_ADDRESS, connected_tunnel());
         restarted
             .inner

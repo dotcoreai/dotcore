@@ -495,10 +495,11 @@ route.
 
 ### Secrets
 
-- Site configuration refers to secrets rather than storing their values inline. The site manager
-  keeps the values, including provider credentials and copies in launch arguments, in a separate
-  plaintext file accessible only to the account running Dotcore. This trusts the manager's disk
-  and anyone who can read its backups. Sign-in records and machine identities stay separate.
+- Ordinary site declarations refer to secrets. They never contain the values, even in memory.
+  This includes provider credentials and copies in launch arguments. The site manager keeps the
+  values in a separate plaintext file accessible only to the account running Dotcore. This trusts
+  the manager's disk and anyone who can read its backups. Sign-in records and machine identities
+  stay separate.
 - A deployment's secret parameters, such as an app login or an engine key, belong to that
   deployment. Its controller generates or accepts them at creation, keeps them with the
   deployment, and gives each workload only the value or derived form it needs.

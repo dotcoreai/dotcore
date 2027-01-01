@@ -76,7 +76,9 @@ pub trait SiteSettingsStore: ConsoleSettingsStore {
 
 impl SiteSettingsStore for SiteRepository {
     fn hugging_face_token_status(&self) -> Result<(bool, String), SiteRepositoryError> {
-        self.with_site(|site| hugging_face_token_status(site.hugging_face_token.as_deref()))
+        self.with_private(|_, secrets| {
+            hugging_face_token_status(secrets.hugging_face_token.as_deref())
+        })
     }
 
     fn update_hugging_face_token(&self, token: Option<String>) -> Result<(), SiteRepositoryError> {
@@ -726,9 +728,12 @@ mod tests {
         let directory = dotcore_domain::test_support::canonical_tempdir().unwrap();
         let path = directory.path().join("site.yaml");
         let mut initial = crate::test_support::initial_site_inputs().site().clone();
-        initial.hugging_face_token = Some("PRIVATE-first".into());
         crate::test_support::write_site(&path, &initial);
         let (repository, faults) = SiteRepository::load_with_write_faults_for_test(&path).unwrap();
+        repository
+            .update_hugging_face_token(Some("PRIVATE-first".into()))
+            .unwrap();
+        initial = repository.snapshot().unwrap();
         let site = Arc::new(repository);
         let service = SiteService::new(
             site.clone(),
@@ -755,7 +760,9 @@ mod tests {
         );
         assert!(!format!("{error:?}").contains("PRIVATE"));
         assert_eq!(
-            site.snapshot().unwrap().hugging_face_token.as_deref(),
+            site.with_private(|_, secrets| secrets.hugging_face_token.clone())
+                .unwrap()
+                .as_deref(),
             Some("hf_Z9PRIVATE")
         );
         let status = SiteServiceContract::get_hugging_face_token_status(

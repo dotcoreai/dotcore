@@ -183,7 +183,7 @@ impl DevelopmentOwnershipHandle {
 pub(super) fn started_context_snapshot(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
 ) -> ResolvedLocalModelDeploymentSnapshot {
-    let mut kept = ResolvedLocalModelDeploymentSnapshot {
+    ResolvedLocalModelDeploymentSnapshot {
         model_id: snapshot.model_id.clone(),
         configuration_id: snapshot.configuration_id.clone(),
         engine_artifact: snapshot.engine_artifact.clone(),
@@ -195,9 +195,7 @@ pub(super) fn started_context_snapshot(
         memory_mode: snapshot.memory_mode,
         sizing: snapshot.sizing.clone(),
         ..ResolvedLocalModelDeploymentSnapshot::default()
-    };
-    crate::model::engine::resolved_launch::strip_secret_engine_parameter_values(&mut kept);
-    kept
+    }
 }
 
 /// Durable recovery phase for one development workload.
@@ -721,7 +719,6 @@ mod tests {
         let snapshot =
             crate::model::engine::test_support::strata::local_model_snapshot_with_api_key(
                 "fixture-strata-model",
-                "fixture-api-key-value",
             );
         let Some(Source::Local(local)) = snapshot.source.as_ref() else {
             panic!("local fixture snapshot");
@@ -736,7 +733,7 @@ mod tests {
             .expect("engine parameter values");
         let api_key = crate::model::engine::test_support::strata::API_KEY_PARAMETER_ID;
         assert!(
-            values
+            !values
                 .values
                 .iter()
                 .any(|value| value.parameter_id == api_key)

@@ -58,6 +58,13 @@ pub(super) const KV_RESIDENT_PARAMETER_ID: &str = "kv-resident-tokens";
 pub(crate) fn translate(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
 ) -> Result<PortableModelLaunchPlan, StrataPlanError> {
+    translate_with_custom(snapshot, &[])
+}
+
+pub(crate) fn translate_with_custom(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    custom: &[String],
+) -> Result<PortableModelLaunchPlan, StrataPlanError> {
     let state = resolved_state(snapshot)?;
     let fixed = state
         .fixed_settings
@@ -75,7 +82,7 @@ pub(crate) fn translate(
     }
     // The wrapper parses with argparse, where any token could name or abbreviate an option the
     // plan sets, and it takes no other arguments.
-    if let Some(token) = snapshot.custom_argument_tokens.first() {
+    if let Some(token) = custom.first() {
         return Err(StrataPlanError::CustomArgument(
             crate::model::engine::custom_argument_flag(token).to_owned(),
         ));
@@ -1358,12 +1365,14 @@ mod tests {
             "--future-option",
             "value",
         ] {
-            let mut local = local("qwen3-6-35b-a3b");
-            local.custom_argument_tokens = vec![token.to_owned()];
+            let local = local("qwen3-6-35b-a3b");
+            let custom = [token.to_owned()];
 
             let flag = token.split_once('=').map_or(token, |(flag, _)| flag);
             assert_eq!(
-                translate(&local).expect_err("custom argument").to_string(),
+                super::translate_with_custom(&local, &custom)
+                    .expect_err("custom argument")
+                    .to_string(),
                 format!(
                     "Strata takes no custom arguments, but got {flag:?}; its start wrapper accepts only the options Dotcore sets"
                 )
@@ -1378,10 +1387,12 @@ mod tests {
             strata::Strata,
         };
 
-        let mut local = local("qwen3-6-35b-a3b");
-        local.custom_argument_tokens = vec!["--secret=hunter2".to_owned()];
+        let local = local("qwen3-6-35b-a3b");
+        let custom = ["--secret=hunter2".to_owned()];
 
-        let error = Strata.translate(&local).expect_err("custom argument");
+        let error = Strata
+            .translate(&local, &custom)
+            .expect_err("custom argument");
         let conflict = error
             .downcast_ref::<CustomArgumentConflict>()
             .expect("typed conflict");

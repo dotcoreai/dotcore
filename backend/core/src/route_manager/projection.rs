@@ -435,8 +435,7 @@ mod tests {
         catalog::v1::parameter_value,
         inference::v1::{FallbackGroup, FallbackGroupSelection, InferenceRoute},
         model::v1::{
-            ModelDeploymentSnapshot, UpstreamModelDesiredConfiguration,
-            UpstreamModelInputCapabilities,
+            ModelDeploymentSnapshot, StoredUpstreamConfiguration, UpstreamModelInputCapabilities,
         },
     };
     use dotcore_runtime::LoopbackEndpoint;
@@ -794,7 +793,7 @@ mod tests {
     /// An upstream deployment that takes image input but no text.
     fn image_deployment(id: &str) -> ModelDeploymentDeclaration {
         ModelDeploymentDeclaration {
-            upstream_desired_configuration: Some(UpstreamModelDesiredConfiguration {
+            upstream_desired_configuration: Some(StoredUpstreamConfiguration {
                 input_capabilities: Some(UpstreamModelInputCapabilities {
                     supports_text: false,
                     supports_image: true,

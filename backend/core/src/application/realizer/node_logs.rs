@@ -10,6 +10,7 @@ use std::{net::Ipv4Addr, sync::Arc};
 
 use anyhow::anyhow;
 use dotcore_artifact::PreparationStep;
+use dotcore_proto::dotcore::application::private::v1::ApplicationAssignment;
 use dotcore_proto::dotcore::application::v1::{
     ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
 };
@@ -24,10 +25,7 @@ use super::{
     realization::NodeRealizationRecords, reconciliation::with_launch_identities,
 };
 use crate::application::log_sources::{service_sources, step_sources};
-use crate::application::{
-    errors::ApplicationLifecycleError, route_link::InferenceRouteResolver,
-    secret_parameters::secret_parameters,
-};
+use crate::application::{errors::ApplicationLifecycleError, route_link::InferenceRouteResolver};
 use crate::{
     deployment_logs::{
         DeploymentLogOwner, DeploymentLogOwnerFuture, OwnerLogSources, PreparationLogs,
@@ -139,7 +137,7 @@ impl NodeApplicationLogs {
             steps: split.steps.clone(),
             known_steps: known_steps.clone(),
             workload: NodeGroupSource::NotCreated(selection),
-            protected: deployment_protected_values(declaration),
+            protected: deployment_protected_values(assignment),
         };
         let Some(workload_names) = &split.workload else {
             return Ok(not_created(
@@ -169,6 +167,7 @@ impl NodeApplicationLogs {
             with_launch_identities(declaration, &realization.resolved_launch_identities);
         let local = local_group(
             &effective,
+            assignment,
             self.publication_host,
             self.routes.as_ref(),
             selection,
@@ -301,6 +300,7 @@ struct LocalGroup {
 /// Compiles the exact group of a deployment hosted on this node.
 fn local_group(
     deployment: &ApplicationDeploymentDeclaration,
+    assignment: &ApplicationAssignment,
     publication_host: Ipv4Addr,
     inference_route_resolver: &dyn InferenceRouteResolver,
     selection: RuntimeLogSourceSelection,
@@ -313,9 +313,14 @@ fn local_group(
         })?
         .execution_target_id
         .clone();
-    let group = workload_group_launch(deployment, publication_host, inference_route_resolver)
-        .map_err(map_lifecycle_error)?;
-    let protected = deployment_protected_values(deployment);
+    let group = workload_group_launch(
+        deployment,
+        &assignment.launch_secrets,
+        publication_host,
+        inference_route_resolver,
+    )
+    .map_err(map_lifecycle_error)?;
+    let protected = deployment_protected_values(assignment);
     Ok(LocalGroup {
         execution_target_id,
         group,
@@ -374,26 +379,15 @@ fn step_owner_is_application(step: &PreparationStep) -> bool {
 /// Credentials reach an application only as secret parameters or secret attachments, so every
 /// other launch value is shown as is.
 pub(super) fn deployment_protected_values(
-    deployment: &ApplicationDeploymentDeclaration,
+    assignment: &ApplicationAssignment,
 ) -> ProtectedLogValues {
     ProtectedLogValues::new(
-        deployment
-            .secret_attachments
+        assignment
+            .launch_secrets
             .iter()
-            .map(|attachment| attachment.value.clone())
-            .chain(secret_parameter_values(deployment)),
+            .map(|a| a.value.clone())
+            .chain(assignment.redaction.iter().map(|p| p.value.clone())),
     )
-}
-
-/// Returns the retained values of the deployment's secret parameters.
-fn secret_parameter_values(
-    deployment: &ApplicationDeploymentDeclaration,
-) -> impl Iterator<Item = String> {
-    deployment
-        .snapshot
-        .iter()
-        .flat_map(secret_parameters)
-        .map(|(_, value)| value)
 }
 
 fn map_lifecycle_error(error: ApplicationLifecycleError) -> DeploymentLogError {

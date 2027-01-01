@@ -382,7 +382,14 @@ async fn reset_rotates_manager_trust_and_clears_worker_pins() {
     existing
         .model_deployments
         .push(crate::test_support::upstream_model_deployment("provider"));
-    crate::test_support::write_site(&fixture.site_root.join("site.yaml"), &existing);
+    crate::test_support::write_site_pair(
+        &fixture.site_root.join("site.yaml"),
+        &existing,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            hugging_face_token: Some("hf_resetFixture".into()),
+            ..Default::default()
+        }),
+    );
     assert!(fixture.site_root.join("secrets.json").is_file());
     let trust = fixture.site_root.join("trust");
     let old_anchor = fs::read(trust.join("site-ca.der")).expect("initial trust anchor");
@@ -908,7 +915,14 @@ async fn delete_inventories_without_mutation_then_cleans_runtime_before_removing
     let mut site = crate::validation::decode_site(&path).unwrap();
     site.model_deployments
         .push(crate::test_support::upstream_model_deployment("provider"));
-    crate::test_support::write_site(&path, &site);
+    crate::test_support::write_site_pair(
+        &path,
+        &site,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            hugging_face_token: Some("hf_deleteFixture".into()),
+            ..Default::default()
+        }),
+    );
     let state = Arc::new(Mutex::new(ResetState {
         runtime_resources: vec!["docker-model".to_owned(), "docker-application".to_owned()],
         ..ResetState::default()

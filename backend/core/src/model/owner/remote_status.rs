@@ -364,8 +364,8 @@ fn validate_complete_status(
     projection: &NodeViewProjection,
     model: &ModelControllerStatusSection,
 ) -> Result<(), ModelLifecycleError> {
-    let assignments = projection
-        .model_deployments()
+    let deployments = projection.model_deployments();
+    let assignments = deployments
         .iter()
         .map(|deployment| (deployment.model_deployment_id.as_str(), deployment))
         .collect::<BTreeMap<_, _>>();

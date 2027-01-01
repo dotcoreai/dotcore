@@ -1,3 +1,4 @@
+use dotcore_proto::dotcore::model::private::v1::ModelAssignment;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -25,6 +26,89 @@ use dotcore_proto::google::protobuf::Timestamp;
 
 use super::*;
 use crate::{private_transport::run_commit_section, view::contract::bounded_observed_placements};
+
+#[test]
+fn each_host_receives_only_its_launch_arguments_and_hub_rotation_does_not_change_the_view() {
+    use dotcore_proto::dotcore::{
+        model::{
+            private::v1::ModelLaunchInputs,
+            v1::{PortableModelLaunchArgumentToken, portable_model_launch_argument_token::Value},
+        },
+        site::manager::v1::ModelSecrets,
+    };
+    use prost::Message;
+    let mut site = site();
+    let mut private = SiteSecrets {
+        hugging_face_token: Some("hf_siteOnly".into()),
+        ..Default::default()
+    };
+    for (id, node, target) in [
+        ("first", "worker-one", "target-one"),
+        ("second", "worker-two", "target-two"),
+    ] {
+        let mut model = assigned(id, ModelDeploymentDesiredState::Present, 1);
+        model.placement = Some(ExactPlacement {
+            site_node_id: node.into(),
+            execution_target_id: target.into(),
+        });
+        let Some(model_deployment_snapshot::Source::Local(local)) =
+            model.snapshot.as_mut().unwrap().source.as_mut()
+        else {
+            unreachable!()
+        };
+        local.desired_launch_plan.as_mut().unwrap().arguments.push(
+            PortableModelLaunchArgumentToken {
+                value: Some(Value::CustomArgumentIndex(0)),
+            },
+        );
+        site.model_deployments.push(model);
+        private.models.push(ModelSecrets {
+            deployment_id: id.into(),
+            launch_inputs: Some(ModelLaunchInputs {
+                custom_arguments: vec![format!("PRIVATE-{id}")],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+    for (node, id, other) in [
+        ("worker-one", "first", "second"),
+        ("worker-two", "second", "first"),
+    ] {
+        let project = |secrets: &SiteSecrets| {
+            model_inputs(project_requested_node(&site, node).unwrap(), secrets).unwrap()
+        };
+        let projection = project(&private);
+        let wire = node_desired_view(
+            &ManagerSession::parse("a".repeat(32)).unwrap(),
+            &NodeIncarnation::parse("1".repeat(32)).unwrap(),
+            1,
+            1,
+            &projection,
+            &site.site_id,
+            node,
+        )
+        .encode_to_vec();
+        let bytes = String::from_utf8_lossy(&wire);
+        assert!(!bytes.contains(&format!("PRIVATE-{other}")));
+        assert!(!bytes.contains("hf_"));
+        let view = NodeDesiredView::decode(wire.as_slice()).unwrap();
+        let Some(desired_view_section::Payload::Model(model)) = &view.sections[0].payload else {
+            unreachable!()
+        };
+        assert_eq!(model.assignments.len(), 1);
+        assert_eq!(
+            model.assignments[0]
+                .launch_inputs
+                .as_ref()
+                .unwrap()
+                .custom_arguments,
+            [format!("PRIVATE-{id}")]
+        );
+        private.hugging_face_token = Some(format!("hf_rotated{id}"));
+        assert_eq!(projection.digest(), project(&private).digest());
+    }
+}
 
 #[test]
 fn recovered_resume_publishes_its_declaration_without_resume_authorization() {
@@ -63,6 +147,7 @@ fn recovered_resume_publishes_its_declaration_without_resume_authorization() {
         model.assignments,
         [ModelAssignment {
             declaration: Some(resume),
+            ..Default::default()
         }]
     );
 }
@@ -1121,6 +1206,8 @@ fn application_target(id: &str, node_id: &str) -> ExecutionTarget {
 
 fn application_assignment(id: &str, lifecycle_generation: u64) -> ApplicationAssignment {
     ApplicationAssignment {
+        launch_secrets: Vec::new(),
+        redaction: Vec::new(),
         declaration: Some(ApplicationDeploymentDeclaration {
             application_deployment_id: id.to_owned(),
             application_deployment_name: id.to_owned(),
@@ -1382,6 +1469,8 @@ impl ApplicationNodeViewOwner for TestApplications {
         declarations
             .iter()
             .map(|declaration| ApplicationAssignment {
+                launch_secrets: Vec::new(),
+                redaction: Vec::new(),
                 declaration: Some(declaration.clone()),
                 linked_route: declaration.inference_route_id.as_ref().map(|route_id| {
                     ApplicationLinkedRouteProjection {

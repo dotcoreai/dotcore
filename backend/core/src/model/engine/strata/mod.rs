@@ -163,8 +163,9 @@ impl EngineDefinition for Strata {
     fn translate(
         &self,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
+        custom: &[String],
     ) -> anyhow::Result<PortableModelLaunchPlan> {
-        plan::translate(snapshot).map_err(|error| match error {
+        plan::translate_with_custom(snapshot, custom).map_err(|error| match error {
             plan::StrataPlanError::CustomArgument(flag) => {
                 CustomArgumentConflict::unsupported("Strata", &flag).into()
             }

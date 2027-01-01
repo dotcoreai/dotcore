@@ -58,11 +58,36 @@ pub fn hardware_refresh_interval(site: &Site) -> Duration {
 /// composition and the CLI so the site names no owner.
 #[derive(Clone, Copy, Debug)]
 pub struct SiteDeclarationRules {
+    /// Checks service forms and generated deployment identities against the application owner.
+    pub validate_application_credentials: fn(
+        &dotcore_proto::dotcore::application::v1::ApplicationDeploymentDeclaration,
+        &dotcore_proto::dotcore::site::manager::v1::ApplicationSecrets,
+    ) -> bool,
     /// Validates a local model deployment's immutable snapshot and its recorded node pins for
     /// resolution on the SiteNode hosting it.
     pub validate_local_model_declaration:
         fn(&ModelDeploymentDeclaration) -> Result<(), dotcore_catalog::CatalogError>,
 }
+
+impl SiteDeclarationRules {
+    pub(crate) fn validate_private(
+        &self,
+        site: &Site,
+        secrets: &dotcore_proto::dotcore::site::manager::v1::SiteSecrets,
+    ) -> Result<(), SiteRepositoryError> {
+        for values in &secrets.applications {
+            if !site.application_deployments.iter().any(|app| {
+                app.application_deployment_id == values.deployment_id
+                    && (self.validate_application_credentials)(app, values)
+            }) {
+                return invalid_site("invalid application credentials");
+            }
+        }
+        Ok(())
+    }
+}
+
+pub use crate::private_site::validate_application_inputs;
 
 /// Decodes and validates one desired site declaration without loading site store state. Its route
 /// identity allocator is moved past every declared route, so removing one never frees its identity.
@@ -70,7 +95,8 @@ pub fn load_validated_site(
     path: &Path,
     rules: &SiteDeclarationRules,
 ) -> Result<Site, SiteRepositoryError> {
-    let mut site = decode_site(path)?;
+    let (mut site, secrets) = crate::private_site::load(path)?;
+    rules.validate_private(&site, &secrets)?;
     validate_site(&site, rules)?;
     route_identity::cover_declared_routes(&mut site);
     Ok(site)
@@ -103,11 +129,6 @@ pub fn validate_site(site: &Site, rules: &SiteDeclarationRules) -> Result<(), Si
         return invalid_site(format!(
             "site.yaml hardwareObservation.refreshIntervalSeconds must be between {MIN_HARDWARE_REFRESH_INTERVAL_SECONDS} and {MAX_HARDWARE_REFRESH_INTERVAL_SECONDS}; got {seconds}"
         ));
-    }
-    if let Some(token) = &site.hugging_face_token
-        && !valid_hugging_face_token(token)
-    {
-        return invalid_site("invalid Hugging Face token");
     }
     validate_deployment_identity_allocator(site)?;
     let node_ids = validate_nodes(&site.nodes)?;
@@ -772,10 +793,26 @@ fn validate_upstream_model_template_snapshot(
 
 /// Site validation of an upstream model endpoint.
 fn validate_endpoint(
-    endpoint: &dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration,
+    endpoint: &dotcore_proto::dotcore::model::v1::StoredUpstreamEndpoint,
 ) -> Result<(), SiteRepositoryError> {
-    check_upstream_endpoint(endpoint)
-        .or_else(|problem| invalid_site(format!("site.yaml upstream model endpoint {problem}")))
+    if endpoint.shared {
+        return if endpoint.base_url.is_empty() && !endpoint.allow_insecure_http {
+            Ok(())
+        } else {
+            invalid_site(format!(
+                "site.yaml upstream model endpoint {}",
+                EndpointProblem::BothAddresses
+            ))
+        };
+    }
+    check_upstream_endpoint(
+        &dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration {
+            base_url: endpoint.base_url.clone(),
+            allow_insecure_http: endpoint.allow_insecure_http,
+            tailcat_address: String::new(),
+        },
+    )
+    .or_else(|problem| invalid_site(format!("site.yaml upstream model endpoint {problem}")))
 }
 
 /// Why an upstream model endpoint configuration names no single valid endpoint.
@@ -1248,19 +1285,16 @@ mod tests {
     #[test]
     fn an_upstream_endpoint_names_one_base_url_or_tailcat_address() {
         let with_endpoint = |base_url: &str, allow_insecure_http: bool, tailcat_address: &str| {
-            let mut deployment = crate::test_support::upstream_model_deployment("friend");
-            let endpoint = deployment
-                .upstream_desired_configuration
-                .as_mut()
-                .and_then(|configuration| configuration.endpoint.as_mut())
-                .expect("endpoint");
-            endpoint.base_url = base_url.to_owned();
-            endpoint.allow_insecure_http = allow_insecure_http;
-            endpoint.tailcat_address = tailcat_address.to_owned();
-            let mut site = site();
-            site.model_deployments.push(deployment);
-            validate_site(&site, &crate::test_support::site_declaration_rules())
-                .map_err(|error| error.to_string())
+            super::check_upstream_endpoint(
+                &dotcore_proto::dotcore::model::v1::OpenAiCompatibleEndpointConfiguration {
+                    base_url: base_url.to_owned(),
+                    allow_insecure_http,
+                    tailcat_address: tailcat_address.to_owned(),
+                },
+            )
+            .map_err(|problem| {
+                format!("Invalid desired site: site.yaml upstream model endpoint {problem}")
+            })
         };
 
         assert_eq!(with_endpoint("", false, "tailcat-address-fixture"), Ok(()));
