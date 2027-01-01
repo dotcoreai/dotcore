@@ -74,6 +74,7 @@ case "$1" in
         if [ "$3" = "--help" ]; then
           exit 0
         fi
+        [ -z "${DOTCORE_JOIN_TOKEN:-}" ] || exit 1
         : > "$DOTCORE_TEST_MARKERS/profile-add"
         if [ "${DOTCORE_TEST_HOLD:-}" = install ]; then
           : > "$DOTCORE_TEST_MARKERS/install-held"
@@ -123,6 +124,7 @@ case "$1" in
   node)
     if [ "$2" = "join" ]; then
       printf '%s\\n' "$*" > "$DOTCORE_TEST_MARKERS/join-args"
+      printf '%s' "${DOTCORE_JOIN_TOKEN:-}" > "$DOTCORE_TEST_MARKERS/join-token"
       [ -t 0 ] && : > "$DOTCORE_TEST_MARKERS/join-on-terminal"
       : > "$DOTCORE_TEST_MARKERS/join-called"
       exit 0
@@ -655,6 +657,8 @@ def case_mac_reachable_no_cli(curl_config=None):
 def case_mac_join_handoff(piped):
     case = Case("mac", "absent")
     try:
+        if piped:
+            case.env["DOTCORE_JOIN_TOKEN"] = "dcjoin-test-token"
         r = Runner(case, ["--join"], piped=piped)
         r.expect(r"Continue without Docker\?", "the macOS Docker warning prompt")
         r.write(b"y\n")
@@ -663,7 +667,9 @@ def case_mac_join_handoff(piped):
         if code != 0:
             raise TestFailure(f"expected exit 0 on the join handoff, got {code}\n{r.text}")
         check_markers(case, present=["profile-add", "join-on-terminal"])
-        # dotc asks for the token itself, so none is in its arguments.
+        check_equal("join token", case.read_marker("join-token"), "dcjoin-test-token" if piped else "")
+        if "dcjoin-test-token" in r.text:
+            raise TestFailure("the installer printed the join token")
         check_equal("dotc arguments", case.read_marker("join-args"), "node join\n")
     finally:
         case.cleanup()
@@ -930,7 +936,7 @@ def main():
             lambda: case_mac_reachable_no_cli('output = "/nonexistent-dir/ping"\n'),
         ),
         ("macOS: a fresh join handoff runs without Docker", lambda: case_mac_join_handoff(False)),
-        ("Join: a piped run hands the terminal to dotc with no token", lambda: case_mac_join_handoff(True)),
+        ("Join: a piped run passes the token only to dotc", lambda: case_mac_join_handoff(True)),
         ("Join: a piped run without a terminal fails before any change", case_join_without_terminal),
         ("Join: a token after --join is refused without echoing it", case_join_refused),
         ("Linux: the Docker prerequisite fails unchanged with no CLI", case_linux_unchanged),

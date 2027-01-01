@@ -24,6 +24,11 @@ DEFAULT_MANAGEMENT_ADDR="127.0.0.1:50051"
 
 # Runs the requested command after the checks both share.
 main() {
+  # Keep the token out of the environment of the installer's child processes.
+  unset join_token
+  join_token=${DOTCORE_JOIN_TOKEN:-}
+  unset DOTCORE_JOIN_TOKEN
+
   detect_colors
   parse_options "$@"
   set_cleanup_traps
@@ -125,9 +130,8 @@ Options:
   --flake-ref <ref>  Flake to install. Default: the Dotcore checkout holding this script, else
                      $DEFAULT_FLAKE_REF.
                      Variable: DOTCORE_INSTALL_FLAKE_REF
-  --join             After installing, join this machine to a site and start it. It asks for
-                     the join token from the console's Add machine or 'dotc node add' on the
-                     manager.
+  --join             After installing, join this machine to a site and start it. Without
+                     DOTCORE_JOIN_TOKEN, dotc asks for the token from 'dotc node add'.
   --add-share <share string>
                      Install Dotcore if needed, start it, and add the model a friend shared
                      with you. The friend's share dialog gives the whole command.
@@ -588,24 +592,19 @@ countdown() {
   [ "$outcome" != cancel ]
 }
 
-# Hands this terminal over to dotc to join the site: the development environment's when the user
-# picked it, else the one just installed. dotc asks for the join token and its questions, waits for
-# the operator's approval, then starts the node. Nothing of the installer runs after it, so the
-# retry steps print first.
+# Hand the terminal to dotc, which starts the node after approval.
 join_site() {
-  info "dotc asks for the join token, shown by the console's Add machine or 'dotc node add' on the"
-  info "manager, then a few questions. Once the operator approves this machine, Dotcore starts."
+  if [ -n "$join_token" ]; then
+    export DOTCORE_JOIN_TOKEN="$join_token"
+  else
+    info "Enter the join token from 'dotc node add' when asked."
+  fi
+  info "Once the operator approves this machine, Dotcore starts."
   if "$use_dev_tools"; then
-    info "If the join fails, run 'dotc node join' in this environment with the options it suggests."
-    info "Paste the same token while it's valid, else a new one from the console or 'dotc node add'."
-
     exec dotc node join </dev/tty
   fi
 
-  info "If the join fails, open a new terminal to have 'dotc' on your PATH, then run 'dotc node join'"
-  info "with the options it suggests. Paste the same token while it's valid, else a new one from the"
-  info "console or 'dotc node add'."
-
+  info "If the join fails, open a new terminal and use the console's command for an installed machine."
   # dotc finds the packaged dotcore on PATH to start the node; an `env -i` shell may not export
   # PATH, so it is exported explicitly.
   PATH="$bundle/bin:$PATH"
