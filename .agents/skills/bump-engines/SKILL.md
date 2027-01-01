@@ -80,9 +80,12 @@ A launch override selects one process. **The hardware suites load the catalog de
 
 ### Decide and finish
 
-* Hold on failed required suites, unexplained regressions, unsafe memory use or insufficient evidence. An old estimation error is not a candidate regression.
-* On a hold, swap the two values back. Otherwise promote if every configuration moving to the new default is safe and failures are isolated to families that can remain on a known safe release.
+* For each failure, name the affected configurations, hardware and behavior. Compare the same case on the release each runs today. A new or worse failure is a regression. The same failure at the same severity is an existing defect, not evidence that the old release works.
+* Hold if a required suite failed or didn't run on the candidate, memory use is unsafe for a configuration that would move, the failure is widespread, or evidence is insufficient. Never count a failed sample as a pass.
+* For an isolated regression, keep the affected family on its verified working release. Hold if there is no safe fallback.
+* An unchanged, isolated defect need not block other models. Report it under the issue rules above. Don't pin to a release with the same defect. Proceed only if all required checks pass and every configuration moving is safe. An old estimation error isn't a candidate regression, but still needs the sizing follow-up above.
+* On a hold, restore the original default and candidate. Otherwise promote:
    * Keep the tested default and remove the temporary `candidate` field. Link the new default to the old with a `sameSizing` entry dated today. Unpinned models retain their evidence level.
-   * Pin each configuration that failed on the candidate, with the others of its feature family, on the previous release (`pinnedEngineReleaseId`, under a `CHECK` comment that says what to watch and "unpin once the sample passes on the default"), and list them in the `sameSizing` entry's `except`. The previous release stays in the tree as `pinned`, and the pinned models stay sized on it. Unpin one only after it passes this same sample on the default: a model is sized on the release it runs.
+   * Pin every configuration in a family that needs the verified previous default (`pinnedEngineReleaseId`, under a `CHECK` comment that says what to watch and "unpin once the sample passes on the default"), and list them in the `sameSizing` entry's `except`. The previous release stays in the tree as `pinned`, and the pinned models stay sized on it. Unpin one only after it passes this same sample on the default: a model is sized on the release it runs.
 * A demoted default that a configuration pins moves to `pinned`, and so does a release a deprecated model is pinned on: it stays through the promotion and is never unpinned. Otherwise delete its release file and pin folder and move its name to the line's `retired` list, so old marks and telemetry records still resolve. Running deployments keep the build they pinned.
 * Apply pending unpins only after their checks pass. Repeat the bump's catalog and affected adapter checks. Report the decision, evidence, pins and sizing follow-ups.
