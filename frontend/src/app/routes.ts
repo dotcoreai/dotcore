@@ -1,5 +1,7 @@
 import { createElement } from "react";
+import { Outlet } from "react-router-dom";
 
+import { ConsolePageErrorBoundary, ConsoleRootErrorBoundary } from "@/app/console-error-page";
 import { ConsoleLayout } from "@/app/console-layout";
 import { ApiKeysPage } from "@/features/api-keys/api-keys-page";
 import { AppCatalogPage } from "@/features/applications/app-catalog-page";
@@ -30,101 +32,108 @@ import { SchedulingPage } from "@/features/scheduling/scheduling-page";
 export const routes = [
   {
     element: createElement(ConsoleLayout),
+    ErrorBoundary: ConsoleRootErrorBoundary,
     children: [
       {
-        path: "/",
-        element: createElement(ConsoleRootRedirect),
-      },
-      {
-        path: "/overview",
-        element: createElement(OverviewPage),
-      },
-      {
-        path: "/get-started",
-        element: createElement(GetStartedPage),
-      },
-      {
-        path: "/models",
+        element: createElement(Outlet),
+        ErrorBoundary: ConsolePageErrorBoundary,
         children: [
           {
-            index: true,
-            element: createElement(ModelsPage),
+            path: "/",
+            element: createElement(ConsoleRootRedirect),
           },
           {
-            path: "scheduling",
-            element: createElement(SchedulingPage),
+            path: "/overview",
+            element: createElement(OverviewPage),
           },
           {
-            path: "shares",
-            element: createElement(SharesPage),
+            path: "/get-started",
+            element: createElement(GetStartedPage),
           },
           {
-            path: "catalog",
-            element: createElement(ModelCatalogPage),
-          },
-          {
-            path: ":modelDeploymentId/requests",
-            element: createElement(DeploymentRequestStatsPage),
-          },
-          {
-            path: "maintainer",
-            element: createElement(MaintainerPage),
+            path: "/models",
             children: [
               {
                 index: true,
-                element: createElement(SizingWorkView),
+                element: createElement(ModelsPage),
               },
               {
-                path: "engines",
-                element: createElement(EnginesView),
+                path: "scheduling",
+                element: createElement(SchedulingPage),
               },
               {
-                path: "recommendations",
-                element: createElement(RecommendationsView),
+                path: "shares",
+                element: createElement(SharesPage),
               },
               {
-                path: "coverage",
-                element: createElement(CoverageView),
+                path: "catalog",
+                element: createElement(ModelCatalogPage),
+              },
+              {
+                path: ":modelDeploymentId/requests",
+                element: createElement(DeploymentRequestStatsPage),
+              },
+              {
+                path: "maintainer",
+                element: createElement(MaintainerPage),
+                children: [
+                  {
+                    index: true,
+                    element: createElement(SizingWorkView),
+                  },
+                  {
+                    path: "engines",
+                    element: createElement(EnginesView),
+                  },
+                  {
+                    path: "recommendations",
+                    element: createElement(RecommendationsView),
+                  },
+                  {
+                    path: "coverage",
+                    element: createElement(CoverageView),
+                  },
+                ],
               },
             ],
           },
-        ],
-      },
-      {
-        path: "/routes",
-        element: createElement(RoutesPage),
-      },
-      {
-        path: "/routes/:inferenceRouteId/requests",
-        element: createElement(RouteRequestStatsPage),
-      },
-      {
-        path: "/chat",
-        element: createElement(ChatPage),
-      },
-      {
-        path: "/machines",
-        element: createElement(MachinesPage),
-      },
-      {
-        path: "/preferences",
-        element: createElement(PreferencesPage),
-      },
-      {
-        path: "/api-keys",
-        element: createElement(ApiKeysPage),
-      },
-      {
-        path: "/apps",
-        element: createElement(ApplicationsSection),
-        children: [
           {
-            index: true,
-            element: createElement(ApplicationsPage),
+            path: "/routes",
+            element: createElement(RoutesPage),
           },
           {
-            path: "catalog",
-            element: createElement(AppCatalogPage),
+            path: "/routes/:inferenceRouteId/requests",
+            element: createElement(RouteRequestStatsPage),
+          },
+          {
+            path: "/chat",
+            element: createElement(ChatPage),
+          },
+          {
+            path: "/machines",
+            element: createElement(MachinesPage),
+          },
+          {
+            path: "/preferences",
+            element: createElement(PreferencesPage),
+          },
+          {
+            path: "/api-keys",
+            element: createElement(ApiKeysPage),
+          },
+          {
+            path: "/apps",
+            element: createElement(ApplicationsSection),
+            children: [
+              {
+                index: true,
+                element: createElement(ApplicationsPage),
+              },
+              {
+                path: "catalog",
+                element: createElement(AppCatalogPage),
+              },
+            ],
           },
         ],
       },

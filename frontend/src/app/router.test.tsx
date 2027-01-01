@@ -344,6 +344,17 @@ describe("application router", () => {
     expect(matchRoutes(routes, "/models/router")).toBeNull();
   });
 
+  it("shows the console not-found screen for an address with no console page", () => {
+    renderAt("/no-such-page");
+
+    expect(screen.getByRole("heading", { level: 1, name: "Page not found" })).toBeVisible();
+    expect(screen.getByText("There's no page at this address.")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Back to home" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("banner")).toHaveTextContent("dotcore");
+    expect(screen.queryByText("Error details")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Unexpected Application Error/)).not.toBeInTheDocument();
+  });
+
   it("routes the Routes destination to route management", async () => {
     renderAt("/routes");
 

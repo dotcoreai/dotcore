@@ -172,6 +172,11 @@ flowchart LR
   holds no ranking, roll-up, status or class rule. A per-browser developer preference shows the
   page and its menu entry; it is off by default.
 
+- Recover from a console failure: a page that cannot render leaves the rest of the console usable
+  and says it could not be shown, offering to reload it or go back to the console home. Show the
+  failure's technical details behind a disclosure with a copy action, and an address that matches
+  no console page as a not-found screen with a way back to the console home.
+
 #### Boundaries
 
 - Owns no product state. Site-wide console settings belong to the site manager, not the console.
