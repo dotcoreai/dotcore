@@ -1113,10 +1113,9 @@ async fn update_token(address: std::net::SocketAddr, token: Option<&str>) {
     use dotcore_proto::dotcore::site::v1::{
         UpdateHuggingFaceTokenRequest, update_hugging_face_token_request::Operation,
     };
-    let operation = token.map_or_else(
-        || Operation::Remove(Empty {}),
-        |token| Operation::Set(token.to_owned()),
-    );
+    let operation = token.map_or(Operation::Remove(Empty {}), |token| {
+        Operation::Set(token.to_owned())
+    });
     let result = SiteServiceClient::new(support::management::management_channel(address).await)
         .update_hugging_face_token(UpdateHuggingFaceTokenRequest {
             operation: Some(operation),
