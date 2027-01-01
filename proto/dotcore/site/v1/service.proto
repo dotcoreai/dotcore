@@ -262,10 +262,13 @@ message UpdateConsoleSettingsResponse {
 // Requests the site's Hugging Face download token status.
 message GetHuggingFaceTokenStatusRequest {}
 
-// Reports only whether the site supplies a token, not its value or validity.
+// Reports the running site's token status without checking validity.
 message GetHuggingFaceTokenStatusResponse {
   // True when the running site supplies a token for new transfers.
   bool configured = 1;
+
+  // First five characters of hf_ followed by at least nine ASCII letters or digits, otherwise empty.
+  string prefix = 2;
 }
 
 // Requests exactly one change to the site's Hugging Face download token.
@@ -283,4 +286,7 @@ message UpdateHuggingFaceTokenRequest {
 message UpdateHuggingFaceTokenResponse {
   // True when the site supplies a token after this change.
   bool configured = 1;
+
+  // First five characters of hf_ followed by at least nine ASCII letters or digits, otherwise empty.
+  string prefix = 2;
 }
