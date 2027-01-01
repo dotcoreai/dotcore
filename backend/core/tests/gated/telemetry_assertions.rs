@@ -85,18 +85,68 @@ pub(super) fn assert_docker_memory(launch: &LaunchLine) -> anyhow::Result<&Memor
         "ready total must count only the workload's GPU and host bytes once: {ready:?}"
     );
 
-    let peak = startup
-        .start_peak
-        .as_ref()
-        .and_then(|peak| peak.highest.as_ref())
-        .context("no startup memory peak")?;
+    // The Ready reading starts after the startup window closes.
+    let window = startup.start_peak.as_ref().context("no startup window")?;
+    anyhow::ensure!(
+        window.highest_total_offset_ms <= startup.duration_ms,
+        "startup total peak falls outside the startup window"
+    );
+    let peak = window.highest.as_ref().context("no startup memory peak")?;
     let highest_total = peak.total_bytes.context("no total startup peak")?;
     let highest_gpu = peak.gpus.first().context("no GPU startup peak")?.bytes;
     let highest_host = peak.host_bytes.context("no host startup peak")?;
     anyhow::ensure!(
-        highest_total >= total && highest_total <= highest_gpu.saturating_add(highest_host),
-        "synchronized startup total {highest_total} B must include ready total {total} B \
-         and cannot exceed the sum of independent peaks: {peak:?}"
+        highest_total > 0 && highest_total <= highest_gpu.saturating_add(highest_host),
+        "synchronized startup total {highest_total} B must be positive and cannot exceed \
+         the sum of independent startup peaks: {peak:?}"
     );
     Ok(ready)
+}
+
+#[test]
+fn docker_memory_checks_startup_independently_of_ready() {
+    use dotcore_proto::dotcore::telemetry::record::v1::{
+        GpuReading, MemoryMethod, MemoryPeak, Startup,
+    };
+
+    let mut method = MemoryMethod::default();
+    method.set_host(HostMemoryMethod::CgroupChargedLessPageCache);
+    method.set_gpu_scope(AttributedScope::Accelerator);
+    let reading = |total_bytes| MemoryReading {
+        gpus: vec![GpuReading {
+            bytes: 80,
+            others_bytes: Some(0),
+            ..Default::default()
+        }],
+        host_bytes: Some(20),
+        others_host_bytes: Some(0),
+        total_bytes,
+        ..Default::default()
+    };
+    let launch = |peak, ready, offset| LaunchLine {
+        memory_method: Some(method),
+        startup: Some(Startup {
+            duration_ms: 10,
+            start_peak: Some(MemoryPeak {
+                highest: Some(reading(peak)),
+                reading_count: 2,
+                highest_total_offset_ms: offset,
+                ..Default::default()
+            }),
+            ready: Some(reading(Some(ready))),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    // The startup GPU and host maxima need not occur together.
+    assert_eq!(
+        assert_docker_memory(&launch(Some(95), 100, 10)).unwrap(),
+        &reading(Some(100))
+    );
+    for peak in [None, Some(0), Some(101)] {
+        assert!(assert_docker_memory(&launch(peak, 100, 10)).is_err());
+    }
+    assert!(assert_docker_memory(&launch(Some(95), 99, 10)).is_err());
+    assert!(assert_docker_memory(&launch(Some(95), 100, 11)).is_err());
 }
