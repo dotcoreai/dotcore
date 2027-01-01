@@ -22,12 +22,6 @@
   (heavy, GPU-specific build).
 * Shared parameters: [`engines/AGENTS.md`](../AGENTS.md) says where their flags and rules live.
 
-## Release roles
-
-* Each release has a role in the `ninfer` engine line (`catalog/engine-lines/ninfer.yaml`, which
-  owns the roles); the `bump-engines` skill says how a release moves between roles.
-* A release in the default, candidate or pinned role has a pin folder; a retired one has none.
-
 ## Update
 
 1. Review upstream changes since the pin: the Dockerfile, `CMakeLists.txt`,
@@ -56,8 +50,9 @@ Check full parallel capacity only if the pool layout or reported capacity change
    cannot launch it (that needs `libcuda.so.1` from a GPU host).
 2. Bump: Run `ldd` on `ninfer-serve` inside the image: `libcuda.so.1` is the only library allowed to be
    missing.
-3. Promotion: Launch the profile with `just dev::workload::launch` and the custom argument token
-   `--log-level=debug`, and read its startup `context` lines with `dotc dev workload logs`: the
+3. Promotion: Check the candidate's startup `context` lines with `dotc dev workload logs`.
+   For this diagnostic, use an [exploratory launch](../../.agents/skills/hardware-runs/exploratory-launch.md)
+   with the custom argument token `--log-level=debug`, not as a substitute for the controlled sample. The
    block size must equal the configuration's state record size, and the device pool size must
    equal the context capacity the adapter passes. The `KV ~` token count is ninfer's own estimate
    and reads below the total context, since it counts a state block per context, so check capacity

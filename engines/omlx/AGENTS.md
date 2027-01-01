@@ -27,11 +27,6 @@
 * Moving the floor means a different upstream build: change the DMG name in `package.nix`, the
   launcher's default minimum, and every doc that names macOS 26.
 
-## Release roles
-
-* Each release has a role in the `omlx` engine line (`catalog/engine-lines/omlx.yaml`, which owns the roles): default, candidate (under evaluation, nobody runs it by default), pinned (kept for the configurations that pin it) or retired (a name only, no folder). The `bump-engines` skill says how a release moves between roles.
-* A release in the default, candidate or pinned role has a pin folder; a retired one has none.
-
 ## Update
 
 * Take upstream's newest stable release that still publishes a `macos26-27` DMG.

@@ -314,7 +314,7 @@ one model.
 - On a class that can be unified, the accelerator and resolved host estimates together cover the
   workload's peak total memory use ([machines](machines.md#memory-pool)), its engine's own process
   memory included.
-- A fitted or validated mark on a class that can be unified comes from records that read the total
+- A fitted mark on a class that can be unified comes from records that read the total
   memory use at the sized values, with the two estimates together at or above it.
 - Sizing produces estimates only. The capacity component turns them into demands and verdicts
   ([machines](machines.md)).

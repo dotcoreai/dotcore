@@ -5,11 +5,11 @@ description: Size a Dotcore catalog model, from a first estimate for a new confi
 
 # Model sizing
 
-Size the catalog model requested by the user, then write the resulting sizing equation back to its catalog declaration. `dotc dev workload` launches, measures and tears down transient workloads, each measurement writes a telemetry record, `dotc dev telemetry fit` fits equation constants from those records, and `dotc dev telemetry check` compares stored constants with them; their `--help` owns the flags.
+For a sizing change, write the resulting equation back to the model's catalog declaration. For an assessment or survey, stop at the findings. `dotc dev workload` launches, measures and tears down transient workloads, each measurement writes a telemetry record, `dotc dev telemetry fit` fits equation constants from those records, and `dotc dev telemetry check` compares stored constants with them; their `--help` owns the flags.
 
 Do only the tier asked for. Fastest safe path: stop at the lowest tier that answers the request, and leave memory margin on the table rather than spending launches to win it back. Never refit outside a sizing task: an engine promotion samples constants (see `bump-engines`) and reports what reads low.
 
-Apply the [telemetry failure test](../../../AGENTS.md#telemetry-failures) to the sizing decision, not every unknown about the engine.
+Apply the [telemetry failure test](../hardware-runs/SKILL.md#telemetry-failures) to the sizing decision even when reusing records, not every unknown about the engine.
 
 ## Identify the work
 
@@ -19,7 +19,7 @@ Apply the [telemetry failure test](../../../AGENTS.md#telemetry-failures) to the
 
 ## Rough estimate
 
-Derive weights, runtime overhead and KV bytes per token. Document the assumptions and set requirements from the smallest binding. Check against an existing matching start, or one short launch if necessary. For vLLM compare KV bytes per token with reserved bytes divided by logged capacity. A single point, derived term or copy from another class stays rough. Write back and validate as below, then stop. Don't run the fitted confirmation for a rough estimate.
+Derive weights, runtime overhead and KV bytes per token. Document the assumptions and set requirements from the smallest binding. Check against an existing matching start, or one short [controlled launch](../hardware-runs/SKILL.md#one-launch) if necessary. Follow the engine's sizing checks, including [vLLM's capacity comparison](../../../engines/vllm/AGENTS.md#sizing) where applicable. A single point, derived term or copy from another class stays rough. Write back and validate as below, then stop. Don't run the fitted confirmation for a rough estimate.
 
 ## Fit a model or revisit a term
 
@@ -41,14 +41,14 @@ Derive weights, runtime overhead and KV bytes per token. Document the assumption
 ### 2. Decide what to measure
 
 * List each term, which pool holds it, whether it grows with context or load and where it's counted. Derive costs fixed by engine layout instead of fitting them. Separate the equation from budgets filled later (prompt cache, margin) in the allowance. Don't count either twice.
-* On dedicated hardware include explicit host features, not the engine's base process footprint. On unified hardware judge total use against accelerator plus host estimates. NVIDIA needs a host process term beside GPU allocations. Claim a flat process term only with flat readings at three contexts. Apple already counts the process tree. Keep unified hosts quiet and step up from small contexts.
+* On dedicated hardware include explicit host features, not the engine's base process footprint. On unified hardware follow the [catalog rules for NVIDIA and Apple](../../../catalog/AGENTS.md#sizing) when separating host and accelerator costs. Keep unified hosts quiet and step up from small contexts.
 * For a missing linear term, start at profile defaults and choose one well-separated safe value of the same variable. Prefer a smaller context if the larger point already exists. Hold parallelism, binding and options fixed. Compare the change in bytes after subtracting known terms, divided by the change in total tokens. Don't sweep a grid.
 * To isolate a changed option, compare off and on at the same context. Confirm new memory pools above zero even if disabled by default. Vary another input only if the difference depends on it. For example, a similar shortfall at two contexts suggests a missing base, not a steeper slope. A shortfall only with MTP enabled belongs in its option term.
 * For a shared term across models, start with two different layouts. Check remaining models once at defaults where records are missing. Add a second short point for recommended models and widen only in families that differ. Mark extrapolated results rough.
 
 ### 3. Collect the missing points
 
-1. Follow `hardware-runs` **One launch** for each missing point. Use the profile ID for launch and `--model-artifact-binding-id <binding>` to select weights. Use a fresh scope for each cold start. For vLLM write a rough estimate before launching by context. `fit` and `check` leave out a llama.cpp start that left layers off the GPU, and say so.
+1. Follow `hardware-runs` **One launch** for each missing point. Use the profile ID for launch and `--model-artifact-binding-id <binding>` to select weights. Check the engine's sizing prerequisites before launching by context. `fit` and `check` leave out a llama.cpp start that left layers off the GPU, and say so.
 2. For Gemma above, use `--model-id gemma-4-12b-it-qat --profile-id gpu --model-artifact-binding-id primary --set parallel-requests=4 --set context-per-request=32768`. To isolate MTP, compare `--set option.mtp.token-count=0` with `--set option.mtp.token-count=3`, keeping vision fixed (for example `--set option.vision.enabled=false`). MTP adds a draft artifact, so keep `--series all` on the telemetry commands to see both sides. Inspect the resolved total instead of assuming every engine multiplies those values. Don't combine context settings with `--full-gpu`.
 3. Separate calibration from workload challenges.
    * For `fit` and `check`, use eligible records from independent launches. For controlled calibration use one fully measured scenario per launch, such as a pinned chat preset. Include warmup and representative traffic in that window when needed. A context reserved at start needs no full prefill.
@@ -75,7 +75,7 @@ Derive weights, runtime overhead and KV bytes per token. Document the assumption
    * Put binding-specific values in the class's `bindingSizing` entry. In the Gemma example, `baseHostBytes` belongs to `primary`, whereas `hostBytesPerContextToken` and `mtpHostBytes` belong to the class. Keep other classes unchanged unless they explicitly copy this one.
    * Express each option, or each option value that changes memory, with an indicator term, for example `+ if(${options.vision.enabled}, 1, 0) * ${visionBytes}`. The fit groups points by the option choices the equation branches on and fits each group with its own intercept. Options that add an artifact form separate measurement series; select them explicitly.
    * Count an explicit memory pool at its declared size unless the engine and measurements show otherwise, or exclude the setting. Bound plateau costs at their highest value. If variation exceeds the margin, model the dependency instead of padding every launch.
-   * Set each class's minimum memory to the smallest profile's default estimate on that class, so a machine that meets it starts that profile at its defaults. Set evidence level, measurement date and release per the catalog rules. Keep the oldest contributing release when combining terms.
+   * Set each class's minimum memory to the smallest profile's default estimate on that class, so a machine that meets it starts that profile at its defaults. Set evidence level, measurement date and release per the [catalog rules](../../../catalog/AGENTS.md#sizing).
 2. Run `dotc dev telemetry check` against the same records and edited catalog. Use the default accelerator selection for the unified check: it automatically compares total memory use with both estimates. A positive residual means the equation alone fell short. Negative headroom means the whole estimate fell short. Inspect `under_predictions` and `unread_total_memory_use`. Require exit zero and the intended records: an empty check fails, but a partial selection can pass.
    * Judge startup, Ready and load separately. A partial peak is a lower bound. Never use it to fit, shrink a margin or pass that window. Missing startup samples alone do not invalidate an independently complete load window. Record the limitation with the measurement. Do not repeat a launch just to fill startup gaps unless the decision requires startup coverage.
    * Investigate comparable overruns even on partial windows. A unified startup overrun fails `check`. On dedicated memory it is listed separately: confirm from the engine log that the excess was opportunistic before excluding it. Keep the cold-start checks above and stop dependent launches on applicable forecast misses.

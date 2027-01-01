@@ -58,5 +58,7 @@ Maintaining it: [`AGENTS.md`](AGENTS.md).
 1. Automated checks first (`just image-test`, `just backend::test-nvidia`, ...), then manual ones.
 ```
 
-* `AGENTS.md` uses bullets and numbered steps only; no other sections. Recipes stay in the
-  `Justfile`, listed by `just --list`. Detail the code owns stays in the code.
+* Use bullets and numbered steps. Keep app instructions to these sections. Engine folders may
+  also need sections for engine-specific constraints, sizing and promotion checks. Keep shared
+  release rules in [`engines/AGENTS.md`](../engines/AGENTS.md) and the `bump-engines` skill.
+* Recipes stay in the `Justfile`, listed by `just --list`. Detail the code owns stays in the code.

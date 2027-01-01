@@ -13,7 +13,7 @@ Sizing is optional. A configuration may merge not sized: its `hardwareSupport` e
 
 Use `hardware-runs` for all launches, including updates.
 
-If a smoke test needs launch details absent from the records, report [telemetry failures](../../../AGENTS.md#telemetry-failures) even for a model you leave not sized.
+Apply the [telemetry failure test](../hardware-runs/SKILL.md#telemetry-failures) to smoke tests even when the model stays not sized.
 
 ## Operator controls
 
@@ -24,8 +24,7 @@ Before validating a new configuration or a behavior-changing update:
 
 ## Updates
 
-* When an update affects image handling, repeat the [vision checks](../../../catalog/AGENTS.md#vision) on the affected paths.
-
+* When an update affects image handling, repeat the [vision checks](vision.md) on the affected paths.
 * Compare revisions, file digests, templates, parsers, defaults and engine bindings. Apply only the relevant declaration steps below. Preserve unaffected sizing and recommendations. Reassess changed memory assumptions before carrying evidence forward.
 * Metadata only: validate and stop. For a new quantization test that tier, not its siblings. For changed weights or runtime behavior test only affected engine and class combinations with requests that exercise the change. Do not start a sizing pass.
 
@@ -53,12 +52,10 @@ Before validating a new configuration or a behavior-changing update:
 6. Smoke-test one representative tier per declared engine and class. Follow `hardware-runs` **One launch** with `--full-gpu --model-artifact-binding-id <binding>`. For a new tier, explicitly select its binding and verify the returned artifact, configuration and release. Don't accidentally retest the profile's default weights.
    * Leave both contexts unset. Where the engine needs a request limit, check the configuration's full GPU default before the release default. Check the started context where reported.
    * For a chat model, check a short plain reply, a reasoning request and a tool call where supported. Verify parsing and the tool name and arguments, not just HTTP success. For a decision model exercise its typed request instead.
-   * For image input, run the [vision checks](../../../catalog/AGENTS.md#vision) with vision enabled even if it defaults off. Include their evidence in step 7.
+   * For image input, run the [vision checks](vision.md) even if vision defaults off. Include their evidence in step 7.
    * Keep the plan and controlled records on every platform. Stop at smoke: use the sizing tools to determine eligibility, never assume a full GPU smoke is a fit point.
    * The record holds the device's and the host's free memory before the launch. Where the model keeps data in host memory (a lookup table, a prompt cache), also note the host's available memory after Ready: the record doesn't show it.
    * A started total equal to the model's maximum context stopped at the maximum, not at memory: say so next to that start.
-   * A launch that fails because the engine refuses the free memory is a busy pool: free the hardware and relaunch, don't work around it.
-   * A finished launch leaves its handle file behind; give each further launch a fresh handle path.
-   * Stop and ask the user if the template, parser or load fails; do not improvise workarounds.
+   * Follow [hardware-runs](../hardware-runs/SKILL.md#collect) to distinguish host contention from a load failure. If the template, parser or load fails, pause work on that model and ask the user before proceeding with it. Never improvise workarounds.
 
 7. Record in the change description the chosen sources and why, tiers left out, and each smoke test with its hardware class, started context, free memory before the launch and any start capped at the maximum. Say the model is not sized, and offer the `model-sizing` skill as the optional next task.

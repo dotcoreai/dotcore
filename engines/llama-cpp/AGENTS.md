@@ -18,11 +18,6 @@
   options, so its memory grows with the square of the context.
 * Nothing here is part of root `just build`, `test` or `check`.
 
-## Release roles
-
-* Each release has a role in the `llama-cpp` engine line (`catalog/engine-lines/llama-cpp.yaml`, which owns the roles): default, candidate (under evaluation, nobody runs it by default), pinned (kept for the configurations that pin it) or retired (a name only, no folder). The `bump-engines` skill says how a release moves between roles.
-* A release in the default, candidate or pinned role has a pin folder; a retired one has none.
-
 ## Update
 
 * Target upstream's newest stable release (`v<semver>`), not a nightly. It shares its commit with a
@@ -38,9 +33,9 @@
 * Releases are immutable: declare new ones with the date convention of the existing release files
   (one release holds the CUDA and Metal artifacts), and make the new one the candidate of the
   `llama-cpp` engine line (`catalog/engine-lines/`); the `bump-engines` skill promotes it.
-* On each bump, read the `CHECK` comments on the pinned releases in the engine line. Once a release
-  sizes clef's decision head by its spans again, test Clef Flash at promotion and re-check sizing
-  (`model-sizing` skill), then delete the pinned release's folder and catalog release.
+* Once a release sizes clef's decision head by its spans again, test Clef Flash at promotion
+  and re-check sizing. Follow [`bump-engines`](../../.agents/skills/bump-engines/SKILL.md#decide-and-finish)
+  for unpinning and retiring the old release.
 
 ## Sizing
 

@@ -20,11 +20,6 @@
 * Nothing here is part of root `just build`, `test` or `check`.
 * Shared parameters: [`engines/AGENTS.md`](../AGENTS.md) says where their flags and rules live.
 
-## Release roles
-
-* Each release has a role in the `vllm` engine line (`catalog/engine-lines/vllm.yaml`, which owns the roles): default, candidate (under evaluation, nobody runs it by default), pinned (kept for the configurations that pin it) or retired (a name only, no folder). The `bump-engines` skill says how a release moves between roles.
-* A release in the default, candidate or pinned role has a pin folder; a retired one has none.
-
 ## Update
 
 1. Pick a stable release tag. Use the unsuffixed `v<version>` tag, a CUDA 13 build. Confirm from the
@@ -37,9 +32,8 @@
    folder, keyed like the release id (`v<major>-<minor>-<patch>`); a new folder needs its platforms
    named. If the tag has no index covering both platforms, name each: `linux/amd64=<tag>
    linux/arm64=<arm64 tag>`.
-4. Audit the flags the adapter emits (`backend/core/src/model/engine/vllm/plan.rs`) against the
-   upstream changes; upstream can also change a default without touching a flag.
-   Also check the KV block layout at the new tag: model sizing counts the blocks each request
+4. In the [adapter audit](../../.agents/skills/bump-engines/SKILL.md#bump), also check the KV
+   block layout at the new tag: model sizing counts the blocks each request
    holds, and upstream can change block sizes or per-request blocks without a flag change. A
    launch's logged KV capacity in tokens must match what the model's sizing equation predicts.
 5. Declare a new release `vllm-v<major>-<minor>-<patch>` with the new `version`, and make it the
@@ -58,9 +52,9 @@
 
 ## Validate
 
-1. Bump: On an NVIDIA host: `just image-load <key>`, then from the root
-   `just dev::workload::launch <model> <profile> --device nvidia.com/gpu=0 --engine-release-id <release>`
-   with a small model; the workload answers a request.
+1. Bump: On each supported NVIDIA platform, run `just image-load <key>`, then the
+   [controlled candidate smoke test](../../.agents/skills/bump-engines/SKILL.md#bump)
+   with a small model on the selected device (for example `--device nvidia.com/gpu=0`).
 2. Promotion: From the root, run the gated suites of each platform the release declares. They deploy the
    engine from the workspace's development source through its loader, as a node does:
    * linux/amd64: `just backend::test-nvidia` (text, images and tool calls, including forced calls

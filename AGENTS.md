@@ -32,12 +32,44 @@ to it instead of repeating it. This file owns the repository-wide rules and the 
   [`docs/README.md`](docs/README.md) lists them and [`docs/AGENTS.md`](docs/AGENTS.md) says which
   one holds what.
 - `utils/`: standalone tools with no build integration; each has its own README.
-- `.agents/skills/`: skills, linked from `.claude/skills/`.
 
 The backend and frontend `AGENTS.md` files start with a code map of their folders. In a code map,
 each line gives a folder's path and its responsibility in a few words. List a file only when it
 really matters, and add no asides; a pointer to a section of the same file is fine. Update the map
 in the same change that adds, removes or renames a folder it lists.
+
+## Skills and instruction ownership
+
+Read the relevant skills in `.agents/skills/` (linked from `.claude/skills/`). Update this map
+when adding, removing or changing a skill's responsibilities.
+
+### Models and engines
+
+- `add-model`: add or update models and weight variants, verify sources and smoke-test them.
+- `model-sizing`: estimate, measure, fit and verify memory equations. Sizing is separate from
+  adding a model or promoting an engine.
+- `bump-engines`: integrate an engine, test a candidate or qualify it for a separate promotion.
+
+### Applications and images
+
+- `add-app`: package a new app or engine image and, for apps, declare and test the deployment.
+- `bump-apps`: check for app updates and qualify upgrades through live deployments.
+
+### Shared operations
+
+- `hardware-runs`: use before real hardware work, local or remote. It owns scheduling, safe
+  execution, evidence collection and reporting gaps in measurements.
+- `nightly-run`: plan and coordinate approved overnight work using the individual workflows.
+- `fix-bumps`: triage and fix failing Dependabot updates.
+
+### Where guidance belongs
+
+- Keep repository-wide rules and routing here. Put rules that apply across workflows in the
+  owning area's `AGENTS.md`, including engine-specific checks in `engines/<engine>/AGENTS.md`.
+- Put what to prove and how to judge it in the workflow skill. Put shared procedures in the
+  skill that runs them. Scope reporting requirements to the work that needs them.
+- For detail needed only in some cases, link a reference beside the owning skill and say when
+  to read it.
 
 ## Nix, just, dotcore and dotc
 
@@ -98,7 +130,7 @@ in the same change that adds, removes or renames a folder it lists.
   development site, tests, remote hosts or the cluster.
 - Do the smallest work that answers the question. Run independent work in parallel. Wait for
   events with a deadline. When late, investigate and act. Fix small avoidable delays or record
-  follow-up work. Use `hardware-runs` for real hardware.
+  follow-up work.
 - Give every repeatable developer workflow a recipe in the folder where developers do it, with a
   one-line doc comment saying what it does for the person running it. Docs name that recipe, not
   the command it runs; a one-off lookup, such as reading an upstream release's digest, can be
@@ -114,21 +146,6 @@ in the same change that adds, removes or renames a folder it lists.
 - Each area's `ci-check` recipe runs its gates without changing files, and `just ci::check` runs
   them all, as CI does. An area that adds a `check` recipe adds a `ci-check` and joins
   `ci::check`.
-
-### Telemetry failures
-
-- Before adding or sizing a model or qualifying an engine, name the decisions the run must
-  support. Report a **telemetry failure** only when a maintainer without the host cannot establish
-  a fact needed for one of those decisions from the original records and the workflow's expected
-  inputs (matching catalog, test definition, plan, receipts and sizing inputs as applicable).
-- A required fact found only in a log or private script still counts, even if it settled the
-  question. A missing experiment, an independent cross-check or an unknown unrelated to the
-  decision does not. Use other permitted evidence without lowering the criteria. Distinguish
-  records alone from a replay with plans and receipts or a conclusion that needed outside evidence.
-- Give **Telemetry failures** its own section in the final report. Write `None` if there are no
-  decision-relevant gaps. Otherwise group by affected decision. Say what was missing, which runs
-  it affected, what other evidence you used or what remains unknown, and what would close the gap.
-  Save findings in active project docs. Fix telemetry only if authorized.
 
 ## Platform scope
 
@@ -316,13 +333,12 @@ in the same change that adds, removes or renames a folder it lists.
 - **sized**: a configuration's hardware class and binding that a sizing evidence mark covers. A
   **not-sized** one still deploys, in full GPU or by context where its engine needs no sized value,
   and is never recommended.
-- **sized on a release**: sized for one engine release: the release holds memory like the one the
-  configuration runs by default or the one its mark names. The rules are in
-  [catalog](docs/specs/catalog.md#sizing).
+- **sized on a release**: a configuration's sizing evidence applies to that release. The
+  [catalog rules](docs/specs/catalog.md#sizing) say when it shares sizing with the default or
+  the marked release and when an exact match is required.
 - **sizing evidence**: a mark on a sized class or binding saying how well its sizing is
   established (rough or fitted), on what date and on which engine release the configuration ran
-  then; the date and release are provenance only. The rules are in
-  [catalog](docs/specs/catalog.md#sizing).
+  then. See [catalog](docs/specs/catalog.md#sizing).
 - **sizing scenario**: the context per request, parallel requests and optional total context an
   operator picks to estimate memory; advisory, never used for admission or placement.
 - **memory pool**: memory a target draws from: one pool per dedicated GPU, and one host pool per

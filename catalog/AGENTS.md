@@ -4,8 +4,7 @@
 hardware class and recommendation list. The [catalog spec](../docs/specs/catalog.md) says what each declaration
 is, and `backend/catalog/` loads and validates them.
 
-Use the `add-app` skill to add an app, the `add-model` skill to add a model and the `bump-engines`
-skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where engine rules live.
+[`engines/AGENTS.md`](../engines/AGENTS.md) says where engine rules live.
 
 ## Declarations
 
@@ -18,41 +17,32 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   releases newest first by it, so never use the date Dotcore added or built the release.
 - Model options (vision, speculative decoding) are what an operator turns on when deploying. Don't
   add a profile that only turns an option on, such as a "with vision" profile: declare the option
-  as basic, and size the configuration for every value.
+  as basic. When sizing the configuration, cover every value.
 - When one launch recipe needs a configuration per kind of hardware (a build or setting per
   hardware class), list them all in one profile's `configurationIds` instead of a profile per host.
-  The [catalog spec](../docs/specs/catalog.md#validating-a-catalog) says what they must share.
+  Keep the same engine line and pin across all variants of a profile. The
+  [catalog spec](../docs/specs/catalog.md#validating-a-catalog) says what else they share.
+- A release has one role. A configuration's `pinnedEngineReleaseId` must name a release in
+  the line's `pinned` list, never its default or candidate.
 
 - Mark a model `deprecated: true` when a newer catalog model overtakes it at its size. It stays in
   the catalog and a bump never deletes it. Never add it to a recommendation list or size it.
-- A deprecated model that a candidate engine release breaks pins its configurations on the current
-  default (`pinnedEngineReleaseId`). Say in a plain comment, not a `CHECK`, that the model is
-  deprecated and stays on this release, and keep the release in the line's `pinned` list for as
-  long as the model uses it. Never unpin it. The
+- When a candidate breaks a deprecated model, the model must stay on its working release.
+  Follow [bump-engines](../.agents/skills/bump-engines/SKILL.md#bump) if the required pin
+  conflicts with the release's role. For a permanent pin, say in a plain comment, not a
+  `CHECK`, that the model is deprecated and stays on this release. Keep the release in
+  `pinned` as long as the model uses it. Never unpin it. The
   [catalog spec](../docs/specs/catalog.md#engine-line) says what a pinned deprecated
   configuration validates and deploys on.
 
 ## Vision
 
-1. Set `maximumImageCount` for the whole request, including chat history. Aim for the highest
-   safe count across the profile's hardware, bindings and supported releases. Check the actual
-   processor, template and engine. Never copy a neighbor's limit. To claim a one-image restriction,
-   show that one works and two fail because of the count, not the context or request body.
-2. Enable vision for the test. Unless restricted to one, compare two pictures across turns.
-   Reverse them and check the answer follows the order. Try longer lists of distinct small
-   pictures, past 32 when safe. Stop at a proven engine limit or a measured memory, latency
-   or quality constraint.
-3. If full-size pictures cost too much together, use `maximumTotalPixels` to bound decoding
-   without excluding long lists of thumbnails. Preserve the old count times `maximumPixels`.
-   Test each limit and their combination, including a large picture mixed with thumbnails:
-   some processors spend a minimum number of tokens on every picture.
-4. Compare peak memory with the estimates under parallel requests. If a load exceeds the estimate,
-   isolate count from size and startup costs. Don't raise a shared limit while evidence is missing
-   or a shortfall is unexplained. Report the gap, not an assumed engine restriction.
-5. Verify the chosen count directly on the engine and through a fresh Dotcore deployment.
-   Check that Dotcore rejects one more without dropping pictures. Explain the bound beside the
-   declaration. Record releases, hardware, counts, sizes, results and memory impact in the change
-   description.
+- Set `maximumImageCount` for the whole request, including chat history. Aim for the highest
+  safe count across the profile's hardware, bindings and supported releases. Establish it with
+  the [vision checks](../.agents/skills/add-model/vision.md), never by copying a neighbor's
+  limit. Explain the bound beside the declaration.
+- If full-size pictures cost too much together, use `maximumTotalPixels` to bound decoding
+  without excluding long lists of thumbnails. Preserve the old count times `maximumPixels`.
 
 ## Sizing
 
@@ -63,9 +53,10 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
   unclear).
 - Set `date` (`YYYY-MM-DD`) to the day the constants the mark covers were last established: change
   it with a measurement or refit, never with a rename or a move between layers.
-- Name `engineReleaseId` on every mark: the catalog release the configuration ran when the constants
-  were set, the oldest when terms come from several. It must be a name of the configuration's engine
-  line, so a past release stays among the line's `retired` names.
+- Name `engineReleaseId` on every mark. It must belong to the configuration's engine line,
+  including its `retired` names. Use the release the configuration ran when the constants were
+  set, the oldest when terms come from several. For a shared pool controlled only by a request
+  cap, use evidence from the [exact release](../docs/specs/catalog.md#sizing).
 - An engine bump never edits a mark, its date included: it records where and when the sizing was
   established, so a bump's search and replace of the old release id leaves marks alone.
 - On a class that can be unified (its selector doesn't require dedicated memory), one pool holds
@@ -78,9 +69,9 @@ skill to bump an engine. [`engines/AGENTS.md`](../engines/AGENTS.md) says where 
     `nvidia-gb10`.
   - On Apple, the measured memory is already the whole process tree, so the accelerator estimate
     covers it and the host estimate stays unavailable, as in `clef-flash`.
-  - A memory parameter never shrinks the two estimates' sum there, and a new `FITTED` or
-    `VALIDATED` mark there needs `dotc dev telemetry check` to pass on records that read the total
-    memory use. The backend's catalog contract tests fail on any entry outside this convention.
+  - A memory parameter never shrinks the two estimates' sum there. A new `FITTED` mark needs
+    `dotc dev telemetry check` to pass on records that read total memory use. The backend's
+    catalog contract tests check the declarations.
 
 ## Parameters
 

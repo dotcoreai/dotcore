@@ -8,8 +8,11 @@ run.
 
 ## Where things live
 
-- Image and package rules: [`apps/AGENTS.md`](../apps/AGENTS.md). Engine bumps: the `bump-engines`
-  skill.
+- Image and package rules: [`apps/AGENTS.md`](../apps/AGENTS.md).
+- Release roles: `catalog/engine-lines/<engine>.yaml` ([engine line](../docs/specs/catalog.md#engine-line)).
+  Default, candidate and pinned releases have pin folders. Retired names have none.
+  Follow [`bump-engines`](../.agents/skills/bump-engines/SKILL.md) for the upstream audit,
+  `CHECK` actions, qualification and changes of role.
 - Shared parameter ids and their shape: `backend/catalog/src/shared_parameters.rs`.
 - Defaults, minimums, maximums, groups and the descriptions people see: each release's parameters
   in `catalog/engines/*.yaml`, declared per [`catalog/AGENTS.md`](../catalog/AGENTS.md).
@@ -42,12 +45,6 @@ run.
   exits with its engine (read upstream to confirm), or its readiness probe reports stopped (see
   `EngineReadinessProbe`). Otherwise an engine that dies behind a running service shows as loading
   forever.
-- Before an engine bump, list the `CHECK` comments for that engine (root
-  [`AGENTS.md`](../AGENTS.md), "Code"): if the new upstream release meets one's condition, do its
-  action as part of the bump.
-- In an engine bump, check the adapter's flags, the release's `contextBehavior` and the catalog
-  descriptions against the new upstream behavior; upstream can change a default without touching a
-  flag.
 - When a shared parameter's meaning changes, update the glossary in the root
   [`AGENTS.md`](../AGENTS.md) and the catalog descriptions in the same change.
 - When a change makes something in [`docs/engines.md`](../docs/engines.md) false (an engine, a

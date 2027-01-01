@@ -41,54 +41,16 @@ The workflow's own skill (`bump-engines`, `model-sizing`, `add-model`) says what
 
 ### One launch
 
-Use controlled measurement for qualification and sizing on both Apple and NVIDIA. The external caller drives requests on the recording host because remote recipes don't forward stdin.
+Use controlled measurement for qualification and sizing on both Apple and NVIDIA. The external caller drives requests on the recording host because remote recipes don't forward stdin. For standalone diagnostics only, follow [Exploratory launch](exploratory-launch.md), including the NVIDIA recorder when needed. Standalone launch and inspect don't replace controlled measurements.
 
-1. Check free memory. Pick a fresh absolute result directory under the recording workspace's `.scratch/hardware-runs/`. For a remote workspace, sync first and get its root with `just dev::remote::exec <host> pwd`.
+1. Check free memory. Pick a fresh absolute result directory under the recording workspace's `.scratch/hardware-runs/`. For a remote workspace, sync first and get its root with `just dev::remote::exec <host> pwd`. Use a fresh runtime scope for each cold start and an unused handle path when supplying one. A finished launch can leave its handle behind.
 2. Cover every check the calling skill requires. Choose traffic that exercises the claim and report evidence gaps. Pass the binding, release, settings and device or native runtime as launch options.
    * For preset chat checks, run `just dev::workload::measure-chat <model> <profile> <cases> <directory> ...` on that host. Remotely, use `just dev::remote::run <host> dev::workload::measure-chat ...`. The runner sends one request at a time.
    * For depth, concurrent load, repeats or history changes, follow [planned experiments](../../../docs/development/README.md#planned-experiments). Run `just dev::workload::experiment` on each assigned host. Verify the combined evidence including receipts before cleanup. A host pass isn't a campaign pass.
-   * Reserve [custom traffic](../../../docs/development/README.md#custom-traffic) for exploration outside the supported fixtures.
+   * For behavior the presets don't cover, such as image order or a typed decision, use the engine's test fixture and verify the actual response. Use the [custom caller](../../../docs/development/README.md#custom-traffic) to measure that traffic without claiming a preset verdict. Run any required deployment check separately.
+   * Keep exploratory results and functional checks distinct from controlled evidence. If the runner can't cover a required check, report the gap. A manual check cannot stand in for missing qualification records or a sizing measurement.
 3. For sizing, freeze one full commit ID across hosts. Prepare it with `just dev::workload::package <revision>` before measuring. Use `just dev::workload::measure-chat-pinned <revision> ...` for presets. Verify the recorded build and catalog revisions before fitting.
 4. Check startup, each result, cleanup and publication separately. A finished session alone isn't a pass. On unconfirmed cleanup, inspect and recover only the owned workload. Collect the plan and selected records before removing the workspace. Use `dotc dev telemetry assess --plan <directory>/plan.json --telemetry-dir <directory>` for the chat recipe. Verify the configuration, binding, artifact, settings, release and context sources.
-
-### Exploratory launch
-
-Standalone launch and inspect do not record successful measurements. Use them only for diagnostics. The examples use NVIDIA on Linux. On a Mac use `--runtime native` instead of the NVIDIA device and skip the NVIDIA recorder.
-
-1. Keep handles, markers and logs in a run directory under the workspace's `.scratch/hardware-runs/`. Remotely, run `just dev::remote::sync <host>` first, then `just dev::remote::exec <host> pwd` for the remote root. Pick a fresh scope and unused absolute handle and marker paths. Check free memory before launch.
-2. Run `dotc dev workload launch --model-id <model> --profile-id <profile> --device nvidia.com/gpu=0 --runtime-scope <scope> --handle <path>`. The calling skill supplies binding, release, memory mode and settings. On a remote host use `just dev::remote::run <host> dev::workload::launch <model> <profile> ...` with the same remaining flags.
-3. Require a successful launch result. Save the JSON `payload` fields for configuration, artifact, release, resolved options and engine parameters. Use `payload.loopback_endpoints` on that host for the probe and requests. A launched process isn't proof of Ready.
-4. If measuring NVIDIA memory, start the recorder below as soon as the process is measurable. Probe the returned host and port until Ready or the deadline. Follow the adapter's `readiness.rs`: llama.cpp needs healthy `/health` and the served alias in `/v1/models`, Strata needs the expected model loaded in `/health`.
-   * For OpenAI chat, POST to `/v1/chat/completions` on that endpoint with the served alias, a short user message and bounded output. Check the completion content or the required tool call. For other request kinds use the engine's test fixture. Record request times, token counts and failures.
-   * For example, for Strata or llama.cpp set `model` from `payload.model_id` and `base` to `http://<host>:<host_port>` from the engine's loopback endpoint. From local fish, with `host` the remote host name, probe until HTTP 200 and the fields match (Strata: `loaded: true` and `model` equals the alias). Send the request only after Ready:
-
-     ```fish
-     just dev::remote::exec "$host" curl -fsS --max-time "$probe_seconds" "$base/health"
-     # llama.cpp also needs the alias in data[].id:
-     just dev::remote::exec "$host" curl -fsS --max-time "$probe_seconds" "$base/v1/models"
-     set body (jq -cn --arg model "$model" '{model:$model,messages:[{role:"user",content:"Name two birds."}],max_tokens:100}')
-     just dev::remote::exec "$host" curl -fsS --max-time "$request_seconds" --json "'$body'" "$base/v1/chat/completions"
-     ```
-
-     Set both timeouts from the remaining budget. The extra quotes around this fixed JSON keep it one argument on the remote shell. For local calls drop the remote prefix and use `--json "$body"`.
-5. Finish the recording before inspecting. Run `dotc dev workload inspect --runtime-scope <scope> --handle <path>` and read `payload.memory.started_context` where reported. Check pending or failed reads separately. Use `dotc dev workload logs` with the same scope and handle for startup flags, capacity and errors. Keep `--maximum-entries` at or below 200.
-6. Even on failure, collect diagnostics and run `dotc dev workload teardown --runtime-scope <scope> --handle <path>` for the owned workload. Verify release before the next launch. Never reuse a stale handle.
-
-   For steps 5 and 6 on a remote host, use the already synced workspace after the recorder exits:
-
-   ```fish
-   just dev::remote::exec "$host" dotc dev workload inspect --runtime-scope "$scope" --handle "$handle"
-   just dev::remote::exec "$host" dotc dev workload logs --runtime-scope "$scope" --handle "$handle" --maximum-entries 200
-   just dev::remote::exec "$host" dotc dev workload teardown --runtime-scope "$scope" --handle "$handle"
-   ```
-
-### NVIDIA recording
-
-* In a separate terminal in the same dev workspace, run `dotc dev workload vram --runtime-scope <scope> --handle <path> --duration-ms <limit> --stop-file <marker>`. Use a fresh absent absolute marker path. Allow ample time for startup and load. The duration is a safety limit, not the intended recording length.
-* Remotely, use `just dev::remote::run <host> --detach dev::workload::vram ...` with those flags and remote paths.
-* While `vram` records, it holds the workload's runtime scope, so `inspect` and `logs` wait for it: detect Ready and send the load through the engine's endpoint, and read the started context and logs after the recording.
-* After the last response create the marker with `touch <marker>` on the recording host (remotely, `just dev::remote::exec <host> touch <marker>`). Ctrl-C cancels and discards samples. Wait for the recorder to exit. For detached runs use the bounded wait above with the recorder's run ID, then `just dev::remote::logs <host> <id>`.
-* Verify `payload.started_unix_millis` and `duration_millis` cover the intended load. A successful exit can still have `payload.telemetry.status` other than `recorded`. Check it, save `record_id` and `path`, or report the reason. Don't claim a startup peak if recording began too late.
 
 ### Collect
 
@@ -96,5 +58,27 @@ Standalone launch and inspect do not record successful measurements. Use them on
 * Collect remote evidence before site reset, site deletion or workspace removal. `remote::pull` retrieves a commit, not measurements. Day files can contain unrelated launches. For a cross-host comparison, select only the intended launch and memory lines on the source host by their shared `key`. Preserve the original lines and verify the expected IDs before using a copy.
 * Keep each host's copy under `.scratch/hardware-runs/<run>/<host>/records/` as JSONL files. Pass the parent of `records/` as `--telemetry-dir` for each input. Stop on incomplete transfers.
 * A host failure isn't a candidate failure: address the cause before rescheduling only missing evidence. A genuine failure is a result, not a retry.
-* Keep host safety and recovery checks mandatory. Verify quiet, pressure, swap and release on the host as applicable. These checks and the use of planned receipts are not [telemetry failures](../../../AGENTS.md#telemetry-failures) by themselves. If a conclusion depends on a host fact, preserve its evidence for the reviewer. For example, attributing host-wide growth to a workload requires isolation. Withhold that conclusion if isolation is uncertain.
+* A refusal for lack of free memory doesn't prove the host was busy. Check other workloads,
+  memory still being released and the engine's reason. Retry on free hardware only after
+  confirming and resolving contention. Otherwise keep the failed start for the calling workflow.
+  Never stop another site's workload.
+* Keep host safety and recovery checks mandatory. Verify quiet, pressure, swap and release on the host as applicable. These checks and the use of planned receipts are not [telemetry failures](#telemetry-failures) by themselves. If a conclusion depends on a host fact, preserve its evidence for the reviewer. For example, attributing host-wide growth to a workload requires isolation. Withhold that conclusion if isolation is uncertain.
 * Report the verdict, missing evidence, which checks changed the decision and actual versus estimated wall time. Keep per-host busy time and row timings (startup, load, recording and idle) with batch notes for future estimates. Fix small avoidable delays or record follow-up work.
+
+### Telemetry failures
+
+For model smoke tests, sizing decisions and engine qualification (including candidate smoke
+tests), name the decisions before evaluating new or saved measurements. Include the section
+below only for that work. Omit it for surveys, metadata-only edits, app checks and other tasks.
+
+* Report a **telemetry failure** only when a maintainer without the host cannot establish
+  a fact needed for one of those decisions from the original records and the workflow's expected
+  inputs (matching catalog, test definition, plan, receipts and sizing inputs as applicable).
+* A required fact found only in a log or private script still counts, even if it settled the
+  question. A missing experiment, an independent cross-check or an unknown unrelated to the
+  decision does not. Use other permitted evidence without lowering the criteria. Distinguish
+  records alone from a replay with plans and receipts or a conclusion that needed outside evidence.
+* Give **Telemetry failures** its own section in the final report. Write `None` if there are no
+  decision-relevant gaps. Otherwise group by affected decision. Say what was missing, which runs
+  it affected, what other evidence you used or what remains unknown, and what would close the gap.
+  Save findings in active project docs. Fix telemetry only if authorized.
