@@ -15,10 +15,15 @@ removing it is not an irreversible action and needs no approval.
 - In an extra workspace, run any `dev` recipe, its submodules included, without asking: start,
   stop, restart, reset and clean its stack, development site, workloads, and scratch and build
   output, and its copies, sites, clusters and workers on remote hosts.
-- Clean up through the `dev` recipes, never by hand: they remove only this workspace's state.
+- You own your assigned extra workspace's development state, including `.scratch/` and isolated
+  remote copies. Use the `dev` recipes to clean managed state, including remote workspaces.
+- If no recipe covers a disposable file or directory your run created, remove it directly without
+  asking after verifying its exact path, ownership and that it is no longer in use. This includes
+  isolated remote scratch. Save needed evidence first. Leave shared, mixed or uncertain contents
+  alone. This does not authorize deleting the checkout.
 - In the `default` workspace (the main checkout), ask first: its stack and site are likely the
   user's own. `jj workspace list` marks the current workspace.
-- Ask before touching another workspace's stack or site, anything outside the workspace, or any
+- Ask before touching another workspace's stack or site, anything outside your sandbox, or any
   external resource. The shared-state rules below still apply: real hardware memory, the model
   cache, and other sites' workloads on shared hosts.
 - Ask before saturating the host's CPU with busy loops, stress runs or full suites run in a loop:
