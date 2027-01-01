@@ -17,7 +17,8 @@
   checks pass, so a check dropped from the branch rule no longer protects `main` from them. Major and
   GitHub Actions updates wait for a maintainer.
 - `Dependabot fixer` investigates the first CI failure. It can retry a likely transient failure
-  once, open a separate fix PR or explain the blocker and add `dotbot-blocked`. To revisit a blocked
+  once, commit a small fix directly to the Dependabot PR or explain the blocker and add
+  `dotbot-blocked`. A repair normally stops Dependabot's automatic rebases. To revisit a blocked
   commit, remove the label and rerun the failed jobs. Disable the workflow in Actions to stop it.
 - The cross-platform task list is in both `ci.yml` and `ci-macos.yml`. Keep them in step with each
   other and with `just ci::check`.
