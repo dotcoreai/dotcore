@@ -50,7 +50,7 @@ Upstream: [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 
 - Sign in to the dashboard with the username and password in the deployment's sidebar.
 - Link a route when you deploy to give it a default model; otherwise pick one in the dashboard before chatting.
-- Choose a model with at least 64,000 tokens of context per request. With less, Hermes can report that even a new chat is too long.
+- Use the coding recommendations. If you pick another model, give it at least 64,000 tokens of context per request. With less, Hermes can report that even a new chat is too long.
 
 **Good to know**
 
