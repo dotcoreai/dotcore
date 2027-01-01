@@ -933,10 +933,10 @@ async fn qualify_deployment_memory_api(
     };
     let backend = tokio::time::timeout(RESTART_TIMEOUT, async {
         loop {
-            match Backend::prepare(
+            match Box::pin(Backend::prepare(
                 backend_configuration.clone(),
                 shutdown.clone().cancelled_owned(),
-            )
+            ))
             .await
             {
                 Ok(backend) => break backend,
@@ -1383,19 +1383,16 @@ async fn qualify_model(
         .remove_container(&missing_container.container_id, Some(remove_options))
         .await
         .expect("remove retained Docker container for drift test");
-    let unavailable = wait_for_lifecycle(
-        &service,
-        &case.model_id,
-        &deployment_id,
-        ModelDeploymentStatus::Unavailable,
-        "missing-container paused drift wait",
-    )
-    .await;
-    assert_eq!(
-        ModelDeploymentDesiredState::try_from(unavailable.desired_state),
-        Ok(ModelDeploymentDesiredState::Paused),
-    );
     assert_model_container_absent(configuration, &deployment_id).await;
+
+    // A paused deployment needs no container until Resume recreates it.
+    let paused = read_deployment(&service, &deployment_id).await;
+    assert_eq!(
+        paused.state.as_ref().expect("paused state").status(),
+        ModelDeploymentStatus::Paused,
+    );
+    assert_eq!(paused.desired_state(), ModelDeploymentDesiredState::Paused);
+
     let healed = resume_model(&service, &case.model_id, &deployment_id).await;
     assert_eq!(
         ModelDeploymentDesiredState::try_from(healed.desired_state),
@@ -2178,7 +2175,11 @@ async fn assert_router_chat(
     let tool = serde_json::to_vec(&serde_json::json!({
         "model": model_id,
         "messages": [{"role": "user", "content": "Call the ready tool."}],
-        "tools": [{"type": "function", "function": {"name": "ready", "parameters": {"type": "object"}}}],
+        "tools": [{"type": "function", "function": {
+            "name": "ready",
+            "description": "Signal readiness. This function takes no arguments.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": false}
+        }}],
         "tool_choice": {"type": "function", "function": {"name": "ready"}},
         "stream": true,
         "stream_options": {"include_usage": true},
@@ -2261,14 +2262,14 @@ async fn start_router(
     engine_port: u16,
 ) -> RunningRouter {
     let (shutdown, shutdown_signal) = oneshot::channel();
-    let backend = crate::support::prepare_backend_at(
+    let backend = Box::pin(crate::support::prepare_backend_at(
         configuration.clone(),
         "127.0.0.1".parse().expect("loopback bind address"),
         dotcore_sources.clone(),
         async move {
             let _ = shutdown_signal.await;
         },
-    )
+    ))
     .await
     .expect("prepared Docker router backend");
     let inference_address = backend.addresses().inference.expect("inference listener");
@@ -2873,7 +2874,12 @@ async fn wait_for_released_backend(
     );
     tokio::time::timeout(RESTART_TIMEOUT, async {
         loop {
-            match model_service_with_sources_for(configuration, dotcore_sources.clone()).await {
+            match Box::pin(model_service_with_sources_for(
+                configuration,
+                dotcore_sources.clone(),
+            ))
+            .await
+            {
                 Ok(service) => {
                     eprintln!(
                         "[nvidia-docker] Model={model_id} operation={operation} phase=after state=released elapsed_ms={}",
