@@ -1,3 +1,4 @@
+import type { CallOptions } from "@connectrpc/connect";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { useClients } from "@/api/clients";
@@ -26,6 +27,7 @@ import { SettingsSectionIcon } from "@/components/ui/section-icons";
 import { Status } from "@/components/ui/status";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { fieldError } from "@/lib/field-message";
+import { timing } from "@/lib/timing";
 
 type ReadState =
   | { kind: "loading"; configured?: boolean }
@@ -44,7 +46,11 @@ export function SettingsPage() {
   });
   const [pending, setPending] = useState(false);
   const [inputError, setInputError] = useState<"blank" | "invalid">();
-  const [changeError, setChangeError] = useState<{ action: TokenAction; message: string }>();
+  const [feedback, setFeedback] = useState<{
+    action: TokenAction;
+    unconfirmed: boolean;
+    mayNotPersist: boolean;
+  }>();
   const readPending = useDelayedLoading(status.kind === "loading");
   const updatePending = useDelayedLoading(pending);
   const request = useRef<AbortController | null>(null);
@@ -59,18 +65,31 @@ export function SettingsPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void siteClient.getHuggingFaceTokenStatus({}, { signal: controller.signal }).then(
+    let active = true;
+    void withTokenDeadline(controller, (options) =>
+      siteClient.getHuggingFaceTokenStatus({}, options),
+    ).then(
       ({ configured }) => {
-        if (!controller.signal.aborted) setStatus({ kind: "ready", configured });
+        if (active) setStatus({ kind: "ready", configured });
       },
       () => {
-        if (!controller.signal.aborted) setStatus({ kind: "failed" });
+        if (active) setStatus({ kind: "failed" });
       },
     );
-    return () => controller.abort();
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [siteClient, attempt]);
 
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(
+    () => () => {
+      const controller = request.current;
+      request.current = null;
+      controller?.abort();
+    },
+    [],
+  );
 
   const refresh = (configured?: boolean) => {
     setStatus({ kind: "loading", configured });
@@ -104,38 +123,49 @@ export function SettingsPage() {
     request.current = controller;
     setPending(true);
     setInputError(undefined);
-    setChangeError(undefined);
     try {
-      const { configured } = await siteClient.updateHuggingFaceToken(
-        { operation: removing ? { case: "remove", value: {} } : { case: "set", value: token } },
-        { signal: controller.signal },
+      const { configured } = await withTokenDeadline(controller, (options) =>
+        siteClient.updateHuggingFaceToken(
+          { operation: removing ? { case: "remove", value: {} } : { case: "set", value: token } },
+          options,
+        ),
       );
-      if (controller.signal.aborted) return;
+      if (request.current !== controller) return;
+      setFeedback(undefined);
       close();
       refresh(configured);
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (request.current !== controller) return;
       const kind = classifyHuggingFaceTokenUpdateError(error);
       if (kind === "invalid" && !removing) {
         setInputError("invalid");
         input.current?.focus();
         return;
       }
-      const message = kind === "persistence" ? persistenceFailure : unconfirmedChange;
-      setChangeError({ action: dialog.action, message });
+      setFeedback((previous) => ({
+        action: dialog.action,
+        unconfirmed: kind !== "persistence",
+        mayNotPersist: kind === "persistence" || Boolean(previous?.mayNotPersist),
+      }));
       close();
       // A lost reply or a failed disk write can follow a change to the running site.
       refresh();
     } finally {
-      request.current = null;
-      if (!controller.signal.aborted) setPending(false);
+      if (request.current === controller) {
+        request.current = null;
+        setPending(false);
+      }
     }
   };
 
   const { configured } = status;
-  const removeError =
-    changeError?.action === "remove" && configured ? changeError.message : undefined;
-  const editError = removeError ? undefined : changeError?.message;
+  const changeError = feedback
+    ? feedback.unconfirmed
+      ? unconfirmedChange(feedback.action, feedback.mayNotPersist)
+      : persistenceFailure
+    : undefined;
+  const removeError = feedback?.action === "remove" && configured ? changeError : undefined;
+  const editError = removeError ? undefined : changeError;
   const editLabel =
     configured === undefined ? "Edit token" : configured ? "Replace token" : "Add token";
   const error =
@@ -172,7 +202,7 @@ export function SettingsPage() {
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               {status.kind === "failed" ? (
                 <ActionButton
-                  error={changeError?.message}
+                  error={changeError}
                   onClick={() => {
                     heading.current?.focus();
                     refresh();
@@ -293,5 +323,37 @@ const dialogTitles = {
 const blankToken = fieldError("Token required", "Enter a Hugging Face token.");
 const invalidToken = fieldError("Invalid token", "Check the token and try again.");
 const persistenceFailure = "The token change took effect but may not survive a restart.";
-const unconfirmedChange =
-  "Could not confirm the token change. Check the current status before trying again.";
+
+function unconfirmedChange(action: TokenAction, mayNotPersist: boolean) {
+  const guidance =
+    action === "replace"
+      ? "Could not confirm the replacement. Enter the token you want to use and save it again."
+      : "Could not confirm the token change. Check the current status before trying again.";
+  return mayNotPersist
+    ? `${guidance} An earlier token change took effect but may not survive a restart.`
+    : guidance;
+}
+
+async function withTokenDeadline<T>(
+  controller: AbortController,
+  send: (options: CallOptions) => Promise<T>,
+): Promise<T> {
+  const { signal } = controller;
+  const timeoutMs = timing().siteTokenRequestTimeoutMs;
+  // Bound the UI wait even if the transport is slow to settle after cancellation.
+  const timer = setTimeout(() => controller.abort(new Error("Token request timed out")), timeoutMs);
+  let onAbort: () => void = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      const reason: unknown = signal.reason;
+      reject(reason instanceof Error ? reason : new Error("Token request canceled"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([aborted, send({ signal, timeoutMs })]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
+}

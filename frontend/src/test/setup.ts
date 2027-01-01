@@ -39,6 +39,7 @@ const testTiming: Timing = Object.freeze({
   // An hour, so elapsed times only move in tests that drive them.
   liveElapsedTickMs: 60 * 60 * 1_000,
   signInRetryTickMs: 1_000,
+  siteTokenRequestTimeoutMs: 10_000,
 });
 
 setTiming(testTiming);

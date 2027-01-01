@@ -59,6 +59,8 @@ export interface Timing {
   liveElapsedTickMs: number;
   /** How often sign-in redraws the wait reported after repeated failures. */
   signInRetryTickMs: number;
+  /** How long Settings waits for a model download token read or update. */
+  siteTokenRequestTimeoutMs: number;
 }
 
 /** The console's timing in production. */
@@ -80,6 +82,7 @@ export const productionTiming: Timing = Object.freeze({
   commandCountdownTickMs: 1_000,
   liveElapsedTickMs: 1_000,
   signInRetryTickMs: 1_000,
+  siteTokenRequestTimeoutMs: 10_000,
 });
 
 /** The timing in effect. */
