@@ -17,22 +17,18 @@ import {
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
-import {
-  PageHeader,
-  PageHeaderDescription,
-  PageHeaderHeading,
-  PageSectionHeading,
-} from "@/components/ui/page-header";
+import { PageHeader, PageHeaderHeading, PageSectionHeading } from "@/components/ui/page-header";
 import { SettingsSectionIcon } from "@/components/ui/section-icons";
 import { Status } from "@/components/ui/status";
 import { useDelayedLoading } from "@/hooks/use-delayed-loading";
 import { fieldError } from "@/lib/field-message";
 import { timing } from "@/lib/timing";
 
+type TokenStatus = { configured: boolean; prefix: string };
 type ReadState =
-  | { kind: "loading"; configured?: boolean }
-  | { kind: "ready"; configured: boolean }
-  | { kind: "failed"; configured?: never };
+  | { kind: "loading"; value?: TokenStatus }
+  | { kind: "ready"; value: TokenStatus }
+  | { kind: "failed"; value?: never };
 type TokenAction = "add" | "replace" | "remove";
 
 /** Site-wide settings. The token status reports configuration, never the token itself. */
@@ -60,7 +56,7 @@ export function SettingsPage() {
   const cancelButton = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const removing = dialog.action === "remove";
-  const confirmLabel = removing ? "Remove token" : "Save token";
+  const confirmLabel = removing ? "Remove" : "Save";
   const pendingLabel = removing ? "Removing…" : "Saving…";
 
   useEffect(() => {
@@ -69,8 +65,8 @@ export function SettingsPage() {
     void withTokenDeadline(controller, (options) =>
       siteClient.getHuggingFaceTokenStatus({}, options),
     ).then(
-      ({ configured }) => {
-        if (active) setStatus({ kind: "ready", configured });
+      ({ configured, prefix }) => {
+        if (active) setStatus({ kind: "ready", value: { configured, prefix } });
       },
       () => {
         if (active) setStatus({ kind: "failed" });
@@ -91,8 +87,8 @@ export function SettingsPage() {
     [],
   );
 
-  const refresh = (configured?: boolean) => {
-    setStatus({ kind: "loading", configured });
+  const refresh = (value?: TokenStatus) => {
+    setStatus({ kind: "loading", value });
     setAttempt((current) => current + 1);
   };
   const clearDraft = () => {
@@ -124,7 +120,7 @@ export function SettingsPage() {
     setPending(true);
     setInputError(undefined);
     try {
-      const { configured } = await withTokenDeadline(controller, (options) =>
+      const { configured, prefix } = await withTokenDeadline(controller, (options) =>
         siteClient.updateHuggingFaceToken(
           { operation: removing ? { case: "remove", value: {} } : { case: "set", value: token } },
           options,
@@ -133,7 +129,7 @@ export function SettingsPage() {
       if (request.current !== controller) return;
       setFeedback(undefined);
       close();
-      refresh(configured);
+      refresh({ configured, prefix });
     } catch (error) {
       if (request.current !== controller) return;
       const kind = classifyHuggingFaceTokenUpdateError(error);
@@ -158,7 +154,8 @@ export function SettingsPage() {
     }
   };
 
-  const { configured } = status;
+  const { configured, prefix } = status.value ?? {};
+  const configuredLabel = prefix ? `Configured: ${prefix}…` : "Configured";
   const changeError = feedback
     ? feedback.unconfirmed
       ? unconfirmedChange(feedback.action, feedback.mayNotPersist)
@@ -166,20 +163,15 @@ export function SettingsPage() {
     : undefined;
   const removeError = feedback?.action === "remove" && configured ? changeError : undefined;
   const editError = removeError ? undefined : changeError;
-  const editLabel =
-    configured === undefined ? "Edit token" : configured ? "Replace token" : "Add token";
   const error =
     inputError === "blank" ? blankToken : inputError === "invalid" ? invalidToken : undefined;
 
   return (
     <div className="flex max-w-2xl flex-col gap-6">
       <PageHeader>
-        <div>
-          <PageHeaderHeading icon={SettingsSectionIcon} ref={heading} tabIndex={-1}>
-            Settings
-          </PageHeaderHeading>
-          <PageHeaderDescription>Settings for this site.</PageHeaderDescription>
-        </div>
+        <PageHeaderHeading icon={SettingsSectionIcon} ref={heading} tabIndex={-1}>
+          Settings
+        </PageHeaderHeading>
       </PageHeader>
       <section aria-labelledby="model-downloads-heading" className="flex flex-col gap-3">
         <PageSectionHeading id="model-downloads-heading">Model downloads</PageSectionHeading>
@@ -195,7 +187,7 @@ export function SettingsPage() {
                 readPending && <Status>Loading token status…</Status>
               ) : (
                 <p aria-live="polite" className="text-muted-foreground">
-                  {configured ? "Configured" : "Not configured"}
+                  {configured ? configuredLabel : "Not configured"}
                 </p>
               )}
             </div>
@@ -222,7 +214,7 @@ export function SettingsPage() {
                     type="button"
                     variant="outline"
                   >
-                    {editLabel}
+                    Set
                   </ActionButton>
                   {configured ? (
                     <ActionButton
@@ -233,7 +225,7 @@ export function SettingsPage() {
                       type="button"
                       variant="outline"
                     >
-                      Remove token
+                      Remove
                     </ActionButton>
                   ) : null}
                 </>
@@ -263,12 +255,15 @@ export function SettingsPage() {
           showCloseButton={false}
         >
           <DialogHeader>
-            <DialogTitle>{dialogTitles[dialog.action]}</DialogTitle>
-            <DialogDescription>
-              {removing
-                ? "New downloads will use each machine’s Hugging Face defaults. This does not revoke the token."
-                : "Use this token for new Hugging Face model downloads."}
-            </DialogDescription>
+            <DialogTitle>
+              {removing ? "Remove Hugging Face token?" : "Set Hugging Face token"}
+            </DialogTitle>
+            {removing ? (
+              <DialogDescription>
+                New downloads will use each machine’s Hugging Face defaults. This does not revoke
+                the token.
+              </DialogDescription>
+            ) : null}
           </DialogHeader>
           <form autoComplete="off" className="contents" onSubmit={(event) => void submit(event)}>
             {removing ? null : (
@@ -276,15 +271,19 @@ export function SettingsPage() {
                 {(control) => (
                   <Input
                     {...control}
-                    autoComplete="new-password"
+                    autoCapitalize="none"
+                    autoComplete="off"
+                    autoCorrect="off"
                     onChange={(event) => {
                       if (inputError === "invalid" || event.currentTarget.value.trim()) {
                         setInputError(undefined);
                       }
                     }}
+                    placeholder="hf_XYZ"
                     readOnly={pending}
                     ref={input}
-                    type="password"
+                    spellCheck={false}
+                    type="text"
                   />
                 )}
               </Field>
@@ -315,11 +314,6 @@ export function SettingsPage() {
   );
 }
 
-const dialogTitles = {
-  add: "Add Hugging Face token",
-  replace: "Replace Hugging Face token",
-  remove: "Remove Hugging Face token?",
-};
 const blankToken = fieldError("Token required", "Enter a Hugging Face token.");
 const invalidToken = fieldError("Invalid token", "Check the token and try again.");
 const persistenceFailure = "The token change took effect but may not survive a restart.";

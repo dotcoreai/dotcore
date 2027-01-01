@@ -448,13 +448,19 @@ describe("separate catalog and model read contracts", () => {
 });
 
 it.each(["GetHuggingFaceTokenStatusResponse", "UpdateHuggingFaceTokenResponse"])(
-  "%s contains only a boolean configuration status",
+  "%s contains only the configuration status and display prefix",
   (name) => {
     expect(message(file_dotcore_site_v1_service, name).proto.field).toMatchObject([
       {
         name: "configured",
         number: 1,
         type: FieldDescriptorProto_Type.BOOL,
+        label: FieldDescriptorProto_Label.OPTIONAL,
+      },
+      {
+        name: "prefix",
+        number: 2,
+        type: FieldDescriptorProto_Type.STRING,
         label: FieldDescriptorProto_Label.OPTIONAL,
       },
     ]);

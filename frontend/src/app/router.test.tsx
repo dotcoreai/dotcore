@@ -276,14 +276,16 @@ describe("application router", () => {
     expect(router.state.location.pathname).toBe("/settings");
     expect(settings).toHaveAttribute("aria-current", "page");
     expect(settings).toHaveAttribute("data-active");
-    await user.click(await screen.findByRole("button", { name: "Replace token" }));
+    expect(await screen.findByText("Configured")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Set" }));
     await user.type(screen.getByLabelText("Hugging Face token"), "hf_synthetic_unsubmitted");
 
     await act(() => router.navigate(-1));
     expect(await screen.findByRole("heading", { name: "Preferences", level: 1 })).toBeVisible();
     expect(settings).not.toHaveAttribute("aria-current");
     await act(() => router.navigate(1));
-    await user.click(await screen.findByRole("button", { name: "Replace token" }));
+    expect(await screen.findByText("Configured")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Set" }));
     expect(screen.getByLabelText("Hugging Face token")).toHaveValue("");
     expect(router.state.location.search).toBe("");
     expect(router.state.location.hash).toBe("");

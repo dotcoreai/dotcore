@@ -16,12 +16,12 @@ import { setupUser } from "@/test/user";
 
 import { SettingsPage } from "./settings-page";
 
-const firstToken = "hf_synthetic_console_first";
-const secondToken = "hf_synthetic_console_replacement";
-const readStatus = (configured: boolean) =>
-  create(GetHuggingFaceTokenStatusResponseSchema, { configured });
-const updatedStatus = (configured: boolean) =>
-  create(UpdateHuggingFaceTokenResponseSchema, { configured });
+const firstToken = "hf_AA_synthetic_console_first";
+const secondToken = "hf_BB_synthetic_console_replacement";
+const readStatus = (configured: boolean, prefix = "") =>
+  create(GetHuggingFaceTokenStatusResponseSchema, { configured, prefix });
+const updatedStatus = (configured: boolean, prefix = "") =>
+  create(UpdateHuggingFaceTokenResponseSchema, { configured, prefix });
 
 function renderSettings(
   configured = false,
@@ -54,6 +54,7 @@ describe("site token settings", () => {
     const { user } = renderSettings(false, getHuggingFaceTokenStatus);
     expect(await screen.findByText("Loading token status…")).toBeVisible();
     expect(screen.queryByText("Not configured")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Set" })).toBeDisabled();
 
     rejectRead(new ConnectError(firstToken, Code.Unavailable));
     expect(await screen.findByText(/Could not load token status/)).toBeVisible();
@@ -65,17 +66,27 @@ describe("site token settings", () => {
     expect(await screen.findByText("Not configured")).toBeVisible();
   });
 
-  it("adds and replaces a token with the exact submitted value without revealing or storing it", async () => {
+  it("sets and replaces a token with the exact draft without prefilling or storing it", async () => {
     const { getHuggingFaceTokenStatus, updateHuggingFaceToken, user } = renderSettings();
     const store = vi.spyOn(Storage.prototype, "setItem");
     const url = window.location.href;
-    await user.click(await screen.findByRole("button", { name: "Add token" }));
-    expect(tokenField()).toHaveAttribute("type", "password");
-    expect(tokenField()).toHaveValue("");
+    await user.click(await screen.findByRole("button", { name: "Set" }));
+    expect(screen.queryByText("Settings for this site.")).not.toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "Set Hugging Face token" });
+    expect(dialog).not.toHaveAccessibleDescription();
+    expect(dialog).not.toHaveTextContent("Use this token");
+    const field = within(dialog).getByRole("textbox", { name: "Hugging Face token" });
+    expect(field).toHaveAttribute("type", "text");
+    expect(field).toHaveAttribute("placeholder", "hf_XYZ");
+    expect(field).toHaveAttribute("autocomplete", "off");
+    expect(field).toHaveAttribute("autocorrect", "off");
+    expect(field).toHaveAttribute("autocapitalize", "none");
+    expect(field).toHaveAttribute("spellcheck", "false");
+    expect(field).toHaveValue("");
     await user.type(tokenField(), firstToken);
-    getHuggingFaceTokenStatus.mockResolvedValue(readStatus(true));
-    updateHuggingFaceToken.mockResolvedValue(updatedStatus(true));
-    await user.click(confirmButton("Save token"));
+    getHuggingFaceTokenStatus.mockResolvedValueOnce(readStatus(true, "hf_AA"));
+    updateHuggingFaceToken.mockResolvedValueOnce(updatedStatus(true, "hf_AA"));
+    await user.click(confirmButton("Save"));
 
     expect(updateHuggingFaceToken).toHaveBeenNthCalledWith(
       1,
@@ -84,15 +95,24 @@ describe("site token settings", () => {
       },
       requestOptions,
     );
-    expect(await screen.findByText("Configured")).toBeVisible();
+    expect(await screen.findByText("Configured: hf_AA…")).toBeVisible();
     expect(getHuggingFaceTokenStatus).toHaveBeenCalledTimes(2);
-    await user.click(await screen.findByRole("button", { name: "Replace token" }));
+    await user.click(await screen.findByRole("button", { name: "Set" }));
+    expect(screen.getByRole("dialog", { name: "Set Hugging Face token" })).toBeVisible();
     expect(tokenField()).toHaveValue("");
     expect(
       screen.queryByRole("button", { name: /reveal|show token|copy token/i }),
     ).not.toBeInTheDocument();
     await user.type(tokenField(), secondToken);
-    await user.click(confirmButton("Save token"));
+    let finishRead!: (response: ReturnType<typeof readStatus>) => void;
+    getHuggingFaceTokenStatus.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishRead = resolve;
+        }),
+    );
+    updateHuggingFaceToken.mockResolvedValueOnce(updatedStatus(true, "hf_BB"));
+    await user.click(confirmButton("Save"));
 
     expect(updateHuggingFaceToken).toHaveBeenNthCalledWith(
       2,
@@ -103,6 +123,11 @@ describe("site token settings", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(getHuggingFaceTokenStatus).toHaveBeenCalledTimes(3);
+    expect(screen.getByText("Configured: hf_BB…")).toBeVisible();
+    expect(screen.queryByText("Configured: hf_AA…")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Set" })).toBeDisabled();
+    finishRead(readStatus(true, "hf_CC"));
+    expect(await screen.findByText("Configured: hf_CC…")).toBeVisible();
     for (const token of [firstToken, secondToken]) {
       expect(document.body).not.toHaveTextContent(token);
       expect(JSON.stringify(store.mock.calls)).not.toContain(token);
@@ -112,23 +137,27 @@ describe("site token settings", () => {
 
   it("ignores blank submissions and clears a cancelled draft", async () => {
     const { updateHuggingFaceToken, user } = renderSettings();
-    await user.click(await screen.findByRole("button", { name: "Add token" }));
+    await user.click(await screen.findByRole("button", { name: "Set" }));
     await user.type(tokenField(), "  ");
-    await user.click(confirmButton("Save token"));
+    await user.click(confirmButton("Save"));
     expect(tokenField()).toHaveAccessibleDescription("Enter a Hugging Face token.");
     expect(tokenField()).toHaveFocus();
     expect(updateHuggingFaceToken).not.toHaveBeenCalled();
 
     await user.type(tokenField(), firstToken);
     await user.click(confirmButton("Cancel"));
-    await user.click(await screen.findByRole("button", { name: "Add token" }));
+    await user.click(await screen.findByRole("button", { name: "Set" }));
     expect(tokenField()).toHaveValue("");
     expect(updateHuggingFaceToken).not.toHaveBeenCalled();
   });
 
   it("removes a token only after confirmation and ignores duplicate submissions in flight", async () => {
-    const { getHuggingFaceTokenStatus, updateHuggingFaceToken, user } = renderSettings(true);
-    const opener = await screen.findByRole("button", { name: "Remove token" });
+    const { getHuggingFaceTokenStatus, updateHuggingFaceToken, user } = renderSettings(
+      true,
+      vi.fn<SiteClient["getHuggingFaceTokenStatus"]>().mockResolvedValue(readStatus(true, "hf_AA")),
+    );
+    expect(await screen.findByText("Configured: hf_AA…")).toBeVisible();
+    const opener = await screen.findByRole("button", { name: "Remove" });
     await user.click(opener);
     const dialog = screen.getByRole("dialog");
     expect(dialog).toHaveAccessibleDescription(/machine.*defaults.*does not revoke/i);
@@ -144,7 +173,7 @@ describe("site token settings", () => {
         }),
     );
     await user.click(opener);
-    const form = confirmButton("Remove token").closest("form")!;
+    const form = confirmButton("Remove").closest("form")!;
     fireEvent.submit(form);
     fireEvent.submit(form);
     expect(updateHuggingFaceToken).toHaveBeenCalledExactlyOnceWith(
@@ -157,7 +186,9 @@ describe("site token settings", () => {
     finish(updatedStatus(false));
 
     expect(await screen.findByText("Not configured")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Remove token" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Set" })).toBeEnabled();
+    expect(screen.queryByText("Configured: hf_AA…")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
     expect(getHuggingFaceTokenStatus).toHaveBeenCalledTimes(2);
   });
 
@@ -166,12 +197,13 @@ describe("site token settings", () => {
     updateHuggingFaceToken.mockRejectedValueOnce(
       new ConnectError(firstToken, Code.InvalidArgument),
     );
-    await user.click(await screen.findByRole("button", { name: "Add token" }));
+    await user.click(await screen.findByRole("button", { name: "Set" }));
     await user.type(tokenField(), firstToken);
-    await user.click(confirmButton("Save token"));
+    await user.click(confirmButton("Save"));
 
     await waitFor(() => expect(tokenField()).toHaveAttribute("aria-invalid", "true"));
     expect(tokenField()).toHaveAccessibleDescription("Check the token and try again.");
+    expect(tokenField()).toHaveValue(firstToken);
     expect(document.body).not.toHaveTextContent(firstToken);
     expect(getHuggingFaceTokenStatus).toHaveBeenCalledTimes(1);
   });
@@ -192,13 +224,13 @@ describe("site token settings", () => {
       updateHuggingFaceToken.mockRejectedValueOnce(
         new ConnectError(firstToken, Code.Unavailable, metadata),
       );
-      await user.click(await screen.findByRole("button", { name: "Add token" }));
+      await user.click(await screen.findByRole("button", { name: "Set" }));
       await user.type(tokenField(), firstToken);
       getHuggingFaceTokenStatus.mockResolvedValueOnce(readStatus(true));
-      await user.click(confirmButton("Save token"));
+      await user.click(confirmButton("Save"));
 
-      const replace = await screen.findByRole("button", { name: "Replace token" });
-      expect(replace).toHaveAccessibleDescription(message);
+      const set = await screen.findByRole("button", { name: "Set" });
+      expect(set).toHaveAccessibleDescription(message);
       expect(screen.getByText("Configured")).toBeVisible();
       expect(document.body).not.toHaveTextContent(firstToken);
       expect(getHuggingFaceTokenStatus).toHaveBeenCalledTimes(2);
@@ -206,8 +238,8 @@ describe("site token settings", () => {
   );
 
   it.each([
-    { action: "Replace" as const, confirm: "Save token", configured: true },
-    { action: "Remove" as const, confirm: "Remove token", configured: false },
+    { action: "Set", confirm: "Save", configured: true },
+    { action: "Remove", confirm: "Remove", configured: false },
   ])("recovers from a stalled $action and ignores a late reply", async (scenario) => {
     useFakeTimersWithWaits();
     setTiming(productionTiming);
@@ -219,8 +251,9 @@ describe("site token settings", () => {
           finish = resolve;
         }),
     );
-    await user.click(await screen.findByRole("button", { name: `${scenario.action} token` }));
-    if (scenario.action === "Replace") await user.type(tokenField(), secondToken);
+    expect(await screen.findByText("Configured")).toBeVisible();
+    await user.click(await screen.findByRole("button", { name: scenario.action }));
+    if (scenario.action === "Set") await user.type(tokenField(), secondToken);
     getHuggingFaceTokenStatus.mockResolvedValueOnce(readStatus(scenario.configured));
     await user.click(confirmButton(scenario.confirm));
     expect(confirmButton("Cancel")).toBeDisabled();
@@ -231,15 +264,13 @@ describe("site token settings", () => {
     expect(options?.signal?.aborted).toBe(false);
     await act(() => vi.advanceTimersByTimeAsync(deadline));
 
-    const action = await screen.findByRole("button", {
-      name: scenario.configured ? "Replace token" : "Add token",
-    });
+    const action = await screen.findByRole("button", { name: "Set" });
     expect(action).toBeEnabled();
     expect(options?.signal?.aborted).toBe(true);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByText(scenario.configured ? "Configured" : "Not configured")).toBeVisible();
     const guidance =
-      scenario.action === "Replace"
+      scenario.action === "Set"
         ? "Could not confirm the replacement. Enter the token you want to use and save it again."
         : "Could not confirm the token change. Check the current status before trying again.";
     expect(action).toHaveAccessibleDescription(guidance);
@@ -259,8 +290,8 @@ describe("site token settings", () => {
     const { getHuggingFaceTokenStatus, updateHuggingFaceToken, user } = renderSettings(true);
     getHuggingFaceTokenStatus.mockImplementationOnce(() => new Promise(() => {}));
     updateHuggingFaceToken.mockRejectedValueOnce(new ConnectError("Lost reply", Code.Unavailable));
-    await user.click(await screen.findByRole("button", { name: "Remove token" }));
-    await user.click(confirmButton("Remove token"));
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+    await user.click(confirmButton("Remove"));
     await waitFor(() => expect(getHuggingFaceTokenStatus).toHaveBeenCalledTimes(2));
     const deadline = productionTiming.siteTokenRequestTimeoutMs;
     const readOptions = getHuggingFaceTokenStatus.mock.calls[1]?.[1];
@@ -282,6 +313,7 @@ describe("site token settings", () => {
     useFakeTimersWithWaits();
     setTiming(productionTiming);
     const { getHuggingFaceTokenStatus, updateHuggingFaceToken, unmount, user } = renderSettings();
+    expect(await screen.findByText("Not configured")).toBeVisible();
     let fail!: (reason: unknown) => void;
     updateHuggingFaceToken.mockImplementationOnce(
       () =>
@@ -289,9 +321,9 @@ describe("site token settings", () => {
           fail = reject;
         }),
     );
-    await user.click(await screen.findByRole("button", { name: "Add token" }));
+    await user.click(await screen.findByRole("button", { name: "Set" }));
     await user.type(tokenField(), firstToken);
-    await user.click(confirmButton("Save token"));
+    await user.click(confirmButton("Save"));
     const signal = updateHuggingFaceToken.mock.calls[0]?.[1]?.signal;
     expect(signal?.aborted).toBe(false);
     unmount();
@@ -314,29 +346,29 @@ describe("site token settings", () => {
       .mockRejectedValueOnce(new ConnectError(secondToken, Code.InvalidArgument))
       .mockRejectedValueOnce(new ConnectError("Lost reply", Code.Unavailable))
       .mockResolvedValueOnce(updatedStatus(true));
-    const replace = () => screen.findByRole("button", { name: "Replace token" });
+    const set = () => screen.findByRole("button", { name: "Set" });
     const save = async (token: string) => {
-      await user.click(await replace());
+      await user.click(await set());
       await user.type(tokenField(), token);
-      await user.click(confirmButton("Save token"));
+      await user.click(confirmButton("Save"));
     };
 
     await save(firstToken);
     const warning = "The token change took effect but may not survive a restart.";
-    expect(await replace()).toHaveAccessibleDescription(warning);
+    expect(await set()).toHaveAccessibleDescription(warning);
     await save(secondToken);
     expect(tokenField()).toHaveAccessibleDescription("Check the token and try again.");
     await user.click(confirmButton("Cancel"));
-    expect(await replace()).toHaveAccessibleDescription(warning);
+    expect(await set()).toHaveAccessibleDescription(warning);
     expect(getHuggingFaceTokenStatus).toHaveBeenCalledTimes(2);
 
     await save(secondToken);
-    expect(await replace()).toHaveAccessibleDescription(
+    expect(await set()).toHaveAccessibleDescription(
       "Could not confirm the replacement. Enter the token you want to use and save it again. " +
         "An earlier token change took effect but may not survive a restart.",
     );
     await save(secondToken);
-    expect(await replace()).not.toHaveAccessibleDescription();
+    expect(await set()).not.toHaveAccessibleDescription();
     expect(getHuggingFaceTokenStatus).toHaveBeenCalledTimes(4);
   });
 
@@ -348,14 +380,14 @@ describe("site token settings", () => {
       }),
     );
     getHuggingFaceTokenStatus.mockResolvedValueOnce(readStatus(false));
-    await user.click(await screen.findByRole("button", { name: "Remove token" }));
-    await user.click(confirmButton("Remove token"));
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+    await user.click(confirmButton("Remove"));
 
-    const add = await screen.findByRole("button", { name: "Add token" });
-    expect(add).toHaveAccessibleDescription(
+    const set = await screen.findByRole("button", { name: "Set" });
+    expect(set).toHaveAccessibleDescription(
       "The token change took effect but may not survive a restart.",
     );
     expect(screen.getByText("Not configured")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Remove token" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
   });
 });
