@@ -57,8 +57,8 @@ message Site {
   // User API keys owned by the identity and access manager; never part of node desired views.
   repeated dotcore.access.v1.StoredApiKey api_keys = 14;
 
-  // Site token for Hugging Face model downloads; never part of node desired views or public reads.
-  optional string hugging_face_token = 15;
+  // Opaque selector for this site's private values; absent when there are none.
+  optional string secret_generation = 16;
 }
 
 // Operator choices about the console that apply to the whole site, not to one browser or user.

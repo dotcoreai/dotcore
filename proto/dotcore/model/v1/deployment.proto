@@ -39,8 +39,8 @@ message ModelDeploymentDeclaration {
   // The desired presence of this deployment.
   ModelDeploymentDesiredState desired_state = 5;
 
-  // Generation-scoped private target configuration for an upstream model.
-  UpstreamModelDesiredConfiguration upstream_desired_configuration = 6;
+  // Endpoint and credential binding for an upstream model.
+  StoredUpstreamConfiguration upstream_desired_configuration = 6;
 
   // Mutable user-facing name for this model deployment.
   string model_deployment_name = 7;
@@ -117,6 +117,9 @@ message ModelDeployment {
 
   // Current lifecycle generation for approving anonymous access to this deployment.
   uint64 lifecycle_generation = 16;
+
+  // Display-only custom arguments with sensitive values masked.
+  repeated string custom_argument_preview = 17;
 }
 
 // Names one secret of a model deployment, never its value.
@@ -244,7 +247,7 @@ message ResolvedLocalModelDeploymentSnapshot {
   // Largest context one request can use with the model's weights, or the configuration's lower one.
   uint64 maximum_context_tokens = 26;
 
-  // Complete exact resolved typed engine parameter values.
+  // Resolved non-secret typed engine parameter values.
   dotcore.catalog.v1.ParameterValues engine_parameter_values = 13;
 
   // Exact accepted engine parameter schema retained for offline interpretation.
@@ -259,8 +262,11 @@ message ResolvedLocalModelDeploymentSnapshot {
   // Exact portable desired launch plan used for reconciliation.
   PortableModelLaunchPlan desired_launch_plan = 16;
 
-  // Exact ordered custom engine argv tokens retained without interpretation.
-  repeated string custom_argument_tokens = 17;
+  // Parameters whose profile defaults are retained privately.
+  repeated string private_profile_default_ids = 31;
+
+  // Whether the custom arguments disable KV offload.
+  bool disables_kv_offload = 32;
 
   // Complete normalized options and typed realizations retained for validation.
   repeated ResolvedModelOption resolved_options = 18;
@@ -422,6 +428,12 @@ message PortableModelLaunchArgumentToken {
 
     // Port the named engine service listens on.
     string service_port = 5;
+
+    // Index of one opaque custom argument in the deployment's ordered private sequence.
+    uint32 custom_argument_index = 6;
+
+    // Whole private literal at this argument's absolute launch position.
+    google.protobuf.Empty private_literal = 7;
   }
 }
 
@@ -448,12 +460,45 @@ message UpstreamModelDeploymentSnapshot {
   dotcore.catalog.v1.UpstreamModelTemplate upstream_model_template = 1;
 }
 
-// Generation-scoped configuration of one OpenAI-compatible upstream model.
+// Retained upstream settings and identity of the credentials selected for this deployment.
+message StoredUpstreamConfiguration {
+  // Model identifier sent in endpoint requests.
+  string upstream_model_id = 1;
+
+  // Opaque revision of this deployment's credentials, independent of the site's selector.
+  string credential_revision = 2;
+
+  // Whether this provider requires an API key or a received share token.
+  bool has_api_key = 3;
+
+  // Declared input capabilities.
+  UpstreamModelInputCapabilities input_capabilities = 4;
+
+  // Public address or binding to a private address.
+  StoredUpstreamEndpoint endpoint = 5;
+
+  // Operator-declared data boundary.
+  dotcore.catalog.v1.UpstreamModelBoundary boundary = 6;
+}
+
+// Exactly one of a public base URL and a private address binding.
+message StoredUpstreamEndpoint {
+  // Absolute HTTP(S) base URL for a public endpoint.
+  string base_url = 1;
+
+  // Explicit opt-in to insecure HTTP.
+  bool allow_insecure_http = 2;
+
+  // Selects the deployment's private tailcat address instead of a public URL.
+  bool shared = 3;
+}
+
+// Management input or display projection of one OpenAI-compatible upstream model.
 message UpstreamModelDesiredConfiguration {
   // Model identifier sent in endpoint requests; it also names the deployment's ID.
   string upstream_model_id = 1;
 
-  // Optional credential retained in desired site configuration; always empty in a management answer.
+  // Optional credential supplied on input; always empty in a management answer.
   string api_key = 2;
 
   // Declared capabilities admitted by this remote endpoint.

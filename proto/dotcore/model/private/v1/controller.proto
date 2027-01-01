@@ -24,6 +24,39 @@ message ModelAssignment {
   reserved 2;
 
   reserved "resume_authorization";
+
+  // Argument values needed to materialize this deployment's portable plan.
+  ModelLaunchInputs launch_inputs = 3;
+
+  // Engine secrets the hosting node must filter from logs and diagnostics.
+  repeated EngineSecret redaction = 4;
+}
+
+// Raw private arguments for one launch, separate from the portable plan.
+message ModelLaunchInputs {
+  // Exact custom arguments, in supplied order.
+  repeated string custom_arguments = 1;
+
+  // Engine-generated private literals, keyed by launch position.
+  repeated PrivateLaunchLiteral literals = 2;
+}
+
+// A private argument, including any surrounding literal text.
+message PrivateLaunchLiteral {
+  // Zero-based absolute position in the portable plan.
+  uint32 position = 1;
+
+  // Complete literal argument.
+  string value = 2;
+}
+
+// One secret engine parameter.
+message EngineSecret {
+  // Parameter identity in the retained engine schema.
+  string parameter_id = 1;
+
+  // Exact value.
+  string value = 2;
 }
 
 // Complete model-owner observations for one accepted node view.

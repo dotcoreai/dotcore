@@ -34,9 +34,6 @@ message ApplicationDeploymentDeclaration {
   // Resolved non-secret configuration required to reproduce this deployment.
   repeated ApplicationConfigurationAttachment configuration_attachments = 7;
 
-  // Secret parameter values in the form each secret binding needs, computed once at creation.
-  repeated ApplicationSecretAttachment secret_attachments = 12;
-
   // Optional stable inference route selected for this deployment.
   optional string inference_route_id = 8;
 
@@ -114,8 +111,7 @@ message ResolvedApplicationDeploymentSnapshot {
   // Immutable runtime-neutral graph retained from the catalog application.
   dotcore.catalog.v1.ApplicationGraph graph = 4;
 
-  // Complete parameter values resolved at creation, defaults filled and missing secrets generated,
-  // in graph declaration order; a management answer leaves the secret ones out.
+  // Enabled non-secret parameter values, in graph declaration order.
   repeated dotcore.catalog.v1.ParameterValue parameter_values = 10;
 
   // The exact placement selected for this application deployment.
@@ -179,21 +175,6 @@ message ApplicationConfigurationAttachment {
   string environment_variable = 3;
 
   // Resolved non-secret value supplied only to the runtime launch.
-  string value = 4;
-}
-
-// One secret parameter value in the form a service's secret binding needs.
-message ApplicationSecretAttachment {
-  // Name of the service that receives this attachment.
-  string service_name = 1;
-
-  // Secret binding name from the immutable application snapshot.
-  string binding_name = 2;
-
-  // Environment variable receiving the value.
-  string environment_variable = 3;
-
-  // Secret value in the binding's form, supplied only to the runtime launch.
   string value = 4;
 }
 

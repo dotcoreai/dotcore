@@ -54,8 +54,11 @@ message NativeWorkloadSpec {
   // CPU architecture the executable requires.
   string architecture = 4;
 
-  // Ordered argument templates passed after the executable.
+  // Ordered non-private templates passed after the executable.
   repeated string arguments = 5;
+
+  // Whole private arguments at their original positions.
+  repeated PrivateArgument private_arguments = 12;
 
   // Environment variable templates by name.
   map<string, string> environment = 6;
@@ -74,6 +77,15 @@ message NativeWorkloadSpec {
 
   // IPC namespace isolation the workload requests.
   IpcMode ipc_mode = 11;
+}
+
+// One private argument retained only in the launcher's private owner record.
+message PrivateArgument {
+  // Zero-based position after the executable.
+  uint32 position = 1;
+
+  // Exact literal, never interpreted as a template.
+  string value = 2;
 }
 
 // One named, prepared artifact a native workload reads.
