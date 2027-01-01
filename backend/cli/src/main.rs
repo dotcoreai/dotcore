@@ -18,6 +18,10 @@ fn main() -> ExitCode {
         Ok(command) => command,
         Err(exit_code) => return exit_code,
     };
+    // The join command has captured its token. Don't pass it to probes or the running node.
+    // SAFETY: startup is still single-threaded, before the runtime starts its workers.
+    unsafe { std::env::remove_var("DOTCORE_JOIN_TOKEN") };
+
     let verbose = command.verbose;
     let runtime = match dotc::build_runtime() {
         Ok(runtime) => runtime,

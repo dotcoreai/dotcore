@@ -6592,7 +6592,7 @@ fn node_join_takes_no_token_on_the_command_line() {
         let help = text(&help.stdout);
         assert!(help.contains("--token-file"), "{help}");
         assert!(!help.contains("--token <"), "{help}");
-        assert!(!help.contains("DOTCORE_JOIN_TOKEN"), "{help}");
+        assert_eq!(help.contains("DOTCORE_JOIN_TOKEN"), arguments[1] == "join");
         assert!(!help.contains("DOTCORE_MANAGER_HOST"), "{help}");
     }
 }
@@ -6833,32 +6833,19 @@ fn worker_start_failures_name_the_node_add_and_join_commands() {
 }
 
 #[test]
-fn node_join_ignores_the_removed_join_environment_variables() {
+fn node_join_uses_the_environment_token_but_not_a_manager_host_override() {
     let fixture = TemporarySite::new();
     let nodes = TemporarySite::empty();
     let token_file = nodes.root.join("join.token");
     let manager = LiveManager::start(fixture.site_path());
     let add = NodeAdd::start(&manager, &token_file);
     let token = add.token();
-    let node_dir = nodes.root.join("ignored-env-node");
+    let node_dir = nodes.root.join("env-token-node");
 
-    // Without a token flag or file, the environment token is not read; the missing-token error
-    // is reported.
-    let mut join = node_join_without_token(&node_dir, "Ignored", "127.0.0.3");
+    // The manager address comes from the token, not the environment.
+    let mut join = node_join_without_token(&node_dir, "Worker", "127.0.0.3");
     join.env("DOTCORE_JOIN_TOKEN", &token)
         .env("DOTCORE_MANAGER_HOST", "127.0.0.9");
-    let output = join.output().expect("run node join");
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        text(&output.stderr),
-        "no join token; pass --token-file, or run in a terminal without --yes to enter it\n"
-    );
-    assert!(!node_dir.exists());
-
-    // The manager host variable does not redirect the connection either: the join reaches the
-    // token address and succeeds.
-    let mut join = node_join(&token_file, &node_dir, "Ignored", "127.0.0.3");
-    join.env("DOTCORE_MANAGER_HOST", "127.0.0.9");
     let joined = join.output().expect("run node join");
     assert_eq!(joined.status.code(), Some(0), "{}", text(&joined.stderr));
     assert_eq!(add.finish().status.code(), Some(0));
