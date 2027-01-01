@@ -185,8 +185,10 @@ describe("site token settings", () => {
     getHuggingFaceTokenStatus.mockResolvedValueOnce(readStatus(false));
     finish(updatedStatus(false));
 
-    expect(await screen.findByText("Not configured")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Set" })).toBeEnabled();
+    await waitFor(() => {
+      expect(screen.getByText("Not configured")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Set" })).toBeEnabled();
+    });
     expect(screen.queryByText("Configured: hf_AA…")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
     expect(getHuggingFaceTokenStatus).toHaveBeenCalledTimes(2);
