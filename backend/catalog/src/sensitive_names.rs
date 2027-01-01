@@ -9,6 +9,10 @@
 //!   as `HFTOKEN` or `DBPASSWORD` match too. Redacting recorded output uses it, since a false
 //!   positive only hides a harmless value.
 
+use dotcore_proto::dotcore::model::v1::{
+    PortableModelLaunchPlan, portable_model_launch_argument_token::Value,
+};
+
 /// Words, or runs of words joined by `_`, whose presence marks a name as carrying a secret.
 // `TOKENS` is left out: engine flags such as a batch's maximum tokens count tokens and carry no
 // secret.
@@ -54,22 +58,49 @@ pub fn may_carry_secret(name: &str) -> bool {
         .any(|sensitive| squeezed.contains(&sensitive.replace('_', "")))
 }
 
-/// Identifies the value of each sensitive long option, inline or in the next position.
+/// Collects credentials from both argument lists before either is changed. A credential
+/// supplied in one list may be repeated anywhere in the other.
+pub fn launch_argument_secrets<'a>(
+    custom: &'a [String],
+    plan: Option<&'a PortableModelLaunchPlan>,
+) -> impl Iterator<Item = &'a str> {
+    let literals =
+        plan.into_iter()
+            .flat_map(|plan| &plan.arguments)
+            .map(|argument| match &argument.value {
+                Some(Value::Literal(value)) => value.as_str(),
+                _ => "",
+            });
+    sensitive_argument_values(custom.iter().map(String::as_str))
+        .chain(sensitive_argument_values(literals))
+        .flatten()
+        .filter(|value| !value.is_empty())
+}
+
+/// Identifies sensitive option values, inline or in subsequent positions.
 /// A missing literal occupies its position so a symbolic argument cannot shift the match.
 pub fn sensitive_argument_values<'a>(
     tokens: impl IntoIterator<Item = &'a str>,
 ) -> impl Iterator<Item = Option<&'a str>> {
-    let mut next = false;
+    let mut pending = None;
     tokens.into_iter().map(move |token| {
-        if std::mem::take(&mut next) && !token.starts_with("--") {
-            return Some(token);
+        let (flag, inline) = token
+            .split_once('=')
+            .map_or((token, None), |(flag, value)| (flag, Some(value)));
+        if flag == "-hft" || flag.strip_prefix("--").is_some_and(is_sensitive_name) {
+            pending = inline.is_none().then_some(flag);
+            return inline;
         }
-        let flag = token.strip_prefix("--")?;
-        if let Some((name, value)) = flag.split_once('=') {
-            return is_sensitive_name(name).then_some(value);
+
+        let option = pending.take()?;
+        if token.starts_with("--") || (option == "--api-key" && token.starts_with('-')) {
+            return None;
         }
-        next = is_sensitive_name(flag);
-        None
+        // vLLM accepts a list of keys up to the next option.
+        if option == "--api-key" {
+            pending = Some(option);
+        }
+        Some(token)
     })
 }
 

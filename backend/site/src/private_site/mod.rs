@@ -94,7 +94,9 @@ fn read(path: &Path) -> Result<Loaded, SiteRepositoryError> {
         // The schema decoder quotes unexpected values. Only retain its detailed diagnostic
         // when no part of the input could be an inline credential.
         if may_contain_inline_secrets(&input) {
-            SiteRepositoryError::invalid_site("site.yaml contains malformed private declarations")
+            SiteRepositoryError::SchemaMismatch(serde::de::Error::custom(
+                "details withheld because the site may contain private values",
+            ))
         } else {
             SiteRepositoryError::SchemaMismatch(source)
         }

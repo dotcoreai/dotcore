@@ -555,9 +555,18 @@ pub(crate) fn withhold_local_secrets(
     local: &mut ResolvedLocalModelDeploymentSnapshot,
 ) -> Vec<String> {
     let secrets = local_secret_values(local);
+    let arguments = dotcore_catalog::launch_argument_secrets(
+        &local.custom_argument_tokens,
+        local.desired_launch_plan.as_ref(),
+    );
+    let protected = ProtectedLogValues::new(
+        secrets
+            .values()
+            .cloned()
+            .chain(arguments.map(str::to_owned)),
+    );
     strip_secret_engine_parameter_values(local);
 
-    let protected = ProtectedLogValues::new(secrets.values().cloned());
     let withhold = |tokens: &[String]| {
         mask_sensitive_arguments(tokens)
             .iter()
@@ -566,7 +575,7 @@ pub(crate) fn withhold_local_secrets(
     };
     local.custom_argument_tokens = withhold(&local.custom_argument_tokens);
     if let Some(plan) = local.desired_launch_plan.as_mut() {
-        // A symbolic token holds its place, so the flag before it masks nothing after it.
+        // Keep symbolic positions when matching flags, but only rewrite literals.
         let tokens = plan
             .arguments
             .iter()
@@ -1051,9 +1060,7 @@ const MASKED_ARGUMENT_VALUE: &str = "<redacted>";
 /// Stands for a literal launch argument that names a file system location.
 const PATH_ARGUMENT_VALUE: &str = "<path>";
 
-/// Masks the value of every long flag whose name contains a sensitive name as whole words, in the
-/// `--flag value` and `--flag=value` forms, keeping the flag and the token order. Best effort:
-/// short aliases and secrets without a sensitive flag name are not detected.
+/// Masks sensitive option values while keeping the flag and argument order.
 fn mask_sensitive_arguments(tokens: &[String]) -> Vec<String> {
     let values = dotcore_catalog::sensitive_argument_values(tokens.iter().map(String::as_str));
     tokens

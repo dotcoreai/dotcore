@@ -1057,6 +1057,29 @@ fn replacement_names_the_schema_mismatch_and_the_reset_for_an_outdated_site_yaml
 }
 
 #[test]
+fn replacement_preserves_schema_mismatch_without_inline_values_on_a_populated_site() {
+    let fixture = SiteRoot::new();
+    let root = fixture.root.join("site");
+    let writer = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+    writer.create(&root, &initial_site_inputs()).unwrap();
+    let path = root.join(SITE_FILE);
+    let site = fs::read_to_string(&path).unwrap();
+    let outdated = format!(
+        "{site}secretGeneration: selected\nhuggingFaceToken: PRIVATE-inline\napplicationDeployments:\n- applicationDeploymentId: app-test\n  snapshot:\n    serviceSelections:\n    - serviceName: web\n      preparationPolicy: PRIVATE-obsolete\n"
+    );
+    fs::write(&path, &outdated).unwrap();
+
+    let error = writer.replace(&root, &initial_site_inputs()).unwrap_err();
+    assert!(matches!(
+        error,
+        InitialSiteWriteError::DeploymentInspection(SiteRepositoryError::SchemaMismatch(_))
+    ));
+    assert!(error.to_string().contains("reset the site"));
+    assert!(!format!("{error:#?} {error}").contains("PRIVATE"));
+    assert_eq!(fs::read_to_string(path).unwrap(), outdated);
+}
+
+#[test]
 fn validation_failure_never_makes_a_new_target_visible() {
     let fixture = SiteRoot::new();
     let root = fixture.root.join("site");

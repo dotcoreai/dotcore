@@ -63,6 +63,38 @@ fn secrets_round_trip_in_place_without_disclosing_copies() {
 }
 
 #[test]
+fn private_write_failure_identifies_the_site_store_without_values() {
+    let (_root, path) = fixture();
+    let fault = Fault {
+        failure: 1,
+        after: false,
+        calls: AtomicUsize::new(0),
+    };
+    let repository = crate::repository::SiteRepository::load_with_writer(
+        &path,
+        std::sync::Arc::new(fault),
+        crate::test_support::site_declaration_rules(),
+    )
+    .unwrap();
+    let (result, records, _) =
+        capture_records(|| repository.update_hugging_face_token(Some("PRIVATE-hub".into())));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("write site secrets")
+    );
+    assert!(!format!("{records:?}").contains("PRIVATE"));
+    assert!(records.iter().any(|record| matches!(
+        record,
+        dotcore_domain::test_support::tracing::Record::Event { fields, .. }
+            if fields.get("event_kind").is_some_and(|kind| kind == "\"site_store_write_failed\"")
+                && fields.get("storage").is_some_and(|store| store == "\"site\"")
+                && !fields.contains_key("path")
+    )));
+}
+
+#[test]
 fn missing_misbound_inline_and_corrupt_values_fail_closed_without_echoing_input() {
     let (_root, path) = fixture();
     let original = all_secrets();
@@ -336,6 +368,10 @@ fn all_secrets() -> Site {
         custom_argument_tokens: [
             "--api-key",
             "PRIVATE-custom",
+            "PRIVATE-second",
+            "-hft",
+            "PRIVATE-short",
+            "--copy=PRIVATE-plan-second",
             "--other=PRIVATE-engine",
             "--copy=PRIVATE-launch",
             "@secret:0",
@@ -346,6 +382,11 @@ fn all_secrets() -> Site {
         desired_launch_plan: Some(PortableModelLaunchPlan {
             arguments: [
                 Value::Literal("--hf-token=PRIVATE-launch".into()),
+                Value::Literal("--api-key".into()),
+                Value::Literal("PRIVATE-first".into()),
+                Value::Literal("PRIVATE-plan-second".into()),
+                Value::Literal("-hft=PRIVATE-alias".into()),
+                Value::Literal("--copy=PRIVATE-short".into()),
                 Value::Literal("--secret".into()),
                 Value::ServiceHost("host".into()),
                 Value::Literal("after-symbol".into()),

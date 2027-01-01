@@ -441,12 +441,11 @@ impl ModelArtifactCache {
                         false,
                         cancellation,
                         self.download_hugging_face_file(
-                            repository,
-                            revision,
-                            path,
+                            (repository, revision, path),
                             false,
                             cancellation,
                             reports,
+                            || Ok(()),
                         ),
                     )
                     .await?
@@ -523,8 +522,19 @@ impl ModelArtifactCache {
                     let force = sources.contains_key(&path);
                     let publication_absent = fs::symlink_metadata(&publication)
                         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-                    if (!publication_absent || force) && !reserved_remote {
-                        if let Err(error) = self.reserve_snapshot_remote_repair(&state_path) {
+                    // Taking the file lock before releasing the coordinate lock makes a concurrent
+                    // writer's source probe wait for this fetch, so it never reads the recorded
+                    // failure of a repair that is still in progress as a finished one.
+                    let _file_lock = self
+                        .lock_hugging_face_file(repository, revision, &path, cancellation)
+                        .await?;
+                    let before_send = || {
+                        if !publication_absent || force || reserved_remote {
+                            let reservation = if reserved_remote {
+                                Ok(())
+                            } else {
+                                self.reserve_snapshot_remote_repair(&state_path)
+                            };
                             self.record_snapshot_repair_failure(
                                 &coordinate,
                                 &publication,
@@ -532,26 +542,12 @@ impl ModelArtifactCache {
                                 &state_path,
                                 SnapshotRepairCause::IncompleteRemote,
                             )?;
-                            return Err(error);
+                            reservation?;
+                            reserved_remote = true;
                         }
-                        reserved_remote = true;
-                    }
-                    if reserved_remote {
-                        self.record_snapshot_repair_failure(
-                            &coordinate,
-                            &publication,
-                            &sources,
-                            &state_path,
-                            SnapshotRepairCause::IncompleteRemote,
-                        )?;
-                    }
-                    // Taking the file lock before releasing the coordinate lock makes a concurrent
-                    // writer's source probe wait for this fetch, so it never reads the recorded
-                    // failure of a repair that is still in progress as a finished one.
-                    let _file_lock = self
-                        .lock_hugging_face_file(repository, revision, &path, cancellation)
-                        .await?;
-                    drop(lock);
+                        drop(lock);
+                        Ok(())
+                    };
                     if let Some(progress) = reports.progress {
                         progress.file_started(0);
                     }
@@ -563,12 +559,11 @@ impl ModelArtifactCache {
                             force,
                             cancellation,
                             self.download_hugging_face_file(
-                                repository,
-                                revision,
-                                &path,
+                                (repository, revision, &path),
                                 force,
                                 cancellation,
                                 reports,
+                                before_send,
                             ),
                         )
                         .await?
@@ -839,18 +834,19 @@ impl ModelArtifactCache {
     /// Sends one snapshot file's Hub download; callers hold the file's lock.
     async fn download_hugging_face_file(
         &self,
-        repository: &str,
-        revision: &str,
-        path: &str,
+        (repository, revision, path): (&str, &str, &str),
         force: bool,
         cancellation: &CancellationToken,
         reports: ArtifactReports<'_>,
+        before_send: impl FnOnce() -> Result<(), ArtifactCacheError>,
     ) -> Result<(), ArtifactCacheError> {
         check_cancellation(cancellation)?;
         let (owner, name) = repository
             .split_once('/')
             .expect("validated Hugging Face repository has an owner and name");
         let client = self.transfer_client(cancellation).await?;
+        check_cancellation(cancellation)?;
+        before_send()?;
         let model = client.model(owner, name);
         let request = model
             .download_file()

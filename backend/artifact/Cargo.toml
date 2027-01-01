@@ -16,7 +16,8 @@ bollard = { version = "0.22.0", default-features = false, features = ["pipe"] }
 dotcore-domain.workspace = true
 dotcore-proto.workspace = true
 futures-util.workspace = true
-hf-hub = "1.0.0"
+# CHECK(https://github.com/huggingface/hf-hub/pull/247): GET status checked before caching in a stable release -> switch back to hf-hub.
+hf-hub = { package = "mesh-llm-hf-hub", version = "=1.0.2" }
 libc.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

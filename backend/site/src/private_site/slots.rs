@@ -3,7 +3,7 @@
 //! The retained parameter definitions, not today's catalog, decide which values are secret.
 //! Both directions visit the same slots in declaration order, including repeated argument copies.
 
-use dotcore_catalog::{sensitive_argument_values, typed_parameters::is_secret};
+use dotcore_catalog::{launch_argument_secrets, typed_parameters::is_secret};
 use dotcore_proto::dotcore::{
     catalog::v1::{ParameterDefinition, ParameterValue, parameter_value},
     model::v1::{
@@ -188,6 +188,9 @@ fn arguments<'a>(
     mut secrets: Vec<String>,
     stored: bool,
 ) {
+    if !stored {
+        secrets.extend(launch_argument_secrets(custom, plan.as_deref()).map(str::to_owned));
+    }
     let literals = plan
         .into_iter()
         .flat_map(|plan| &mut plan.arguments)
@@ -201,16 +204,6 @@ fn arguments<'a>(
         (custom, Field::CustomArgument as fn(usize) -> Field),
         (literals, Field::LaunchLiteral),
     ];
-    if !stored {
-        for (tokens, _) in &lists {
-            let values = sensitive_argument_values(
-                tokens
-                    .iter()
-                    .map(|token| token.as_deref().map_or("", String::as_str)),
-            );
-            secrets.extend(values.flatten().map(str::to_owned));
-        }
-    }
     for (tokens, field) in lists {
         for (index, token) in tokens.into_iter().enumerate() {
             if let Some(value) = token

@@ -80,7 +80,7 @@ flowchart TB
   SRC["Local Dotcore source, or fetch"] -->|"locked revision"| NIX
   OCI -->|"pull"| DOCK["Docker backend's Docker endpoint"]
   DN -->|"load"| DOCK
-  AM -->|"token for assigned download"| SM["Site manager"]
+  AM -->|"request token for assigned download"| SM["Site manager"]
   AM -->|"download model file"| HF["Hugging Face"]
   HF & OCI & NIX & DN & DEVI & DEVN --> VER["Verify and publish for workloads"]
   AM -->|"preparation output"| NS["Node store, until cleanup"]

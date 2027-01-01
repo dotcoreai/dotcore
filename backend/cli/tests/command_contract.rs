@@ -7639,6 +7639,26 @@ fn server_start_names_site_reset_for_an_unreadable_site_schema_or_state_layout()
         "server start failed: Backend composition desired site failure: site.yaml does not match the site schema of this build (unknown field `unknownSetting`, there are no fields); correct the named value or reset the site with `dotc site reset`\n"
     );
 
+    std::fs::write(
+        &site_path,
+        format!(
+            "{}\nsecretGeneration: selected\nhuggingFaceToken: PRIVATE-inline\n",
+            site.replace(
+                "applicationRuntime: { simulatedRuntime: {} }",
+                "applicationRuntime: { simulatedRuntime: { PRIVATE-obsolete: 1 } }",
+            )
+        ),
+    )
+    .expect("outdated populated site");
+    let mut start = manager_start_command(fixture.site_path(), "127.0.0.1:0");
+    start.arg("--verbose");
+    let output = output_with_timeout(start, Duration::from_secs(15)).expect("refuse startup");
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(stderr.contains("dotc site reset"), "{stderr}");
+    assert!(!stderr.contains("PRIVATE"), "{stderr}");
+
     std::fs::write(&site_path, site).expect("restore desired site");
     std::fs::write(fixture.site_path().join("state.pb"), b"owner state").expect("owner state");
     let layout = failing_server_start(&fixture);

@@ -122,9 +122,18 @@ mod tests {
     fn a_local_deployment_withholds_its_engine_secrets_from_values_and_arguments() {
         let mut declaration = test_strata_desired_deployment_with_api_key("local", ENGINE_KEY);
         let local = local_mut(&mut declaration.snapshot);
-        local.custom_argument_tokens = ["--api-key", CUSTOM_KEY, "--seed", "7"]
-            .map(str::to_owned)
-            .to_vec();
+        local.custom_argument_tokens = [
+            "--api-key",
+            CUSTOM_KEY,
+            "second-custom",
+            "-hft",
+            "short-custom",
+            "--seed",
+            "7",
+            "--copy=second-plan",
+        ]
+        .map(str::to_owned)
+        .to_vec();
         let arguments = &mut local.desired_launch_plan.as_mut().expect("plan").arguments;
         let planned = arguments.len();
         arguments.extend(
@@ -133,11 +142,23 @@ mod tests {
                 format!("--hf-token={CUSTOM_KEY}"),
                 "--api-key".to_owned(),
                 CUSTOM_KEY.to_owned(),
+                "second-plan".to_owned(),
+                "-hft=short-plan".to_owned(),
+                "--copy=short-custom".to_owned(),
+                "--repeat=second-custom".to_owned(),
                 "--verbose".to_owned(),
             ]
             .map(|literal| PortableModelLaunchArgumentToken {
                 value: Some(Value::Literal(literal)),
             }),
+        );
+        arguments.extend(
+            [
+                Value::Literal("-hft".into()),
+                Value::ServiceHost("host".into()),
+                Value::Literal("after-symbol".into()),
+            ]
+            .map(|value| PortableModelLaunchArgumentToken { value: Some(value) }),
         );
 
         let mut deployment = projected(&declaration);
@@ -149,11 +170,30 @@ mod tests {
             ))]
         );
         assert!(!deployment.friend_model);
-        assert_absent(&deployment, &[ENGINE_KEY, CUSTOM_KEY]);
+        assert_absent(
+            &deployment,
+            &[
+                ENGINE_KEY,
+                CUSTOM_KEY,
+                "second-custom",
+                "short-custom",
+                "second-plan",
+                "short-plan",
+            ],
+        );
         let projected = local_mut(&mut deployment.snapshot);
         assert_eq!(
             projected.custom_argument_tokens,
-            ["--api-key", "<redacted>", "--seed", "7"]
+            [
+                "--api-key",
+                "<redacted>",
+                "<redacted>",
+                "-hft",
+                "<redacted>",
+                "--seed",
+                "7",
+                "--copy=[REDACTED]",
+            ]
         );
         let arguments = &projected
             .desired_launch_plan
@@ -175,13 +215,19 @@ mod tests {
                 .map(|argument| argument.value.clone().expect("argument"))
                 .collect::<Vec<_>>(),
             [
-                "--engine=[REDACTED]",
-                "--hf-token=<redacted>",
-                "--api-key",
-                "<redacted>",
-                "--verbose"
+                Value::Literal("--engine=[REDACTED]".into()),
+                Value::Literal("--hf-token=<redacted>".into()),
+                Value::Literal("--api-key".into()),
+                Value::Literal("<redacted>".into()),
+                Value::Literal("<redacted>".into()),
+                Value::Literal("-hft=<redacted>".into()),
+                Value::Literal("--copy=[REDACTED]".into()),
+                Value::Literal("--repeat=[REDACTED]".into()),
+                Value::Literal("--verbose".into()),
+                Value::Literal("-hft".into()),
+                Value::ServiceHost("host".into()),
+                Value::Literal("after-symbol".into()),
             ]
-            .map(|literal| Value::Literal(literal.to_owned()))
         );
         assert_eq!(
             reveal(

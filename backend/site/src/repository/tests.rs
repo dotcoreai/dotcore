@@ -78,7 +78,7 @@ async fn persistence_failure_retains_notifies_authoritative_memory_and_allows_fo
         Record::Event { level, fields }
             if level == "WARN"
                 && fields.get("event_kind") == Some(&"\"site_store_write_uncertain\"".to_owned())
-                && fields.get("storage") == Some(&"\"site.yaml\"".to_owned())
+                && fields.get("storage") == Some(&"\"site\"".to_owned())
     )));
     tokio::time::timeout(std::time::Duration::from_secs(1), listener.notified())
         .await

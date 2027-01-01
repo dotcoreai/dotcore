@@ -462,7 +462,7 @@ impl SiteRepository {
         }
     }
 
-    fn load_with_writer(
+    pub(crate) fn load_with_writer(
         path: &Path,
         writer: Arc<dyn SiteFileWriter>,
         rules: SiteDeclarationRules,
@@ -538,8 +538,7 @@ impl SiteRepository {
         {
             error!(
                 event_kind = "site_store_write_rejected",
-                storage = "site.yaml",
-                path = %self.path.display(),
+                storage = "site",
                 error = %error,
                 "Site store rejected a change it could not write"
             );
@@ -620,16 +619,14 @@ impl SiteRepository {
             {
                 warn!(
                     event_kind = "site_store_write_uncertain",
-                    storage = "site.yaml",
-                    path = %self.path.display(),
+                    storage = "site",
                     error = %error,
                     "Site store persistence outcome is uncertain"
                 )
             }
             Err(error) => error!(
                 event_kind = "site_store_write_failed",
-                storage = "site.yaml",
-                path = %self.path.display(),
+                storage = "site",
                 error = %error,
                 "Site store persistence failed"
             ),
@@ -920,8 +917,8 @@ impl<'a> DeploymentTeardownIdentity<'a> {
 /// Owner finalization of node reports over accepted site memory while the site guard is held:
 /// teardown removals and node-resolved launch identities.
 ///
-/// Changes are staged until [`Self::make_durable`], which writes them in one whole-file
-/// replacement. No removal happens by deployment identity alone.
+/// Changes are staged until [`Self::make_durable`], which publishes them in one recoverable
+/// whole-site save. No removal happens by deployment identity alone.
 pub struct DeploymentTeardownTransaction<'a> {
     repository: &'a SiteRepository,
     current: &'a mut SiteState,
