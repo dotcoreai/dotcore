@@ -2232,7 +2232,6 @@ describe("ModelDeployDialog", () => {
       const user = setupUser();
       const customSnapshot = create(ResolvedLocalModelDeploymentSnapshotSchema, {
         ...snapshot,
-        customArgumentTokens: ["--flag=value", "  spaced  ", ""],
         desiredLaunchPlan: create(PortableModelLaunchPlanSchema, {
           arguments: [
             { value: { case: "engineExecutable", value: {} } },

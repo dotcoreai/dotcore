@@ -324,6 +324,8 @@ describe("separate catalog and model read contracts", () => {
       "SizingStatus",
       "StartedContext",
       "StartedContextAdvisory",
+      "StoredUpstreamConfiguration",
+      "StoredUpstreamEndpoint",
       "UpstreamModelDeploymentSnapshot",
       "UpstreamModelDesiredConfiguration",
       "UpstreamModelInputCapabilities",
@@ -392,6 +394,7 @@ describe("separate catalog and model read contracts", () => {
       "set_secrets",
       "friend_model",
       "lifecycle_generation",
+      "custom_argument_preview",
     ]);
     expect(
       fieldNames(message(file_dotcore_model_v1_deployment, "ModelDeploymentSnapshot")),
@@ -492,10 +495,10 @@ describe("desired site and current-state contracts", () => {
       "model_shares",
       "route_identity_allocator",
       "api_keys",
-      "hugging_face_token",
+      "secret_generation",
     ]);
-    expect(site.proto.field.find(({ name }) => name === "hugging_face_token")).toMatchObject({
-      number: 15,
+    expect(site.proto.field.find(({ name }) => name === "secret_generation")).toMatchObject({
+      number: 16,
       type: FieldDescriptorProto_Type.STRING,
       proto3Optional: true,
     });
