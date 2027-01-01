@@ -226,9 +226,9 @@ sequenceDiagram
   with no extra port to open. You start the join from the console or `dotc`, which return the join
   token. The node generates its own key and authenticates the site and its site manager with that
   short-lived, enrollment-only join token.
-- The join command carries no token. The joining machine asks for it, or reads it from a private
-  file, so it never shows in a command line or shell history. A token the site manager refuses can
-  be replaced there without installing again.
+- The console gives you one command to install and join or just join. It supplies the token through
+  the command's environment. The joining machine also accepts a private file or a hidden prompt.
+  A token the site manager refuses can be replaced without installing again.
 - The private port accepts connections without a site identity for the join handshake only, since
   the joining node has none yet. Only the site manager's port accepts them. Their requests reach
   nothing else and are refused when no join is active. They are limited in number, and closed when

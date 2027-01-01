@@ -23,6 +23,7 @@ use clap::Args;
 use dotcore::composition::DEFAULT_PRIVATE_PORT;
 use dotcore_domain::{
     SiteNodeHost, SystemHostResolver,
+    deployment::secret::SecretValue,
     timing::{JoinTiming, Timing},
 };
 use dotcore_site::{
@@ -78,11 +79,13 @@ const DEAD_TOKEN_HINT: &str = "the token may have expired or already been used; 
      token from the console's Add machine or `dotc node add`, and keep it open on the manager \
      until this machine joins";
 
-/// Arguments of `dotc node join`. The token is a secret, so it comes from a file or a hidden
-/// prompt, never from the command line.
+/// Settings for joining a site. The token is never a command argument.
 #[derive(Debug, Args)]
 pub struct NodeJoinArgs {
-    /// File holding the join token printed by `dotc node add`; otherwise a hidden prompt.
+    #[arg(skip = std::env::var("DOTCORE_JOIN_TOKEN").ok().map(SecretValue::new))]
+    environment_token: Option<SecretValue>,
+
+    /// Read the join token from this file instead of DOTCORE_JOIN_TOKEN or the hidden prompt.
     #[arg(long, value_name = "PATH", value_parser = parse_absolute_path)]
     pub token_file: Option<PathBuf>,
 
@@ -640,7 +643,7 @@ fn offer_start(
     Ok(None)
 }
 
-/// Reads the token from the token file, or asks for it at a hidden prompt.
+/// An explicit file takes priority over the console's one-line command and the hidden prompt.
 fn read_token(
     arguments: &NodeJoinArgs,
     terminal: Option<&mut dyn Terminal>,
@@ -650,6 +653,10 @@ fn read_token(
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("read the join token file {}", path.display()))?;
         return JoinToken::parse(text.trim()).context("the join token file holds an invalid token");
+    }
+    if let Some(token) = &arguments.environment_token {
+        return JoinToken::parse(token.expose())
+            .context("invalid join token in DOTCORE_JOIN_TOKEN");
     }
     let Some(terminal) = terminal else {
         anyhow::bail!(
@@ -1596,6 +1603,7 @@ mod tests {
 
     fn arguments() -> NodeJoinArgs {
         NodeJoinArgs {
+            environment_token: None,
             token_file: None,
             name: None,
             manager_host: None,

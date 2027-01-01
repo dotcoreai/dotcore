@@ -159,8 +159,10 @@ flowchart TB
   when adding a friend's model, including during installation. Passing the string as an argument
   can leave it in shell history and expose it to other users on the machine through the process
   list while the command runs.
-  Join tokens never travel as arguments. They come from a prompt or file, passwords from a prompt
-  or standard input, and other credentials from files or the environment.
+  Join tokens never travel as arguments. The console's one-line commands put the token in the
+  joining process's environment, so shell history can retain it. A hidden prompt or private file
+  keeps it out of history. Passwords come from a prompt or standard input, and other credentials
+  from files or the environment.
 - **Bounded before authenticated.** Every entry point, the private node interfaces included, limits
   the connections, time and bytes a caller can hold before it is authenticated, so unauthenticated
   callers can't exhaust it or keep valid ones out. Long answers, slow model starts and open console
