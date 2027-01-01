@@ -2,21 +2,23 @@ import { CodeCopyControl } from "@/components/ui/copy-control";
 import { cn } from "@/lib/utils";
 
 /**
- * A command in a terminal-styled pane titled for the place it runs on. The command shows
- * in at most three lines that fade out; Copy takes the whole command. An expired command dims and
- * loses its Copy button.
+ * A command in a terminal-styled pane titled for the place it runs on. Long commands fade
+ * after three lines or shorten one value inline. Copy takes the whole command unless it expired.
  */
 export function CommandTerminal({
   command,
+  compactValue,
   copyLabel,
   dimmed,
   title,
 }: {
   command: string;
+  compactValue?: string;
   copyLabel: string;
   dimmed?: boolean;
   title: string;
 }) {
+  const index = compactValue ? command.indexOf(compactValue) : -1;
   return (
     <div className="rounded-xl border border-console-terminal-foreground/15 bg-console-terminal text-console-terminal-foreground">
       <div className="flex items-center gap-1.5 border-b border-console-terminal-foreground/15 px-3 py-2 text-[11.5px] text-console-terminal-foreground/65">
@@ -36,7 +38,8 @@ export function CommandTerminal({
       </div>
       <div
         className={cn(
-          "relative max-h-[calc(3*1.55*12.5px+1.9rem)] overflow-hidden rounded-b-xl px-4 pt-3.5 pb-4 font-mono text-[12.5px] leading-[1.55] break-all",
+          "relative overflow-hidden rounded-b-xl px-4 pt-3.5 pb-4 font-mono text-[12.5px] leading-[1.55] break-all",
+          !compactValue && "max-h-[calc(3*1.55*12.5px+1.9rem)]",
           "after:absolute after:inset-x-0 after:bottom-0 after:h-7 after:bg-linear-to-b after:from-transparent after:to-console-terminal after:content-['']",
           dimmed && "opacity-40",
         )}
@@ -44,7 +47,17 @@ export function CommandTerminal({
         <span aria-hidden="true" className="mr-1.5 text-console-pattern-green">
           $
         </span>
-        <code>{command}</code>
+        <code>
+          {compactValue && index >= 0 ? (
+            <>
+              {command.slice(0, index)}
+              <span className="inline-block max-w-24 truncate align-bottom">{compactValue}</span>
+              {command.slice(index + compactValue.length)}
+            </>
+          ) : (
+            command
+          )}
+        </code>
       </div>
     </div>
   );

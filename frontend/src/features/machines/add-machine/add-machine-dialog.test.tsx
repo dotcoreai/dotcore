@@ -85,13 +85,15 @@ function waitingAfter(
   };
 }
 
-const installCommand = "curl -fsSL https://dotcore.ai/install.sh | sh -s -- --join";
+const installCommand =
+  "curl -fsSL https://dotcore.ai/install.sh | DOTCORE_JOIN_TOKEN=token-1 sh -s -- --join";
+const nextInstallCommand = installCommand.replace("token-1", "token-2");
+const dotcCommand = "DOTCORE_JOIN_TOKEN=token-1 dotc node join";
 
-// The token shown for copying, apart from the command.
-function joinToken(dialog: HTMLElement): HTMLElement {
-  return within(dialog).getByLabelText("join token", { selector: "code" });
+function commandLine(command: string) {
+  return (_: string, element: Element | null) =>
+    element?.tagName === "CODE" && element.textContent === command;
 }
-
 function stepStatuses(dialog: HTMLElement): string[] {
   return within(dialog)
     .getAllByRole("listitem")
@@ -100,27 +102,19 @@ function stepStatuses(dialog: HTMLElement): string[] {
 }
 
 describe("AddMachineDialog", () => {
-  it("shows the installer command without the token and copies each on its own", async () => {
+  it("copies the installer command and token in one line", async () => {
     const { dialog, join, user } = await openDialog();
 
-    expect(within(dialog).getByText(installCommand)).toBeVisible();
+    expect(within(dialog).getByText(commandLine(installCommand))).toBeVisible();
     expect(within(dialog).getByText("on the new machine")).toBeVisible();
     expect(within(dialog).getByRole("radio", { name: "New machine" })).toBeChecked();
-    expect(
-      within(dialog).getByText(
-        "Installs Dotcore, joins the site and starts it. Paste the token when asked, and keep this open until the machine connects.",
-      ),
-    ).toBeVisible();
     expect(stepStatuses(dialog)).toEqual(["active", "active", "todo"]);
     expect(join.spies.startJoin).toHaveBeenCalledTimes(1);
     expect(join.spies.watchJoin).toHaveBeenCalledWith({ joinId: "join-1" }, expect.anything());
 
-    expect(joinToken(dialog)).toHaveTextContent(/^token-1$/);
+    expect(within(dialog).queryByRole("button", { name: "Copy join token" })).toBeNull();
     await user.click(within(dialog).getByRole("button", { name: "Copy join command" }));
-    expect(writeClipboard).toHaveBeenLastCalledWith(installCommand);
-    await user.click(within(dialog).getByRole("button", { name: "Copy join token" }));
-    expect(writeClipboard).toHaveBeenLastCalledWith("token-1");
-    expect(writeClipboard).toHaveBeenCalledTimes(2);
+    expect(writeClipboard).toHaveBeenCalledExactlyOnceWith(installCommand);
   });
 
   it("switches to the dotc command for a machine with Dotcore and keeps it for a new token", async () => {
@@ -129,23 +123,23 @@ describe("AddMachineDialog", () => {
     const join = fakeSiteMembershipClient();
     renderWithClients(<Harness />, { siteMembershipClient: join.client });
     const dialog = await screen.findByRole("dialog", { name: "Add a machine" });
-    await within(dialog).findByText(installCommand);
+    await within(dialog).findByText(commandLine(installCommand));
 
     act(() => within(dialog).getByRole("radio", { name: "Has Dotcore" }).click());
 
-    expect(within(dialog).getByText("dotc node join")).toBeVisible();
-    expect(within(dialog).queryByText(installCommand)).toBeNull();
-    expect(
-      within(dialog).getByText("Asks for the token, joins the site and starts Dotcore."),
-    ).toBeVisible();
+    expect(within(dialog).getByText(commandLine(dotcCommand))).toBeVisible();
+    expect(within(dialog).queryByText(commandLine(installCommand))).toBeNull();
     act(() => within(dialog).getByRole("button", { name: "Copy join command" }).click());
-    await waitFor(() => expect(writeClipboard).toHaveBeenCalledExactlyOnceWith("dotc node join"));
+    await waitFor(() => expect(writeClipboard).toHaveBeenCalledExactlyOnceWith(dotcCommand));
 
     join.report({ state: { case: "expired", value: {} } });
     expect(await within(dialog).findByText("Expired")).toBeVisible();
     within(dialog).getByRole("button", { name: "Get a new token" }).click();
 
-    await waitFor(() => expect(joinToken(dialog)).toHaveTextContent(/^token-2$/));
+    const renewed = dotcCommand.replace("token-1", "token-2");
+    expect(await within(dialog).findByText(commandLine(renewed))).toBeVisible();
+    act(() => within(dialog).getByRole("button", { name: "Copy join command" }).click());
+    await waitFor(() => expect(writeClipboard).toHaveBeenLastCalledWith(renewed));
     expect(within(dialog).getByRole("radio", { name: "Has Dotcore" })).toBeChecked();
   });
 
@@ -304,7 +298,7 @@ describe("AddMachineDialog", () => {
 
       join.report(waitingAfter({ case: "rejected", value: {} }, new Date(2030, 0, 1, 22, 10, 0)));
       expect(await within(dialog).findByText("You rejected Worker one.")).toBeVisible();
-      expect(within(dialog).getByText(installCommand)).toBeVisible();
+      expect(within(dialog).getByText(commandLine(installCommand))).toBeVisible();
     });
 
     it("shows a rejoin's changes", async () => {
@@ -397,7 +391,7 @@ describe("AddMachineDialog", () => {
       join.report({ state: { case: "committed", value: { nodeId: "worker-one" } } });
       await user.click(await within(dialog).findByRole("button", { name: "Add another" }));
 
-      expect(await within(dialog).findByText(installCommand)).toBeVisible();
+      expect(await within(dialog).findByText(commandLine(nextInstallCommand))).toBeVisible();
       expect(join.spies.startJoin).toHaveBeenCalledTimes(2);
       expect(stepStatuses(dialog)).toEqual(["active", "active", "todo"]);
       expect(join.spies.cancelJoin).not.toHaveBeenCalled();
@@ -411,24 +405,23 @@ describe("AddMachineDialog", () => {
       const join = fakeSiteMembershipClient();
       renderWithClients(<Harness />, { siteMembershipClient: join.client });
       const dialog = await screen.findByRole("dialog", { name: "Add a machine" });
-      await within(dialog).findByText(installCommand);
+      await within(dialog).findByText(commandLine(installCommand));
 
       join.report({ state: { case: "expired", value: {} } });
 
       expect(await within(dialog).findByText("Expired")).toBeVisible();
       expect(
         within(dialog).getByText(
-          "This join token expired at 14:21. Get a new one, then paste it on the new machine.",
+          "This join token expired at 14:21. Get a new one and run the updated command.",
         ),
       ).toBeVisible();
       expect(stepStatuses(dialog)).toEqual(["warning", "todo", "todo"]);
-      // The command still works with a new token; the expired one is gone.
-      expect(within(dialog).getByRole("button", { name: "Copy join command" })).toBeVisible();
-      expect(within(dialog).queryByRole("button", { name: "Copy join token" })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: "Copy join command" })).toBeNull();
+      expect(within(dialog).queryByText(commandLine(installCommand))).toBeNull();
       expect(within(dialog).getAllByRole("button", { name: "Close" })).toHaveLength(2);
 
       within(dialog).getByRole("button", { name: "Get a new token" }).click();
-      await waitFor(() => expect(joinToken(dialog)).toHaveTextContent(/^token-2$/));
+      expect(await within(dialog).findByText(commandLine(nextInstallCommand))).toBeVisible();
       expect(join.spies.startJoin).toHaveBeenCalledTimes(2);
       expect(join.spies.cancelJoin).not.toHaveBeenCalled();
     });
@@ -448,7 +441,7 @@ describe("AddMachineDialog", () => {
     expect(await within(dialog).findByText(message)).toBeVisible();
 
     await user.click(within(dialog).getByRole("button", { name: "Start again" }));
-    expect(await within(dialog).findByText(installCommand)).toBeVisible();
+    expect(await within(dialog).findByText(commandLine(nextInstallCommand))).toBeVisible();
     expect(join.spies.startJoin).toHaveBeenCalledTimes(2);
     // Final states leave nothing to cancel.
     expect(join.spies.cancelJoin).not.toHaveBeenCalled();
@@ -478,7 +471,7 @@ describe("AddMachineDialog", () => {
     expect(dialog.querySelector('[data-slot="notice"]')).toBeNull();
 
     await setupUser().click(within(dialog).getByRole("button", { name: "Start again" }));
-    expect(await within(dialog).findByText(installCommand)).toBeVisible();
+    expect(await within(dialog).findByText(commandLine(installCommand))).toBeVisible();
   });
 
   it("reports a watch that ends without a final state and tries again", async () => {
@@ -493,6 +486,6 @@ describe("AddMachineDialog", () => {
       "Lost the connection to the manager.",
     );
     await user.click(within(dialog).getByRole("button", { name: "Try again" }));
-    expect(await within(dialog).findByText(installCommand)).toBeVisible();
+    expect(await within(dialog).findByText(commandLine(nextInstallCommand))).toBeVisible();
   });
 });

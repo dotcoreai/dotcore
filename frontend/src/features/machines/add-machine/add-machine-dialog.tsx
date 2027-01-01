@@ -10,7 +10,6 @@ import { FlowLayout } from "@/components/flow/flow-layout";
 import { Step } from "@/components/flow/steps";
 import { ActionButton } from "@/components/ui/action-button";
 import { Button } from "@/components/ui/button";
-import { CopyField } from "@/components/ui/copy-field";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
@@ -146,16 +145,11 @@ function JoinFlow({ onClose }: { onClose: () => void }) {
           status={<ExpiredBadge />}
         >
           <Step number={1} status="warning" title="Run this on the new machine">
-            <CommandTerminal
-              command={joinCommand(commandKind)}
-              copyLabel="join command"
-              title="on the new machine"
-            />
             <Notice tone="destructive">
               {expiresAt
                 ? `This join token expired at ${formatClock(timestampDate(expiresAt))}.`
                 : "This join token expired."}{" "}
-              Get a new one, then paste it on the new machine.
+              Get a new one and run the updated command.
             </Notice>
           </Step>
           <Step number={2} status="todo" title="The machine connects" />
@@ -166,12 +160,6 @@ function JoinFlow({ onClose }: { onClose: () => void }) {
       return (
         <FlowLayout footer={<Button onClick={restart}>Start again</Button>} title="Add a machine">
           <Step number={1} status="warning" title="Run this on the new machine">
-            <CommandTerminal
-              command={joinCommand(commandKind)}
-              copyLabel="join command"
-              dimmed
-              title="on the new machine"
-            />
             <Notice tone="warning">The join was cancelled.</Notice>
           </Step>
           <Step number={2} status="todo" title="The machine connects" />
@@ -209,19 +197,17 @@ function JoinFlow({ onClose }: { onClose: () => void }) {
                   value={commandKind}
                 />
                 <CommandTerminal
-                  command={joinCommand(commandKind)}
+                  command={joinCommand(commandKind, started.token)}
+                  compactValue={started.token}
                   copyLabel="join command"
                   title="on the new machine"
                 />
                 <p className="text-[12.5px] text-muted-foreground">
                   {commandKind === "install"
-                    ? "Installs Dotcore, joins the site and starts it. Paste the token when asked, and keep this open until the machine connects."
-                    : "Asks for the token, joins the site and starts Dotcore."}
+                    ? "Installs Dotcore, joins the site and starts it."
+                    : "Joins the site and starts Dotcore."}{" "}
+                  Keep this open until the machine connects.
                 </p>
-                <div className="grid gap-1.5">
-                  <span className="text-[12.5px] font-medium">Join token</span>
-                  <CopyField label="join token" oneLine value={started.token} />
-                </div>
               </>
             ) : (
               <Status>Starting…</Status>
@@ -314,10 +300,12 @@ function ReviewPhase({
   );
 }
 
-// The command for a machine without Dotcore installs it first; one with Dotcore runs dotc. Both
-// ask for the token, which is copied apart so it never lands in a shell history.
-function joinCommand(kind: CommandKind): string {
-  return kind === "install" ? `curl -fsSL ${INSTALLER_URL} | sh -s -- --join` : "dotc node join";
+// Scope the URL-safe token to the process that joins, not curl or the user's shell.
+function joinCommand(kind: CommandKind, token: string): string {
+  const assignment = `DOTCORE_JOIN_TOKEN=${token}`;
+  return kind === "install"
+    ? `curl -fsSL ${INSTALLER_URL} | ${assignment} sh -s -- --join`
+    : `${assignment} dotc node join`;
 }
 
 // The node's answers that ended without going through, in the words the operator sees for each.

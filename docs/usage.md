@@ -60,7 +60,11 @@ See [Apps](apps.md) to choose and deploy a chat interface, workflow editor or ag
 
 The first machine manages the site. Other machines can join if they can reach each other directly.
 
-To add one, use **Add machine** on the **Machines** page, or `dotc node add`. Run the command it shows on the new machine, then paste the join token when asked. If the token expired meanwhile, get a new one and paste it, or run `dotc node join` again. The machines talk to each other on port 50053, so if there's a firewall or NAT between them, open that port first.
+On the **Machines** page, choose **Add machine**. Copy the command for a new machine or one that already has Dotcore and run it on that machine. Keep the dialog open. If the token expires during installation, get a new one and use **Has Dotcore** to join without reinstalling.
+
+The command includes a short-lived token. To keep it out of shell history, use `dotc node add` instead and paste the token when the new machine asks for it.
+
+The machines talk to each other on port 50053, so if there's a firewall or NAT between them, open that port first.
 
 To remove one, open it in **Machines** and choose **Remove**, or use `dotc node remove`.
 
