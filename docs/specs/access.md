@@ -508,10 +508,11 @@ route.
   and telemetry never carry any of them.
 - A credential that can't be asked for later, such as an API key or a share string, is returned
   once, when it's created.
-- The management API accepts a Hugging Face token and reports only whether one is set. The
-  manager gives it only to the artifact manager for an assigned model download, never to the
-  workload. For a worker, check the authenticated node, the current manager session and node
-  process, and the deployment assignment and generation before releasing the token.
+- The management API accepts a Hugging Face token and reports whether one is set. It may show a
+  short identifying prefix, never the full token. The manager gives the full token only to the
+  artifact manager for an assigned model download, never to the workload. For a worker, check
+  the authenticated node, the current manager session and node process, and the deployment
+  assignment and generation before releasing the token.
 - Verification and serving each receive only the credential capability they need.
 - Private provider credentials stay apart from inference client credentials and public connection
   information.

@@ -67,16 +67,16 @@ impl SiteConfigurationSource for Site {
 
 /// Site settings writable through management, separate from the inventory read source.
 pub trait SiteSettingsStore: ConsoleSettingsStore {
-    /// Reports only whether a token is configured for new downloads.
-    fn hugging_face_token_configured(&self) -> Result<bool, SiteRepositoryError>;
+    /// Reports whether the site supplies a download token and its display prefix.
+    fn hugging_face_token_status(&self) -> Result<(bool, String), SiteRepositoryError>;
 
     /// Replaces the token or removes it when no value is supplied.
     fn update_hugging_face_token(&self, token: Option<String>) -> Result<(), SiteRepositoryError>;
 }
 
 impl SiteSettingsStore for SiteRepository {
-    fn hugging_face_token_configured(&self) -> Result<bool, SiteRepositoryError> {
-        self.with_site(|site| site.hugging_face_token.is_some())
+    fn hugging_face_token_status(&self) -> Result<(bool, String), SiteRepositoryError> {
+        self.with_site(|site| hugging_face_token_status(site.hugging_face_token.as_deref()))
     }
 
     fn update_hugging_face_token(&self, token: Option<String>) -> Result<(), SiteRepositoryError> {
@@ -324,6 +324,20 @@ fn console_settings_update_status(error: SiteRepositoryError) -> Status {
         ),
         _ => Status::internal("Console settings update failed"),
     }
+}
+
+fn hugging_face_token_status(token: Option<&str>) -> (bool, String) {
+    let Some(token) = token else {
+        return (false, String::new());
+    };
+
+    let prefix = match token.strip_prefix("hf_") {
+        Some(suffix) if token.len() >= 12 && suffix.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+            &token[..5]
+        }
+        _ => "",
+    };
+    (true, prefix.to_owned())
 }
 
 fn hugging_face_token_update_status(error: SiteRepositoryError) -> Status {
@@ -576,13 +590,14 @@ impl SiteServiceContract for SiteService {
         _request: Request<GetHuggingFaceTokenStatusRequest>,
     ) -> Result<Response<GetHuggingFaceTokenStatusResponse>, Status> {
         let settings = Arc::clone(&self.settings);
-        let configured =
-            tokio::task::spawn_blocking(move || settings.hugging_face_token_configured())
+        let (configured, prefix) =
+            tokio::task::spawn_blocking(move || settings.hugging_face_token_status())
                 .await
                 .map_err(|_| Status::internal("Hugging Face token status unavailable"))?
                 .map_err(site_status)?;
         Ok(Response::new(GetHuggingFaceTokenStatusResponse {
             configured,
+            prefix,
         }))
     }
 
@@ -604,14 +619,17 @@ impl SiteServiceContract for SiteService {
                 ));
             }
         };
-        let configured = token.is_some();
+        let (configured, prefix) = hugging_face_token_status(token.as_deref());
         let settings = Arc::clone(&self.settings);
         tokio::task::spawn_blocking(move || settings.update_hugging_face_token(token))
             .await
             .map_err(|_| Status::internal("Hugging Face token update interrupted"))?
             .map_err(hugging_face_token_update_status)?;
         info!(configured, "Hugging Face token updated");
-        Ok(Response::new(UpdateHuggingFaceTokenResponse { configured }))
+        Ok(Response::new(UpdateHuggingFaceTokenResponse {
+            configured,
+            prefix,
+        }))
     }
 }
 
@@ -669,7 +687,7 @@ mod tests {
     #[derive(Default)]
     struct MemorySettings {
         console: Mutex<ConsoleSettings>,
-        token_configured: Mutex<bool>,
+        token_status: Mutex<(bool, String)>,
     }
 
     impl ConsoleSettingsStore for MemorySettings {
@@ -688,15 +706,15 @@ mod tests {
     }
 
     impl SiteSettingsStore for MemorySettings {
-        fn hugging_face_token_configured(&self) -> Result<bool, SiteRepositoryError> {
-            Ok(*self.token_configured.lock().unwrap())
+        fn hugging_face_token_status(&self) -> Result<(bool, String), SiteRepositoryError> {
+            Ok(self.token_status.lock().unwrap().clone())
         }
 
         fn update_hugging_face_token(
             &self,
             token: Option<String>,
         ) -> Result<(), SiteRepositoryError> {
-            *self.token_configured.lock().unwrap() = token.is_some();
+            *self.token_status.lock().unwrap() = hugging_face_token_status(token.as_deref());
             Ok(())
         }
     }
@@ -722,7 +740,7 @@ mod tests {
         let error = SiteServiceContract::update_hugging_face_token(
             &service,
             Request::new(UpdateHuggingFaceTokenRequest {
-                operation: Some(Operation::Set("PRIVATE-next".into())),
+                operation: Some(Operation::Set("hf_Z9PRIVATE".into())),
             }),
         )
         .await
@@ -738,7 +756,21 @@ mod tests {
         assert!(!format!("{error:?}").contains("PRIVATE"));
         assert_eq!(
             site.snapshot().unwrap().hugging_face_token.as_deref(),
-            Some("PRIVATE-next")
+            Some("hf_Z9PRIVATE")
+        );
+        let status = SiteServiceContract::get_hugging_face_token_status(
+            &service,
+            Request::new(GetHuggingFaceTokenStatusRequest {}),
+        )
+        .await
+        .unwrap()
+        .into_inner();
+        assert_eq!(
+            status,
+            GetHuggingFaceTokenStatusResponse {
+                configured: true,
+                prefix: "hf_Z9".into(),
+            }
         );
         assert_eq!(crate::validation::decode_site(&path).unwrap(), initial);
         assert!(site.is_dirty());

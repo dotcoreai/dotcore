@@ -148,21 +148,46 @@ async fn hugging_face_token_management_follows_site_policy_and_never_reveals_the
                 None => Request::new(request),
             }
         };
-        assert!(
-            !client
+        assert_eq!(
+            client
                 .get_hugging_face_token_status(status())
                 .await
                 .unwrap()
-                .into_inner()
-                .configured
+                .into_inner(),
+            GetHuggingFaceTokenStatusResponse::default()
         );
-        for token in ["PRIVATE-first", "PRIVATE-next"] {
+        for (token, prefix) in [
+            ("hf_A12345678", "hf_A1"),
+            ("hf_A1234567", ""),
+            ("hf_A1", ""),
+            ("HF_A12345678", ""),
+            ("hf_A12345678-", ""),
+            ("PRIVATE-next", ""),
+            ("hf_z9replacement", "hf_z9"),
+        ] {
             let result = client
                 .update_hugging_face_token(update(Some(Operation::Set(token.into()))))
                 .await
                 .unwrap()
                 .into_inner();
-            assert_eq!(result, UpdateHuggingFaceTokenResponse { configured: true });
+            assert_eq!(
+                result,
+                UpdateHuggingFaceTokenResponse {
+                    configured: true,
+                    prefix: prefix.into(),
+                }
+            );
+            assert_eq!(
+                client
+                    .get_hugging_face_token_status(status())
+                    .await
+                    .unwrap()
+                    .into_inner(),
+                GetHuggingFaceTokenStatusResponse {
+                    configured: true,
+                    prefix: prefix.into(),
+                }
+            );
         }
         for operation in [
             None,
@@ -182,7 +207,10 @@ async fn hugging_face_token_management_follows_site_policy_and_never_reveals_the
         }
         let root = backend.stop().await;
         let saved = dotcore_site::validation::decode_site(&root.join("site.yaml")).unwrap();
-        assert_eq!(saved.hugging_face_token.as_deref(), Some("PRIVATE-next"));
+        assert_eq!(
+            saved.hugging_face_token.as_deref(),
+            Some("hf_z9replacement")
+        );
         let backend = Running::start_at(root).await;
         let mut client = SiteServiceClient::new(backend.channel().await);
         let result = client
@@ -192,27 +220,27 @@ async fn hugging_face_token_management_follows_site_policy_and_never_reveals_the
             .into_inner();
         assert_eq!(
             result,
-            GetHuggingFaceTokenStatusResponse { configured: true }
+            GetHuggingFaceTokenStatusResponse {
+                configured: true,
+                prefix: "hf_z9".into(),
+            }
         );
         let removed = client
             .update_hugging_face_token(update(Some(Operation::Remove(Default::default()))))
             .await
             .unwrap()
             .into_inner();
-        assert_eq!(
-            removed,
-            UpdateHuggingFaceTokenResponse { configured: false }
-        );
+        assert_eq!(removed, UpdateHuggingFaceTokenResponse::default());
         let root = backend.stop().await;
         let backend = Running::start_at(root).await;
         let mut client = SiteServiceClient::new(backend.channel().await);
-        assert!(
-            !client
+        assert_eq!(
+            client
                 .get_hugging_face_token_status(status())
                 .await
                 .unwrap()
-                .into_inner()
-                .configured
+                .into_inner(),
+            GetHuggingFaceTokenStatusResponse::default()
         );
         backend.stop().await;
     }
