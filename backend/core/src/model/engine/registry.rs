@@ -573,7 +573,7 @@ mod tests {
     fn controlled_placement_logging_is_not_a_serving_or_custom_argument() {
         let registry = EngineIntegrationRegistry::production();
         let mut resolved = resolved_launch(Vec::new());
-        for version in ["b12359", "b12774", "b12977", "unknown"] {
+        for version in ["b12359", "b12774", "b12977", "b13368", "unknown"] {
             resolved.engine.version = version.to_owned();
             let mut spec = registry
                 .materialize_workload(&resolved, &target(), &model_artifacts(), "deployment-one")

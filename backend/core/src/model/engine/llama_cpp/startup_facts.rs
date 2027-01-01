@@ -14,7 +14,7 @@ use crate::model::engine::startup_facts::{ExtractedStartupFacts, StartupFactExtr
 /// Version of this extractor, recorded with every figure set it produces.
 const EXTRACTOR_VERSION: u32 = 2;
 
-// llama.cpp b12359, b12774 and b12977 `src/llama-model.cpp`, `llama_model_base::load_tensors`:
+// llama.cpp b12359, b12774, b12977 and b13368 `src/llama-model.cpp`, `llama_model_base::load_tensors`:
 // "%s: offloaded %d/%d layers to GPU", the layers on the GPU over the model's layers plus its
 // output layer.
 const PREFIX: &str = "load_tensors: offloaded ";
@@ -114,7 +114,7 @@ impl StartupFactExtractor for LlamaCppStartupFactExtractor {
     fn measurement_arguments(&self, version: &str) -> &'static [&'static str] {
         // These releases print tensor placement at level 4. HTTP bodies are debug (5).
         match version {
-            "b12359" | "b12774" | "b12977" => &["-lv", "4"],
+            "b12359" | "b12774" | "b12977" | "b13368" => &["-lv", "4"],
             _ => &[],
         }
     }
