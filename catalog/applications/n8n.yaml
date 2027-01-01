@@ -8,7 +8,7 @@ description: "Workflow automation with an Inference endpoint credential already 
 notes: |-
   A Dotcore Inference credential points at this Site's Inference endpoint; pick it in OpenAI nodes.
   OpenAI node "Message a model": under Options, add Store and turn it off. Dotcore does not keep responses.
-version: "3.7.8"
+version: "3.7.9"
 license:
   id: SUL-1.0
   termsUrl: https://docs.n8n.io/sustainable-use-license/
