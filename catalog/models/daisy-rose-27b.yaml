@@ -125,14 +125,73 @@ configurations:
     engineLineId: "llama-cpp"
     artifactBindings:
       - { bindingId: "q4-xl", modelArtifactId: "q4-xl" }
-    # Weight floors only, not estimates: 17.69 GB of weights and a 0.94 GB projector.
+    # At 8,192 and 65,536 total tokens with two slots, GPU memory grew by nearly
+    # the same amount on GB10 and RTX 5090. On RTX, processing a 16 MP image
+    # added 1,092,616,192 bytes over text at 65,536 tokens, even with two in flight.
+    sizing:
+      bindingParameters: ["baseBytes", "visionBytes", "marginBytes", "hostBaseBytes", "hostBytesPerToken"]
+      parameters:
+        # The recurrent state and draft replay terms use Qwen3.8 27B's 48-layer layout.
+        # Use the larger slopes measured from 65,536 to 180,224 total tokens on RTX.
+        # Three draft tokens raised f16 growth from 66,560 to 71,680 bytes per token.
+        # With drafting, q8_0 grew by 45,056. The fixed draft cost includes replay
+        # and measured 578,498,560 bytes at two slots in the short-context fit.
+        slotStateBytes: 156893184
+        replayBytesPerToken: 3557376
+        draftBaseBytes: 550039552
+        draftBytesPerToken: 5120
+        f16BytesPerToken: 66560
+        q8BytesPerToken: 39936
+      estimates:
+        acceleratorMemory:
+          unit: bytes
+          equation: >-
+            ${baseBytes}
+            + ${parallel-requests} * ${slotStateBytes}
+            + if(${options.kv-cache.precision} == "q8_0", ${q8BytesPerToken}, ${f16BytesPerToken}) * ${total-context}
+            + if(${options.vision.enabled}, 1, 0) * ${visionBytes}
+            + if(${options.mtp.token-count} > 0, 1, 0)
+            * (${draftBaseBytes} + ${draftBytesPerToken} * ${total-context}
+            + (${options.mtp.token-count} + 1) * ${parallel-requests} * ${replayBytesPerToken})
+          allowance: >-
+            ${marginBytes}
+        hostMemory:
+          unit: bytes
+          equation: >-
+            ${hostBaseBytes} + ${hostBytesPerToken} * ${total-context}
+          allowance: >-
+            ${prompt-cache-memory-mib} * MiB
     hardwareSupport:
       - hardwareClassId: "nvidia-dedicated"
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2027-01-01" }
         hardwareRequirements:
-          minimumMemoryBytesPerDevice: "19000000000"
+          minimumMemoryBytesPerDevice: "23326790336"
+          minimumSystemMemoryBytes: "16000000000"
+        bindingSizing:
+          - bindingId: "q4-xl"
+            parameters:
+              baseBytes: 17369399296
+              visionBytes: 1092616192
+              marginBytes: 134217728
+              hostBaseBytes: 0
+              hostBytesPerToken: 0
       - hardwareClassId: "nvidia-unified"
+        evidence: { level: FITTED, engineReleaseId: "llama-cpp-2026-12-04", date: "2027-01-01" }
         hardwareRequirements:
-          minimumSystemMemoryBytes: "19000000000"
+          minimumMemoryBytesPerDevice: "23251493683"
+          minimumSystemMemoryBytes: "31778111488"
+        bindingSizing:
+          - bindingId: "q4-xl"
+            # Five GB10 text loads from 8,192 to 524,288 total tokens fit a combined
+            # 20,093,512,909 bytes plus 74,226 per token. The host terms cover the
+            # difference from GPU memory. The margin covers the largest residual
+            # before reserving the prompt cache.
+            parameters:
+              baseBytes: 16961212416
+              visionBytes: 1092616192
+              marginBytes: 700375859
+              hostBaseBytes: 2240015565
+              hostBytesPerToken: 2546
       - hardwareClassId: "apple"
         hardwareRequirements:
           minimumSystemMemoryBytes: "19000000000"
