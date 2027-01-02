@@ -284,7 +284,7 @@ profiles:
           - parameterId: "enabled"
             boolean: true
 intelligence:
-  overall: 8
+  overall: 4.3
 license:
   id: Apache-2.0
   termsUrl: https://www.apache.org/licenses/LICENSE-2.0

@@ -511,7 +511,7 @@ profiles:
     engineParameterVisibilityOverrides:
       - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
 intelligence:
-  overall: 38
+  overall: 25.8
 license:
   id: LicenseRef-Qwen-Community-1.0
   termsUrl: https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/812d96e10a0dd82b69d749e68693698cf6c36daa/LICENSE

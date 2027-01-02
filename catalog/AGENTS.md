@@ -9,6 +9,9 @@ is, and `backend/catalog/` loads and validates them.
 ## Declarations
 
 - Leave out optional fields you cannot support.
+- Set `intelligence.overall` only from Dotcore's internal evaluation project. Leave it unset for
+  new models without a result. Never estimate a score, copy another model's score or use an
+  external leaderboard.
 - A model or an app declares its upstream `license`: an SPDX id, and a `termsUrl` to the terms.
   Use `custom` or `LicenseRef-<name>` for non-standard terms; they require the URL. Take it from the
   upstream repository at the pinned version. It is display metadata only.
