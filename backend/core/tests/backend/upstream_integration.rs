@@ -3323,7 +3323,7 @@ async fn startup_rejects_over_permissive_private_configuration() {
         }),
     );
     fs::set_permissions(
-        fixture.join("secrets.json"),
+        fixture.join("secrets.yaml"),
         fs::Permissions::from_mode(0o644),
     )
     .expect("permissive mode");
@@ -3350,7 +3350,7 @@ async fn startup_rejects_over_permissive_private_configuration() {
         Ok(_) => panic!("permissive credential file must be rejected"),
         Err(error) => error,
     };
-    assert!(format!("{:#}", anyhow::Error::from(error)).contains("chmod 600"));
+    assert!(format!("{:#}", anyhow::Error::from(error)).contains("chmod 600 on secrets.yaml"));
     upstream.stop().await;
 }
 
@@ -3927,7 +3927,7 @@ async fn a_path_edit_keeps_the_saved_key_until_it_is_removed() {
     );
     assert!(!saved_site(&fixture).contains(CREDENTIAL));
 
-    assert!(!fixture.join("secrets.json").exists());
+    assert!(!fixture.join("secrets.yaml").exists());
 
     // Without a saved key, a new address needs none.
     let elsewhere = ScriptedUpstream::start().await;
@@ -3978,7 +3978,7 @@ async fn listed(model: &mut ModelClient) -> Vec<ModelDeployment> {
 }
 
 fn saved_secrets(fixture: &Path) -> String {
-    let path = fixture.join("secrets.json");
+    let path = fixture.join("secrets.yaml");
     assert_owner_only(&path);
     fs::read_to_string(path).expect("saved secrets")
 }

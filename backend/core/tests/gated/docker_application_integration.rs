@@ -2025,9 +2025,9 @@ async fn hw_docker_secret_parameter_reaches_only_the_container_and_private_confi
                     return Err("the site logs retained no debug records".to_owned());
                 }
                 let hits = files_containing(&resources.root, SECRET_SENTINEL.as_bytes())?;
-                if hits != [resources.root.join("secrets.json")] {
+                if hits != [resources.root.join("secrets.yaml")] {
                     return Err(format!(
-                        "the secret sentinel is retained in {hits:?}, not only secrets.json"
+                        "the secret sentinel is retained in {hits:?}, not only secrets.yaml"
                     ));
                 }
                 for deployment_id in [&serving_id, &failing_id] {

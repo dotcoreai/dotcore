@@ -390,7 +390,7 @@ async fn reset_rotates_manager_trust_and_clears_worker_pins() {
             ..Default::default()
         }),
     );
-    assert!(fixture.site_root.join("secrets.json").is_file());
+    assert!(fixture.site_root.join("secrets.yaml").is_file());
     let trust = fixture.site_root.join("trust");
     let old_anchor = fs::read(trust.join("site-ca.der")).expect("initial trust anchor");
     fs::write(
@@ -413,7 +413,7 @@ async fn reset_rotates_manager_trust_and_clears_worker_pins() {
         .await
         .expect("reset site");
 
-    assert!(!fixture.site_root.join("secrets.json").exists());
+    assert!(!fixture.site_root.join("secrets.yaml").exists());
     assert_ne!(
         fs::read(trust.join("site-ca.der")).expect("rotated trust anchor"),
         old_anchor
@@ -945,7 +945,7 @@ async fn delete_inventories_without_mutation_then_cleans_runtime_before_removing
         ["docker-model", "docker-application"]
     );
     assert!(fixture.site_root.join("state.pb").exists());
-    assert!(fixture.site_root.join("secrets.json").is_file());
+    assert!(fixture.site_root.join("secrets.yaml").is_file());
     assert_eq!(
         state.lock().expect("reset state").calls,
         ["inventory:doomed-site"]

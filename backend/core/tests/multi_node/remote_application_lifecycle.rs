@@ -258,8 +258,8 @@ async fn manager_controls_a_worker_hosted_application_across_restarts_and_discon
     )
     .await;
     assert_ready(&after_worker_restart, &placement, &health);
-    assert!(harness.manager().site_root().join("secrets.json").is_file());
-    assert!(!harness.worker().site_root().join("secrets.json").exists());
+    assert!(harness.manager().site_root().join("secrets.yaml").is_file());
+    assert!(!harness.worker().site_root().join("secrets.yaml").exists());
     assert!(worker_realizes(&harness, &deployment_id));
 
     // A frozen worker stops all contact. Once its liveness expires, the manager keeps the last

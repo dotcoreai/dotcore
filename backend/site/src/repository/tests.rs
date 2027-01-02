@@ -1363,7 +1363,7 @@ fn accepted_configuration_is_safe_to_encode_after_every_owner_write() {
         })
         .unwrap();
     assert_eq!(reloaded.snapshot().unwrap(), valid_site());
-    assert!(!path.with_file_name("secrets.json").exists());
+    assert!(!path.with_file_name("secrets.yaml").exists());
     fs::remove_dir_all(directory).expect("fixture cleanup");
 }
 
@@ -1448,7 +1448,7 @@ fn dirty_secrets_survive_repeated_failures_membership_rollback_and_unrelated_wri
     .unwrap();
     assert_eq!(reopen(), site.snapshot().unwrap());
     assert!(!site.is_dirty());
-    let private = fs::read_to_string(directory.path().join("secrets.json")).unwrap();
+    let private = fs::read_to_string(directory.path().join("secrets.yaml")).unwrap();
     assert!(private.contains("PRIVATE-new"));
     assert!(!private.contains("PRIVATE-visible"));
     assert!(!fs::read_to_string(path).unwrap().contains("PRIVATE"));

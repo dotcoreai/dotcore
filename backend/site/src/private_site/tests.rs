@@ -39,7 +39,17 @@ use crate::{
 #[test]
 fn secrets_round_trip_in_place_without_disclosing_copies() {
     let (_root, path) = fixture();
-    let site = all_secrets();
+    let mut site = all_secrets();
+    let local = &mut site.1.models[2];
+    local.parameters[0].value = "true".into();
+    local.profile_defaults[0].value = "12345".into();
+    local.launch_inputs.as_mut().unwrap().custom_arguments = [
+        "'quoted-looking'",
+        "  [:!#]  ",
+        "--multiline=first\nsecond\n",
+    ]
+    .map(str::to_owned)
+    .into();
     assert_ordinary(&site.0);
     let (result, records, _) =
         capture_records(|| publish_fixture(&path, &site, &AtomicSiteFileWriter));
@@ -54,6 +64,19 @@ fn secrets_round_trip_in_place_without_disclosing_copies() {
     let private = path.with_file_name(PRIVATE_FILE);
     assert_eq!(fs::metadata(&private).unwrap().mode() & 0o777, 0o600);
     let before = fs::read(&private).unwrap();
+    let mut expected = SiteSecretsFile {
+        site_id: site.0.site_id.clone(),
+        generations: vec![Generation {
+            id: site.0.secret_generation.clone().unwrap(),
+            secrets: Some(site.1.clone()),
+        }],
+        checksum: String::new(),
+    };
+    expected.checksum = checksum(&expected);
+    assert!(
+        before == yaml::to_string(&expected).unwrap().as_bytes(),
+        "private file must match the shared YAML codec output"
+    );
     let mut changed = site;
     changed.0.model_deployments[0].model_deployment_name = "Renamed".into();
     publish_fixture(&path, &changed, &AtomicSiteFileWriter).unwrap();
@@ -111,7 +134,7 @@ fn missing_misbound_inline_and_corrupt_values_fail_closed_without_echoing_input(
     publish_fixture(&path, &original, &AtomicSiteFileWriter).unwrap();
     let ordinary = fs::read_to_string(&path).unwrap();
     let private = path.with_file_name(PRIVATE_FILE);
-    let bytes = fs::read_to_string(&private).unwrap();
+    let contents = fs::read_to_string(&private).unwrap();
     let generation = read(&path).unwrap().selected.unwrap().id;
     for damaged in [
         ordinary.replace("customArgumentIndex: 1", "customArgumentIndex: 0"),
@@ -143,14 +166,16 @@ fn missing_misbound_inline_and_corrupt_values_fail_closed_without_echoing_input(
         assert!(!format!("{error:#?} {error}").contains(numeric));
     }
     fs::write(&path, &ordinary).unwrap();
-    for damaged in [
-        bytes.replace("PRIVATE-key", "PRIVATE-damaged"),
-        "{\"PRIVATE-invalid\":1}".to_owned(),
-        "{".to_owned(),
-    ] {
-        assert_ne!(bytes, damaged);
+    let check_private_rejection = |damaged: &[u8], reason| {
+        assert_ne!(contents.as_bytes(), damaged);
         fs::write(&private, damaged).unwrap();
-        assert_rejected(&path);
+        let error = anyhow::Error::from(read(&path).err().expect("damaged private record"));
+        assert!(
+            error.chain().any(|cause| cause.to_string() == reason),
+            "{error:#}"
+        );
+        assert!(!format!("{error:#?} {error:#}").contains("PRIVATE"));
+
         assert!(
             publish(
                 &path,
@@ -161,9 +186,35 @@ fn missing_misbound_inline_and_corrupt_values_fail_closed_without_echoing_input(
             .is_err()
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), ordinary);
+        assert_eq!(fs::read(&private).unwrap(), damaged);
+    };
+    check_private_rejection(
+        contents
+            .replace("PRIVATE-key", "PRIVATE-damaged")
+            .as_bytes(),
+        "site secrets are corrupt",
+    );
+    for damaged in [
+        "{PRIVATE-invalid: [".to_owned(),
+        format!("{contents}PRIVATE-unknown-field: PRIVATE-value\n"),
+        format!("!PRIVATE-tag\n{contents}"),
+        format!("&PRIVATE-anchor\n{contents}"),
+        format!("{contents}'<<': {{siteId: PRIVATE-merge}}\n"),
+        format!("{contents}---\n{contents}"),
+    ] {
+        check_private_rejection(damaged.as_bytes(), "cannot decode site secrets");
     }
-    fs::remove_file(private).unwrap();
-    assert_rejected(&path);
+    check_private_rejection(b"siteId: PRIVATE-invalid-utf8\xff\n", "read site secrets");
+
+    fs::remove_file(&private).unwrap();
+    let legacy = path.with_file_name("secrets.json");
+    let decoded: SiteSecretsFile = yaml::from_str(&contents).unwrap();
+    let json = serde_json::to_vec(&decoded).unwrap();
+    fs::write(&legacy, &json).unwrap();
+    fs::set_permissions(&legacy, fs::Permissions::from_mode(0o600)).unwrap();
+    let error = read(&path).err().expect("missing private generation");
+    assert!(format!("{error:#?}").contains("site requires a missing private generation"));
+    assert_eq!(fs::read(&legacy).unwrap(), json);
 }
 
 #[test]
@@ -203,6 +254,45 @@ fn only_an_owner_private_regular_file_in_a_protected_directory_is_accepted() {
     fs::remove_file(&private).unwrap();
     fs::create_dir(&private).unwrap();
     assert_rejected(&path);
+}
+
+#[test]
+fn recovery_cleans_only_owned_site_staging_files() {
+    let (_root, path) = fixture();
+    let pair = upstream("PRIVATE-stage");
+    publish_fixture(&path, &pair, &AtomicSiteFileWriter).unwrap();
+
+    let staging = [&path, &path.with_file_name(PRIVATE_FILE)].map(|target| {
+        let (staging, _file) = StdFileSystem.create_temp(target).unwrap();
+        staging
+    });
+    let unrelated = [
+        ".secrets.json.123.0.tmp",
+        ".secrets.yaml.123.not-a-sequence.tmp",
+        ".state.pb.123.0.tmp",
+    ]
+    .map(|name| {
+        let file = path.with_file_name(name);
+        fs::write(&file, b"leave in place").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        file
+    });
+
+    recover(&path, &crate::test_support::site_declaration_rules()).unwrap();
+    for file in staging {
+        assert!(!file.exists(), "staging file should be removed: {file:?}");
+    }
+    for file in unrelated {
+        assert_eq!(fs::read(file).unwrap(), b"leave in place");
+    }
+    assert_eq!(load(&path).unwrap(), pair);
+
+    let unsafe_staging = path.with_file_name(".secrets.yaml.123.0.tmp");
+    fs::write(&unsafe_staging, b"wrong mode").unwrap();
+    fs::set_permissions(&unsafe_staging, fs::Permissions::from_mode(0o640)).unwrap();
+    let error = clean_temporary_files(&path).unwrap_err();
+    assert_eq!(error.to_string(), "unexpected site secret staging file");
+    assert_eq!(fs::read(&unsafe_staging).unwrap(), b"wrong mode");
 }
 
 #[test]

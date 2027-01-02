@@ -26,7 +26,7 @@ use crate::{
     validation::{SiteDeclarationRules, validate_site},
 };
 
-const PRIVATE_FILE: &str = "secrets.json";
+const PRIVATE_FILE: &str = "secrets.yaml";
 mod bindings;
 
 pub use bindings::validate_application_inputs;
@@ -218,13 +218,14 @@ fn read_private(path: &Path, site_id: &str) -> anyhow::Result<Vec<Generation>> {
     protected_directory(path)?;
     ensure!(
         private_metadata(&file.metadata().context("inspect site secrets")?, owner()),
-        "site secrets must be a regular file owned by this account with mode 0600; check ownership and run chmod 600 on secrets.json"
+        "site secrets must be a regular file owned by this account with mode 0600; check ownership and run chmod 600 on {PRIVATE_FILE}"
     );
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).context("read site secrets")?;
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)
+        .context("read site secrets")?;
     // Decoder errors can include the offending input. Never retain one as a source.
     let private: SiteSecretsFile =
-        serde_json::from_slice(&bytes).map_err(|_| anyhow!("cannot decode site secrets"))?;
+        yaml::from_str(&contents).map_err(|_| anyhow!("cannot decode site secrets"))?;
     ensure!(
         private.site_id == site_id,
         "private configuration belongs to another site"
@@ -344,13 +345,13 @@ fn write_private(
         checksum: String::new(),
     };
     file.checksum = checksum(&file);
-    let bytes = serde_json::to_vec(&file).map_err(|_| anyhow!("cannot serialize site secrets"))?;
-    atomic::persist_bytes(fs, &path.with_file_name(PRIVATE_FILE), &bytes)
+    let contents = yaml::to_string(&file).map_err(|_| anyhow!("cannot serialize site secrets"))?;
+    atomic::persist_bytes(fs, &path.with_file_name(PRIVATE_FILE), contents.as_bytes())
         .context("write site secrets")
 }
 
 fn checksum(file: &SiteSecretsFile) -> String {
-    // No maps: the protobuf encoding preserves the ordered records across JSON decoding.
+    // No maps: the protobuf encoding preserves the ordered records across YAML decoding.
     let mut input = file.clone();
     input.checksum.clear();
     hex::encode(Sha256::digest(input.encode_to_vec()))
@@ -364,12 +365,13 @@ fn report_cleanup(result: anyhow::Result<()>) {
 
 fn clean_temporary_files(path: &Path) -> anyhow::Result<()> {
     let parent = path.parent().context("site has no directory")?;
+    let private_prefix = format!(".{PRIVATE_FILE}.");
     for entry in fs::read_dir(parent).context("inspect interrupted site writes")? {
         let entry = entry.context("inspect interrupted site write")?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let Some((pid, sequence)) = name
-            .strip_prefix(".secrets.json.")
+            .strip_prefix(&private_prefix)
             .or_else(|| name.strip_prefix(".site.yaml."))
             .and_then(|s| s.strip_suffix(".tmp"))
             .and_then(|s| s.split_once('.'))
