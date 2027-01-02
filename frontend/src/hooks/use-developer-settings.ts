@@ -19,7 +19,7 @@ let cachedSnapshot: { raw: string | null; settings: DeveloperSettings } | undefi
 
 function getSnapshot(): DeveloperSettings {
   const storage = getBrowserStorage();
-  let raw: string | null = null;
+  let raw: string | null;
 
   try {
     raw = storage?.getItem(CONSOLE_PREFERENCES_STORAGE_KEY) ?? null;

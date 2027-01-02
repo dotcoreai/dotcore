@@ -58,7 +58,7 @@ export function ChatPanel({ onOpenChange, open }: ChatPanelProps) {
   return (
     <>
       {/* Escape dismisses this non-modal dialog, so the key handler sits on the dialog itself. */}
-      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
+      {/* eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions */}
       <section
         aria-label="Chat"
         data-chat-mode={session.mode}

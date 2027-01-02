@@ -72,11 +72,9 @@ describe("writeClipboard", () => {
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe("Clipboard access is not available.");
-    const cause = (error as Error).cause as { clipboardError: Error; fallbackError: Error };
-    expect(cause.clipboardError.message).toBe("Clipboard API is not available.");
-    expect(cause.fallbackError.message).toBe(
-      'document.execCommand("copy") did not report success.',
-    );
+    const cause = (error as Error).cause as Error;
+    expect(cause.message).toBe('document.execCommand("copy") did not report success.');
+    expect((cause.cause as Error).message).toBe("Clipboard API is not available.");
   });
 
   it("throws when the fallback's execCommand reports failure", async () => {
@@ -95,10 +93,8 @@ describe("writeClipboard", () => {
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe("Clipboard access is not available.");
-    const cause = (error as Error).cause as { clipboardError: Error; fallbackError: Error };
-    expect(cause.clipboardError.message).toBe("Clipboard API is not available.");
-    expect(cause.fallbackError.message).toBe(
-      'document.execCommand("copy") did not report success.',
-    );
+    const cause = (error as Error).cause as Error;
+    expect(cause.message).toBe('document.execCommand("copy") did not report success.');
+    expect((cause.cause as Error).message).toBe("Clipboard API is not available.");
   });
 });

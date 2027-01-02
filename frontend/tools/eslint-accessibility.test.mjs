@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { ESLint, Linter } from "eslint";
-import jsxA11y from "eslint-plugin-jsx-a11y";
+import jsxA11yX from "eslint-plugin-jsx-a11y-x";
 import tseslint from "typescript-eslint";
 
 const invalidImageSource = `
@@ -21,7 +21,7 @@ test(
     // takes seconds. Resolving the config is cheap, and its accessibility rules don't need types.
     const config = await new ESLint().calculateConfigForFile(componentPath);
     const accessibilityRules = Object.fromEntries(
-      Object.entries(config.rules).filter(([name]) => name.startsWith("jsx-a11y/")),
+      Object.entries(config.rules).filter(([name]) => name.startsWith("jsx-a11y-x/")),
     );
 
     const messages = new Linter().verify(
@@ -33,7 +33,7 @@ test(
             parser: tseslint.parser,
             parserOptions: { ecmaFeatures: { jsx: true } },
           },
-          plugins: { "jsx-a11y": jsxA11y },
+          plugins: { "jsx-a11y-x": jsxA11yX },
           rules: accessibilityRules,
         },
       ],
@@ -41,7 +41,9 @@ test(
     );
 
     assert.ok(
-      messages.some((message) => message.ruleId === "jsx-a11y/alt-text" && message.severity === 2),
+      messages.some(
+        (message) => message.ruleId === "jsx-a11y-x/alt-text" && message.severity === 2,
+      ),
     );
   },
 );

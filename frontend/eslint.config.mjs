@@ -1,7 +1,7 @@
 import js from "@eslint/js";
 import { defineConfig, globalIgnores } from "eslint/config";
-import jsxA11y from "eslint-plugin-jsx-a11y";
-import reactPlugin from "eslint-plugin-react";
+import jsxA11yX from "eslint-plugin-jsx-a11y-x";
+import eslintReact from "@eslint-react/eslint-plugin";
 import reactHooks from "eslint-plugin-react-hooks";
 import { reactRefresh } from "eslint-plugin-react-refresh";
 import simpleImportSort from "eslint-plugin-simple-import-sort";
@@ -108,24 +108,36 @@ export default defineConfig(
   {
     files: ["src/**/*.tsx"],
     extends: [
-      reactPlugin.configs.flat.recommended,
-      reactPlugin.configs.flat["jsx-runtime"],
+      { plugins: { "@eslint-react": eslintReact } },
+      // Mapped from eslint-plugin-react's recommended + jsx-runtime presets;
+      // rules with no @eslint-react equivalent are dropped (see proj/00).
+      {
+        rules: {
+          "@eslint-react/no-missing-component-display-name": "error",
+          "@eslint-react/no-missing-key": "error",
+          "@eslint-react/no-duplicate-key": "error",
+          "@eslint-react/no-implicit-key": "error",
+          "@eslint-react/jsx-no-comment-textnodes": "error",
+          "@eslint-react/dom-no-unsafe-target-blank": "error",
+          "@eslint-react/jsx-no-children-prop": "error",
+          "@eslint-react/jsx-no-children-prop-with-children": "error",
+          "@eslint-react/dom-no-dangerously-set-innerhtml-with-children": "error",
+          "@eslint-react/no-direct-mutation-state": "error",
+          "@eslint-react/dom-no-find-dom-node": "error",
+          "@eslint-react/dom-no-render-return-value": "error",
+          "@eslint-react/dom-no-unknown-property": "error",
+          "@eslint-react/dom-no-dangerously-set-innerhtml": "error",
+        },
+      },
       reactHooks.configs.flat.recommended,
       reactRefresh.configs.vite(),
-      jsxA11y.flatConfigs.recommended,
+      jsxA11yX.configs.recommended,
     ],
     languageOptions: {
-      ...jsxA11y.flatConfigs.recommended.languageOptions,
+      ...jsxA11yX.configs.recommended.languageOptions,
       globals: globals.browser,
     },
-    settings: {
-      react: {
-        version: "detect",
-      },
-    },
     rules: {
-      // TypeScript owns component prop validation.
-      "react/prop-types": "off",
       // shadcn exposes these variant builders and hooks as part of a primitive's public API.
       "react-refresh/only-export-components": [
         "error",

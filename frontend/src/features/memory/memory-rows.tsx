@@ -292,7 +292,7 @@ function MemoryRowLine({
     // Tooltips never open on touch, so a click anywhere on the row toggles its breakdown. The
     // readout button is the keyboard path to the same breakdown. The pseudo-element stretches the
     // click area over half the row gap on each side, behind the row's own content.
-    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
+    // eslint-disable-next-line jsx-a11y-x/click-events-have-key-events, jsx-a11y-x/no-static-element-interactions
     <div
       className="relative isolate col-span-3 grid grid-cols-subgrid items-start after:absolute after:inset-x-0 after:-inset-y-1.25 after:-z-1"
       data-slot="memory-row"
