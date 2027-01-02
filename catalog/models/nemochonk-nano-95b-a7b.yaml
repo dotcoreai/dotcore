@@ -172,6 +172,8 @@ profiles:
     engineParameterDefaults: {}
     engineParameterVisibilityOverrides:
       - { parameterId: "total-context", visibility: "PARAMETER_VISIBILITY_HIDDEN" }
+intelligence:
+  overall: 32.8
 license:
   id: custom
   termsUrl: https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/9cd610c3f4de49ebdaed5ca745acee74757713d6/LICENSE.md
