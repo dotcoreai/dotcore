@@ -273,7 +273,7 @@ export function TimeSeriesChart({
       {selectable ? (
         <>
           {/* The canvas plot has no native control to delegate to, so it handles its own keys. */}
-          {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
+          {/* eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions */}
           <div
             aria-describedby={hintId}
             aria-label={`${label} plot`}
@@ -288,7 +288,7 @@ export function TimeSeriesChart({
             role="group"
             style={{ minHeight: height }}
             // The plot is the one control for choosing a step, so it takes focus itself.
-            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+            // eslint-disable-next-line jsx-a11y-x/no-noninteractive-tabindex
             tabIndex={0}
           />
           <span className="sr-only" id={hintId}>

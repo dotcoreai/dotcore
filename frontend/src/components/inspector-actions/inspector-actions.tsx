@@ -334,7 +334,7 @@ function ActionMenuItem({ action }: { action: InspectorAction }) {
       render={
         action.href !== undefined ? (
           // The menu item renders its content inside the anchor.
-          // eslint-disable-next-line jsx-a11y/anchor-has-content
+          // eslint-disable-next-line jsx-a11y-x/anchor-has-content
           <a href={action.href} rel="noreferrer" target="_blank" />
         ) : undefined
       }

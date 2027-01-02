@@ -239,7 +239,7 @@ function RouteTier({
           )}
           data-slot="tier-header"
           // Focus is the only way keyboard users reveal the label, so the header takes it.
-          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+          // eslint-disable-next-line jsx-a11y-x/no-noninteractive-tabindex
           tabIndex={hollow ? 0 : undefined}
         >
           <span className="flex items-center gap-1.5 text-sm font-semibold">
@@ -293,7 +293,7 @@ function RouteMember({
       aria-label={`${name}, ${status.label}`}
       className={cn(MEMBER_ROW, hollow && REVEAL_ROW)}
       // Focus is the only way keyboard users reveal the label, so the row takes it.
-      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+      // eslint-disable-next-line jsx-a11y-x/no-noninteractive-tabindex
       tabIndex={hollow ? 0 : undefined}
     >
       <span className="min-w-0 truncate">

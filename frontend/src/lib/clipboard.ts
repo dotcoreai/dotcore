@@ -20,8 +20,9 @@ export async function writeClipboard(value: string): Promise<void> {
       copyWithDocumentCommand(value);
       return;
     } catch (fallbackError) {
+      (fallbackError as Error).cause = clipboardError;
       throw new Error("Clipboard access is not available.", {
-        cause: { clipboardError, fallbackError },
+        cause: fallbackError,
       });
     }
   }

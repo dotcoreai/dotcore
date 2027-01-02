@@ -442,7 +442,7 @@ describe("Combobox", () => {
     const user = setupUser();
     const onKeyDown = vi.fn<(key: string) => void>();
     render(
-      // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- observes propagation only
+      // eslint-disable-next-line jsx-a11y-x/no-static-element-interactions -- observes propagation only
       <div
         onKeyDown={(event) => {
           onKeyDown(event.key);

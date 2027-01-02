@@ -137,7 +137,7 @@ function LaunchCommand({
       )}
       role="region"
       // A scrolling block must take focus so the keyboard can scroll it.
-      // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+      // eslint-disable-next-line jsx-a11y-x/no-noninteractive-tabindex
       tabIndex={0}
     >
       {lines.map((line, lineIndex) => (

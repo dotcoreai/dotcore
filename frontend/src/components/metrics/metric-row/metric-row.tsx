@@ -89,7 +89,7 @@ export function MetricRow({
     <>
       {/* The button is the keyboard path; the pseudo-element stretches the click area over half
           the row gap on each side, behind the row's own content. */}
-      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
+      {/* eslint-disable-next-line jsx-a11y-x/click-events-have-key-events, jsx-a11y-x/no-static-element-interactions */}
       <div
         className="relative isolate col-span-3 grid grid-cols-subgrid items-center after:absolute after:inset-x-0 after:-inset-y-0.75 after:-z-1 hover:after:rounded-md hover:after:bg-muted/60"
         data-expanded={expanded}
