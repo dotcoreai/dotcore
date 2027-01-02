@@ -172,6 +172,7 @@ option effects itself.
 - May carry an intelligence score and the upstream licence with a link to its terms. Both are display
   metadata, outside the model's release identity and deployment snapshots. The licence is not a
   compliance assessment.
+  Dotcore's internal evaluation project produces the scores. The catalog does not calculate them.
 - May be marked deprecated when a newer catalog model overtakes it at its size. It stays in the
   catalog, resolves by name and deploys, and its deployments keep running. The marker is outside the
   model's release identity and deployment snapshots, and clients read it from the live catalog.
