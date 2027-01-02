@@ -958,13 +958,24 @@ fn qualification_case(
         .desired_launch_plan
         .as_ref()
         .context("vLLM resolution produced no desired launch plan")?;
+    use dotcore_proto::dotcore::model::v1::portable_model_launch_argument_token::Value;
+
     let expected_command = plan
         .arguments
         .iter()
         .map(|argument| match argument.value.as_ref() {
-            Some(dotcore_proto::dotcore::model::v1::portable_model_launch_argument_token::Value::Literal(value)) => Ok(value.clone()),
-            Some(dotcore_proto::dotcore::model::v1::portable_model_launch_argument_token::Value::ArtifactBindingId(id)) if id == "model-snapshot" => Ok("/opt/dotcore/models/snapshot".to_owned()),
-            Some(dotcore_proto::dotcore::model::v1::portable_model_launch_argument_token::Value::ArtifactBindingId(id)) if id == "chat-template" => Ok("/opt/dotcore/models/chat-template.jinja".to_owned()),
+            Some(Value::Literal(value)) => Ok(value.clone()),
+            Some(Value::ArtifactBindingId(id)) if id == "model-snapshot" => {
+                Ok("/opt/dotcore/models/snapshot".to_owned())
+            }
+            Some(Value::ArtifactBindingId(id)) if id == "chat-template" => {
+                Ok("/opt/dotcore/models/chat-template.jinja".to_owned())
+            }
+            Some(Value::CustomArgumentIndex(index)) => configuration
+                .custom_argument_tokens
+                .get(*index as usize)
+                .cloned()
+                .context("missing custom argument"),
             _ => Err(anyhow!("unexpected vLLM desired-plan token")),
         })
         .collect::<anyhow::Result<Vec<_>>>()?;

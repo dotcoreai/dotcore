@@ -78,7 +78,7 @@ async fn persistence_failure_retains_notifies_authoritative_memory_and_allows_fo
         Record::Event { level, fields }
             if level == "WARN"
                 && fields.get("event_kind") == Some(&"\"site_store_write_uncertain\"".to_owned())
-                && fields.get("storage") == Some(&"\"site.yaml\"".to_owned())
+                && fields.get("storage") == Some(&"\"site\"".to_owned())
     )));
     tokio::time::timeout(std::time::Duration::from_secs(1), listener.notified())
         .await
@@ -579,14 +579,7 @@ fn an_active_model_share_refuses_route_removal_and_upstream_members_until_revoke
         ));
     original.inference_routes = vec![sole_member_route()];
     original.model_shares = vec![model_share("share-1")];
-    fs::write(
-        &path,
-        yaml::to_string(&original).expect("desired site YAML"),
-    )
-    .expect("desired site fixture");
-    // The upstream deployment's API key makes the site file credential-bearing.
-    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
-        .expect("owner-only site file");
+    crate::test_support::write_site(&path, &original);
     let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
         .expect("desired site");
     let remove_route = || {
@@ -655,13 +648,7 @@ fn an_upstream_member_conflict_names_the_first_active_share_of_a_repeatedly_shar
     let mut revoked = model_share("share-1");
     revoked.revoked_at = Some(timestamp(20));
     original.model_shares = vec![revoked, model_share("share-2"), model_share("share-3")];
-    fs::write(
-        &path,
-        yaml::to_string(&original).expect("desired site YAML"),
-    )
-    .expect("desired site fixture");
-    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
-        .expect("owner-only site file");
+    crate::test_support::write_site(&path, &original);
     let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
         .expect("desired site");
 
@@ -1152,6 +1139,67 @@ async fn metadata_mutations_are_owner_scoped_and_do_not_notify_reconciliation() 
 }
 
 #[test]
+fn hugging_face_token_and_concurrent_settings_persist_without_changing_node_views() {
+    let directory = dotcore_domain::test_support::canonical_tempdir().unwrap();
+    let path = directory.path().join("site.yaml");
+    let mut expected = node_site();
+    expected
+        .model_deployments
+        .push(node_deployment("deployment-one", 0));
+    crate::test_support::write_site(&path, &expected);
+    let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules()).unwrap();
+    let listener = site.register_change_listener();
+    let observed = counted_notifications(&site);
+    let views_before = node_views(&expected);
+
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            start.wait();
+            site.update_hugging_face_token(Some("PRIVATE-hub".into()))
+                .unwrap();
+        });
+        start.wait();
+        site.mutate_console_settings(|settings| {
+            settings.get_started_hidden = true;
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+    });
+    expected.secret_generation = site.snapshot().unwrap().secret_generation;
+    assert_eq!(
+        site.with_private(|_, values| values.hugging_face_token.clone())
+            .unwrap()
+            .as_deref(),
+        Some("PRIVATE-hub")
+    );
+    expected.console_settings = Some(ConsoleSettings {
+        get_started_hidden: true,
+    });
+    assert_eq!(site.snapshot().unwrap(), expected);
+    assert_eq!(crate::validation::decode_site(&path).unwrap(), expected);
+    assert_eq!(node_views(&expected), views_before);
+    assert_eq!(observed.load(Ordering::SeqCst), 0);
+    assert!(listener.notified().now_or_never().is_none());
+}
+
+#[test]
+fn invalid_private_hugging_face_token_blocks_acceptance_without_disclosing_it() {
+    let directory = dotcore_domain::test_support::canonical_tempdir().unwrap();
+    let path = directory.path().join("site.yaml");
+    let site = valid_site();
+    crate::test_support::write_site(&path, &site);
+    let repository =
+        SiteRepository::load(&path, crate::test_support::site_declaration_rules()).unwrap();
+    let error = repository
+        .update_hugging_face_token(Some("PRIVATE-invalid\r\n".into()))
+        .expect_err("invalid token");
+    assert_eq!(repository.snapshot().unwrap(), site);
+    assert!(!format!("{error:#?}").contains("PRIVATE"));
+    assert!(error.to_string().contains("Hugging Face"));
+}
+
+#[test]
 fn console_settings_persist_alone_without_waking_controllers_or_node_views() {
     let directory = test_directory();
     let path = directory.join("site.yaml");
@@ -1207,6 +1255,203 @@ fn console_settings_persist_alone_without_waking_controllers_or_node_views() {
         "console settings must not wake a controller"
     );
     fs::remove_dir_all(directory).expect("fixture cleanup");
+}
+
+#[test]
+fn accepted_configuration_is_safe_to_encode_after_every_owner_write() {
+    use crate::private_site::tests::{all_secrets, assert_ordinary};
+    use model_deployment_snapshot::Source;
+
+    let directory = test_directory();
+    let path = directory.join("site.yaml");
+    crate::test_support::write_site(&path, &valid_site());
+    let (site, faults) = SiteRepository::load_with_write_faults_for_test(&path).unwrap();
+    let (fixture, secrets) = all_secrets();
+    site.update_hugging_face_token(secrets.hugging_face_token.clone())
+        .unwrap();
+    assert_ordinary(&site.snapshot().unwrap());
+
+    for (mut declaration, private) in fixture.model_deployments.into_iter().zip(&secrets.models) {
+        let id = private.deployment_id.as_str();
+        if let Some(Source::Local(source)) = declaration
+            .snapshot
+            .as_mut()
+            .and_then(|s| s.source.as_mut())
+        {
+            let mut placed = model_deployment(id, "model");
+            let Some(Source::Local(local)) = placed.snapshot.as_mut().unwrap().source.as_mut()
+            else {
+                unreachable!()
+            };
+            local.engine_parameter_schema = source.engine_parameter_schema.take();
+            local.engine_parameter_values = source.engine_parameter_values.take();
+            local.private_profile_default_ids =
+                std::mem::take(&mut source.private_profile_default_ids);
+            local.desired_launch_plan = source.desired_launch_plan.take();
+            declaration = placed;
+        }
+        site.mutate_model_configuration(Some((id, Some(private.clone()))), |tx| {
+            tx.deployments.push(declaration.clone());
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        assert_ordinary(&site.snapshot().unwrap());
+        assert_eq!(
+            site.model_secrets(&declaration).unwrap().as_ref(),
+            Some(private)
+        );
+    }
+
+    for (app, private) in fixture
+        .application_deployments
+        .into_iter()
+        .zip(&secrets.applications)
+    {
+        let mut declaration = route_bound_application(&app.application_deployment_id);
+        declaration.inference_route_id = None;
+        let snapshot = declaration.snapshot.as_mut().unwrap();
+        let source = app.snapshot.unwrap();
+        snapshot.graph = source.graph;
+        snapshot.parameter_values = source.parameter_values;
+        site.create_application(private.clone(), |apps| {
+            apps.push(declaration.clone());
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        assert_ordinary(&site.snapshot().unwrap());
+        assert_eq!(
+            site.application_secrets(&declaration).unwrap().as_ref(),
+            Some(private)
+        );
+    }
+
+    let before = site.snapshot().unwrap();
+    faults.push(SiteWriteFault::Storage);
+    assert!(
+        site.update_hugging_face_token(Some("PRIVATE-replacement".into()))
+            .is_err()
+    );
+    let accepted = site.snapshot().unwrap();
+    assert_ne!(accepted.secret_generation, before.secret_generation);
+    assert_eq!(crate::private_site::load(&path).unwrap().0, before);
+    assert_ordinary(&accepted);
+    site.update_hugging_face_token(None).unwrap();
+    let reloaded =
+        SiteRepository::load(&path, crate::test_support::site_declaration_rules()).unwrap();
+    assert_ordinary(&reloaded.snapshot().unwrap());
+    for declaration in &accepted.model_deployments {
+        let private = reloaded.model_secrets(declaration).unwrap().unwrap();
+        assert!(secrets.models.contains(&private));
+    }
+    for declaration in &accepted.application_deployments {
+        let private = reloaded.application_secrets(declaration).unwrap().unwrap();
+        assert!(secrets.applications.contains(&private));
+    }
+    reloaded
+        .mutate_model_deployments(|tx| {
+            tx.deployments.clear();
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+    let (_, retained) = crate::private_site::load(&path).unwrap();
+    assert_eq!(retained.applications, secrets.applications);
+    assert!(retained.models.is_empty());
+    reloaded
+        .mutate_application_deployments(|apps| {
+            apps.clear();
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+    assert_eq!(reloaded.snapshot().unwrap(), valid_site());
+    assert!(!path.with_file_name("secrets.yaml").exists());
+    fs::remove_dir_all(directory).expect("fixture cleanup");
+}
+
+#[test]
+fn dirty_secrets_survive_repeated_failures_membership_rollback_and_unrelated_writes() {
+    let directory = dotcore_domain::test_support::canonical_tempdir().unwrap();
+    let path = directory.path().join("site.yaml");
+    let mut original = valid_site();
+    original
+        .model_deployments
+        .push(crate::test_support::upstream_model_deployment("provider"));
+    crate::test_support::write_site(&path, &original);
+    let (site, faults) = SiteRepository::load_with_write_faults_for_test(&path).unwrap();
+    let reopen = || crate::validation::decode_site(&path).unwrap();
+    let change = |value: &str| {
+        let revision = crate::private_site::new_revision().unwrap();
+        let record = dotcore_proto::dotcore::site::manager::v1::ModelSecrets {
+            deployment_id: "provider".into(),
+            upstream: Some(
+                dotcore_proto::dotcore::site::manager::v1::UpstreamCredentials {
+                    revision: revision.clone(),
+                    api_key: Some(value.into()),
+                    ..Default::default()
+                },
+            ),
+            ..Default::default()
+        };
+        site.mutate_model_configuration(Some(("provider", Some(record))), |transaction| {
+            let configuration = transaction.deployments[0]
+                .upstream_desired_configuration
+                .as_mut()
+                .unwrap();
+            configuration.has_api_key = true;
+            configuration.credential_revision = revision;
+            Ok::<_, std::convert::Infallible>(())
+        })
+    };
+    for value in ["PRIVATE-failed", "PRIVATE-next"] {
+        faults.push(SiteWriteFault::Storage);
+        assert!(change(value).is_err());
+        assert!(site.is_dirty());
+        let snapshot = site.snapshot().unwrap();
+        assert!(!yaml::to_string(&snapshot).unwrap().contains("PRIVATE"));
+        assert_eq!(
+            site.model_secrets(&snapshot.model_deployments[0])
+                .unwrap()
+                .unwrap()
+                .upstream
+                .unwrap()
+                .api_key
+                .as_deref(),
+            Some(value)
+        );
+        assert_eq!(reopen(), original);
+    }
+
+    let accepted = site.snapshot().unwrap();
+    faults.push(SiteWriteFault::Uncertain);
+    let rejected = site.mutate_membership(
+        |transaction| {
+            transaction.nodes[0].display_name = "Rejected".into();
+            Ok::<_, std::convert::Infallible>(())
+        },
+        |_| panic!("unconfirmed membership accepted"),
+    );
+    assert!(rejected.is_err());
+    assert_eq!(site.snapshot().unwrap(), accepted);
+    assert_eq!(reopen(), accepted);
+    assert!(!site.is_dirty());
+
+    faults.push(SiteWriteFault::Uncertain);
+    assert!(change("PRIVATE-visible").is_err());
+    let visible = reopen();
+    assert_eq!(visible, site.snapshot().unwrap());
+    faults.push(SiteWriteFault::Storage);
+    assert!(change("PRIVATE-new").is_err());
+    assert_eq!(reopen(), visible);
+    site.mutate_console_settings(|settings| {
+        settings.get_started_hidden = true;
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .unwrap();
+    assert_eq!(reopen(), site.snapshot().unwrap());
+    assert!(!site.is_dirty());
+    let private = fs::read_to_string(directory.path().join("secrets.yaml")).unwrap();
+    assert!(private.contains("PRIVATE-new"));
+    assert!(!private.contains("PRIVATE-visible"));
+    assert!(!fs::read_to_string(path).unwrap().contains("PRIVATE"));
 }
 
 #[test]
@@ -1355,6 +1600,59 @@ fn application_assignment_growth_past_the_wire_limit_is_rejected_before_acceptan
     assert_eq!(site.snapshot().expect("accepted memory"), original);
     assert_eq!(fs::read(&path).expect("site.yaml"), before);
     assert_eq!(notifications.load(Ordering::SeqCst), 0);
+    fs::remove_dir_all(directory).expect("fixture cleanup");
+}
+
+#[test]
+fn private_arguments_count_toward_the_hosting_nodes_wire_limit() {
+    use dotcore_proto::dotcore::{
+        model::{
+            private::v1::ModelLaunchInputs,
+            v1::{PortableModelLaunchArgumentToken, portable_model_launch_argument_token::Value},
+        },
+        site::manager::v1::ModelSecrets,
+    };
+    let directory = test_directory();
+    let path = directory.join("site.yaml");
+    let original = node_site();
+    crate::test_support::write_site(&path, &original);
+    let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules()).unwrap();
+    let mut model = node_deployment("deployment", 0);
+    let Some(model_deployment_snapshot::Source::Local(local)) =
+        model.snapshot.as_mut().unwrap().source.as_mut()
+    else {
+        panic!("local fixture")
+    };
+    local
+        .desired_launch_plan
+        .get_or_insert_default()
+        .arguments
+        .push(PortableModelLaunchArgumentToken {
+            value: Some(Value::CustomArgumentIndex(0)),
+        });
+    let private = ModelSecrets {
+        deployment_id: "deployment".into(),
+        launch_inputs: Some(ModelLaunchInputs {
+            custom_arguments: vec!["x".repeat(MAX_NODE_VIEW_BYTES)],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let result = site.mutate_model_configuration(Some(("deployment", Some(private))), |tx| {
+        tx.deployments.push(model);
+        Ok::<_, std::convert::Infallible>(())
+    });
+    assert!(matches!(
+        result,
+        Err(super::ScopedSiteMutationError::Repository(
+            SiteRepositoryError::NodeViewLimitExceeded { node_id }
+        )) if node_id == "worker-one"
+    ));
+    assert_eq!(site.snapshot().unwrap(), original);
+    assert_eq!(
+        crate::private_site::load(&path).unwrap(),
+        (original, Default::default())
+    );
     fs::remove_dir_all(directory).expect("fixture cleanup");
 }
 
@@ -1542,6 +1840,7 @@ fn owner_rule_rejection_fails_the_load_naming_the_cause_and_reset() {
     )
     .expect("desired site fixture");
     let rejecting = crate::validation::SiteDeclarationRules {
+        validate_application_credentials: |_, _| true,
         validate_local_model_declaration: |_| {
             Err(dotcore_catalog::CatalogError::Invalid(anyhow::anyhow!(
                 "artifact selection retains no preparation policy"
@@ -1658,7 +1957,7 @@ fn accept_exposure(
     deployment: ModelDeploymentDeclaration,
     route: Option<InferenceRoute>,
 ) -> Result<(), SiteRepositoryError> {
-    site.accept_model_deployment_exposure(deployment, |transaction| {
+    site.accept_model_deployment_exposure(deployment, None, |transaction| {
         transaction.routes.extend(route);
         Ok::<(), std::convert::Infallible>(())
     })

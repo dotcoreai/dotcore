@@ -8,15 +8,21 @@ import type { SiteClient } from "./site-client";
 const {
   createClient,
   createGrpcWebTransport,
+  generatedGetHuggingFaceTokenStatus,
+  generatedUpdateHuggingFaceToken,
   generatedListConfiguredExecutionTargets,
   generatedUpdateConsoleSettings,
 } = vi.hoisted(() => {
+  const generatedGetHuggingFaceTokenStatus = vi.fn();
+  const generatedUpdateHuggingFaceToken = vi.fn();
   const generatedListConfiguredExecutionTargets = vi.fn();
   const generatedUpdateConsoleSettings = vi.fn();
   const createGrpcWebTransport = vi.fn(() => ({}) as never);
   const createClient = vi.fn((...args: unknown[]) => {
     void args;
     return {
+      getHuggingFaceTokenStatus: generatedGetHuggingFaceTokenStatus,
+      updateHuggingFaceToken: generatedUpdateHuggingFaceToken,
       listConfiguredExecutionTargets: generatedListConfiguredExecutionTargets,
       updateConsoleSettings: generatedUpdateConsoleSettings,
     } as never;
@@ -25,6 +31,8 @@ const {
   return {
     createClient,
     createGrpcWebTransport,
+    generatedGetHuggingFaceTokenStatus,
+    generatedUpdateHuggingFaceToken,
     generatedListConfiguredExecutionTargets,
     generatedUpdateConsoleSettings,
   };
@@ -76,7 +84,10 @@ describe("Site client endpoint resolution", () => {
 
   it("exposes only public site management methods to browser callers", async () => {
     expectTypeOf<keyof SiteClient>().toEqualTypeOf<
-      "listConfiguredExecutionTargets" | "updateConsoleSettings"
+      | "getHuggingFaceTokenStatus"
+      | "listConfiguredExecutionTargets"
+      | "updateConsoleSettings"
+      | "updateHuggingFaceToken"
     >();
 
     const { createSiteClient } = await import("./site-client");
@@ -97,5 +108,17 @@ describe("Site client endpoint resolution", () => {
     const request = { settings: { getStartedHidden: true } };
     await createSiteClient().updateConsoleSettings(request);
     expect(generatedUpdateConsoleSettings).toHaveBeenCalledWith(request, undefined);
+  });
+
+  it("forwards the public token status and update calls through the generated service", async () => {
+    const { createSiteClient } = await import("./site-client");
+    const siteClient = createSiteClient();
+    const options = { signal: new AbortController().signal };
+    const request = { operation: { case: "set", value: "hf_synthetic_client_token" } } as const;
+    await siteClient.getHuggingFaceTokenStatus({}, options);
+    await siteClient.updateHuggingFaceToken(request, options);
+
+    expect(generatedGetHuggingFaceTokenStatus).toHaveBeenCalledExactlyOnceWith({}, options);
+    expect(generatedUpdateHuggingFaceToken).toHaveBeenCalledExactlyOnceWith(request, options);
   });
 });

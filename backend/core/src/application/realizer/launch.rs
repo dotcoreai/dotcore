@@ -15,9 +15,10 @@ use dotcore_domain::deployment::secret::SecretValue;
 use dotcore_domain::valid_id;
 use dotcore_domain::{SiteNodeHost, SiteNodeId};
 use dotcore_proto::dotcore::{
+    application::private::v1::ApplicationSecretAttachment,
     application::v1::{
         ApplicationConfigurationAttachment, ApplicationDeploymentDeclaration,
-        ApplicationSecretAttachment, ApplicationStorageAttachment, ApplicationStorageChoice,
+        ApplicationStorageAttachment, ApplicationStorageChoice,
     },
     catalog::v1::{
         Application, ApplicationDependencyCondition, ApplicationGraph,
@@ -50,10 +51,11 @@ use crate::workload_storage::{deployment_storage, workload_storage};
 
 pub(in crate::application) fn workload_group_launch(
     desired: &ApplicationDeploymentDeclaration,
+    secrets: &[ApplicationSecretAttachment],
     publication_host: Ipv4Addr,
     inference_route_resolver: &dyn InferenceRouteResolver,
 ) -> Result<WorkloadGroupLaunch, ApplicationLifecycleError> {
-    let plan = LaunchPlan::compile(desired, publication_host)?;
+    let plan = LaunchPlan::compile(desired, secrets, publication_host)?;
     let route = plan.resolve_route(inference_route_resolver)?;
     let launch = plan.materialize(route.as_ref());
     if let Some(route) = route {
@@ -119,10 +121,11 @@ struct LaunchPlan {
 impl LaunchPlan {
     fn compile(
         desired: &ApplicationDeploymentDeclaration,
+        secrets: &[ApplicationSecretAttachment],
         publication_host: Ipv4Addr,
     ) -> Result<Self, ApplicationLifecycleError> {
         let declaration = ValidatedLaunchDeclaration::extract(desired)?;
-        let attachments = AttachmentIndexes::build(desired)?;
+        let attachments = AttachmentIndexes::build(desired, secrets)?;
         let storage_key = |placement| match placement {
             StoragePlacement::Deployment => Some(deployment_storage_key(desired)),
             StoragePlacement::Application => Some(declaration.application_id.to_owned()),
@@ -350,6 +353,7 @@ struct AttachmentIndexes {
 impl AttachmentIndexes {
     fn build(
         desired: &ApplicationDeploymentDeclaration,
+        secrets: &[ApplicationSecretAttachment],
     ) -> Result<Self, ApplicationLifecycleError> {
         let storage = desired
             .storage_attachments
@@ -379,8 +383,7 @@ impl AttachmentIndexes {
                 ))
             })
             .collect::<Result<BTreeMap<_, _>, ApplicationLifecycleError>>()?;
-        let secret = desired
-            .secret_attachments
+        let secret = secrets
             .iter()
             .map(|attachment| {
                 (
@@ -394,7 +397,7 @@ impl AttachmentIndexes {
             .collect::<BTreeMap<_, _>>();
         if storage.len() != desired.storage_attachments.len()
             || configuration_values.len() != desired.configuration_attachments.len()
-            || secret.len() != desired.secret_attachments.len()
+            || secret.len() != secrets.len()
         {
             return Err(configuration("Application attachment is duplicated"));
         }
@@ -711,7 +714,12 @@ fn resolved_enabled_parameters<'a>(
     graph: &'a ApplicationGraph,
     parameter_values: &[ParameterValue],
 ) -> Result<BTreeSet<&'a str>, ApplicationLifecycleError> {
-    enabled_parameters(graph, parameter_values).ok_or_else(|| {
+    dotcore_catalog::parameter_groups::retained_enabled_parameters(
+        &graph.parameters,
+        &graph.parameter_groups,
+        parameter_values,
+    )
+    .ok_or_else(|| {
         configuration("Application parameter values do not match the enabled parameters")
     })
 }

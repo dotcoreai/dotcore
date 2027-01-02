@@ -33,10 +33,7 @@ use futures_util::{StreamExt, future::BoxFuture, stream::BoxStream};
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
-use tonic::{
-    Status,
-    transport::{Channel, Endpoint},
-};
+use tonic::{Status, transport::Channel};
 use tracing::{debug, error, info, warn};
 
 use super::{
@@ -827,7 +824,41 @@ impl NodeControlObservations {
     }
 
     fn set_connected(&self, connected: bool) {
+        if connected {
+            self.shared.answers.send_replace(None);
+        }
         self.shared.connected.send_replace(connected);
+    }
+
+    /// A node installs the first view immediately after sending its observation. The manager
+    /// does not recognize its incarnation until it accepts that observation.
+    pub(super) async fn wait_for_registration(&self) -> Result<watch::Receiver<bool>, Status> {
+        let mut answers = self.shared.answers.subscribe();
+        let mut connected = self.shared.connected.subscribe();
+        loop {
+            if !*connected.borrow_and_update() {
+                return Err(Status::unavailable("node control stream disconnected"));
+            }
+            if let Some(answer) = *answers.borrow_and_update() {
+                return if answer.rejection.is_none() {
+                    Ok(connected)
+                } else {
+                    Err(Status::permission_denied("node registration rejected"))
+                };
+            }
+            tokio::select! {
+                _ = answers.changed() => {}
+                _ = connected.changed() => {}
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn registered_for_test() -> Self {
+        let observations = Self::new();
+        observations.set_connected(true);
+        observations.answer(1, None);
+        observations
     }
 
     /// The latest observation the stream sends next.
@@ -895,9 +926,9 @@ pub struct ManagerNodeControlClient {
 }
 
 impl ManagerNodeControlClient {
-    pub fn new(endpoint: Endpoint) -> Self {
+    pub fn new(channel: Channel) -> Self {
         Self {
-            client: NodeControlServiceClient::new(endpoint.connect_lazy()),
+            client: NodeControlServiceClient::new(channel),
         }
     }
 }

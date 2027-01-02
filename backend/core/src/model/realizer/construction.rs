@@ -63,7 +63,16 @@ fn build_realizer(
         ));
     }
     validate_runtime_inputs(&site, &runtimes, &observations)?;
-    let artifacts = ArtifactManager::new(artifact_cache_path, dependencies.artifacts.oci_preparer)?
+    let build_cache = || dotcore_artifact::ModelArtifactCache::new(artifact_cache_path);
+    #[cfg(feature = "test-support")]
+    let build_cache = || {
+        dependencies
+            .artifacts
+            .model_cache
+            .map_or_else(build_cache, Ok)
+    };
+    let model_cache = build_cache()?;
+    let artifacts = ArtifactManager::from_parts(model_cache, dependencies.artifacts.oci_preparer)
         .with_nix_sources(dependencies.artifacts.nix);
     let missing = missing_current_records(
         &site,
@@ -108,6 +117,7 @@ fn build_realizer(
                 crate::model::realizer::preparation::PreparationCoordinator::from_deployments(
                     &site.model_deployments,
                 )?,
+            downloads: dependencies.artifacts.downloads,
             observer_started: std::sync::Mutex::new(false),
             wakeup,
             artifacts,
@@ -358,8 +368,13 @@ impl ModelRealizer {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct ArtifactDependencies {
+    pub(crate) downloads: super::DownloadCredentials,
+
+    #[cfg(feature = "test-support")]
+    pub(crate) model_cache: Option<dotcore_artifact::ModelArtifactCache>,
     pub(crate) oci_preparer: Option<Arc<dyn OciImagePreparer>>,
 
     /// Development source this node pins and builds development-source Nix engine artifacts from.

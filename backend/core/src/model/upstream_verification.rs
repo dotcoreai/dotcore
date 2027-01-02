@@ -385,25 +385,6 @@ pub(crate) struct VerificationTarget {
 }
 
 impl VerificationTarget {
-    /// The verification target of an upstream `deployment`.
-    pub(crate) fn of_deployment(
-        deployment: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
-    ) -> Result<Self, &'static str> {
-        use dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source;
-        let snapshot = deployment
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.source.as_ref());
-        let Some(Source::Upstream(_)) = snapshot else {
-            return Err("deployment is not upstream");
-        };
-        let desired = deployment
-            .upstream_desired_configuration
-            .as_ref()
-            .ok_or("upstream deployment has no desired configuration")?;
-        Self::of_configuration(desired)
-    }
-
     /// The verification target of an upstream `configuration`.
     pub(crate) fn of_configuration(
         configuration: &UpstreamModelDesiredConfiguration,

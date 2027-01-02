@@ -132,7 +132,11 @@ export function DeploymentModelInspector({
               />
             ) : null}
             {screen === "configuration" && model ? (
-              <ResolvedDeploymentDetails secrets={secrets} snapshot={model} />
+              <ResolvedDeploymentDetails
+                customArguments={deployment.customArgumentPreview}
+                secrets={secrets}
+                snapshot={model}
+              />
             ) : null}
           </div>
         }

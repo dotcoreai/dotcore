@@ -26,9 +26,7 @@ use crate::{
         storage::{StateFile, acquire_lock, read_stored},
         validate_encoded_size, validate_envelope,
     },
-    validation::{
-        SiteDeclarationRules, decode_site, reject_insecure_credential_file, validate_site,
-    },
+    validation::SiteDeclarationRules,
 };
 pub use memory::InMemoryCurrentState;
 
@@ -61,9 +59,7 @@ impl FileCurrentState {
         })?;
         let path = parent.join(STATE_FILE);
         let lock = acquire_lock(&path)?;
-        let site = decode_site(site_yaml).map_err(StoreError::SiteInput)?;
-        validate_site(&site, rules).map_err(StoreError::SiteInput)?;
-        reject_insecure_credential_file(site_yaml, &site).map_err(StoreError::SiteInput)?;
+        let site = crate::private_site::recover(site_yaml, rules).map_err(StoreError::SiteInput)?;
         let mut state = match read_state(&path, &site.site_id)? {
             Some(state) => state,
             None => new_envelope(site.site_id.clone())?,

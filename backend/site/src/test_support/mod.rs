@@ -17,9 +17,55 @@ pub mod private_tls;
 use crate::store::{CurrentStateStore, StoreError, StoredCurrentState};
 use crate::validation::SiteDeclarationRules;
 
+/// Publishes a synthetic site through the manager's storage boundary, without owner validation.
+/// This also lets fixtures exercise loading malformed declarations without writing inline secrets.
+pub fn write_site(path: &std::path::Path, site: &dotcore_proto::dotcore::site::v1::Site) {
+    write_site_pair(path, site, None)
+}
+
+/// Reads synthetic credentials from the version selected by an ordinary test site.
+pub fn read_site_pair(
+    path: &std::path::Path,
+) -> (
+    dotcore_proto::dotcore::site::v1::Site,
+    dotcore_proto::dotcore::site::manager::v1::SiteSecrets,
+) {
+    crate::private_site::load(path).expect("load test site")
+}
+
+/// Publishes paired fixture inputs. With no replacement the existing owners keep their values.
+pub fn write_site_pair(
+    path: &std::path::Path,
+    site: &dotcore_proto::dotcore::site::v1::Site,
+    replacement: Option<dotcore_proto::dotcore::site::manager::v1::SiteSecrets>,
+) {
+    if !path.exists() {
+        let initial = dotcore_proto::dotcore::site::v1::Site {
+            site_id: site.site_id.clone(),
+            ..Default::default()
+        };
+        std::fs::write(
+            path,
+            crate::private_site::initial_yaml(&initial).expect("initial site"),
+        )
+        .expect("create site");
+    }
+    let (_, previous) = crate::private_site::load(path).expect("load fixture");
+    let secrets = replacement.unwrap_or_else(|| crate::private_site::retained(site, &previous));
+    let mut site = site.clone();
+    crate::private_site::select(&mut site, &previous, &secrets).expect("select fixture");
+    crate::private_site::publish(
+        path,
+        &site,
+        &secrets,
+        &crate::persistence::AtomicSiteFileWriter,
+    )
+    .expect("publish site fixture");
+}
 /// Owner rules that accept every local model deployment declaration.
 pub fn site_declaration_rules() -> SiteDeclarationRules {
     SiteDeclarationRules {
+        validate_application_credentials: |_, _| true,
         validate_local_model_declaration: |_| Ok(()),
     }
 }
@@ -103,9 +149,8 @@ pub fn upstream_model_deployment(
         model::v1::{
             ModelDeploymentDeclaration, ModelDeploymentDesiredState,
             ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot,
-            OpenAiCompatibleEndpointConfiguration, UpstreamModelDeploymentSnapshot,
-            UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
-            model_deployment_snapshot::Source,
+            StoredUpstreamConfiguration, StoredUpstreamEndpoint, UpstreamModelDeploymentSnapshot,
+            UpstreamModelInputCapabilities, model_deployment_snapshot::Source,
         },
     };
 
@@ -121,17 +166,18 @@ pub fn upstream_model_deployment(
             })),
         }),
         desired_state: ModelDeploymentDesiredState::Present as i32,
-        upstream_desired_configuration: Some(UpstreamModelDesiredConfiguration {
+        upstream_desired_configuration: Some(StoredUpstreamConfiguration {
             upstream_model_id: "remote".to_owned(),
-            api_key: "key".to_owned(),
+            has_api_key: false,
+            credential_revision: "a".repeat(32),
             input_capabilities: Some(UpstreamModelInputCapabilities {
                 supports_text: true,
                 supports_image: false,
             }),
-            endpoint: Some(OpenAiCompatibleEndpointConfiguration {
+            endpoint: Some(StoredUpstreamEndpoint {
                 base_url: "https://endpoint.example/v1".to_owned(),
                 allow_insecure_http: false,
-                tailcat_address: String::new(),
+                shared: false,
             }),
             boundary: Some(UpstreamModelBoundary {
                 locality: UpstreamModelLocality::PublicExternal as i32,

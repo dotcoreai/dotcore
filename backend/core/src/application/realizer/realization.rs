@@ -10,10 +10,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use dotcore_proto::dotcore::{
     application::v1::ApplicationDeploymentDeclaration, site::store::v1::NodeApplicationRealization,
 };
-use dotcore_site::{
-    repository::ApplicationSiteSnapshot,
-    view::fencing::{ActionAssignment, ManagerSession},
-};
+use dotcore_site::{repository::ApplicationSiteSnapshot, view::fencing::ManagerSession};
 use tokio::sync::Notify;
 
 use super::ApplicationLifecycleError;
@@ -38,7 +35,8 @@ pub(crate) struct ApplicationRealizationSnapshot {
     pub(crate) site: ApplicationSiteSnapshot,
 
     /// Action identity of each assigned deployment, keyed by deployment identity.
-    pub(crate) assignments: BTreeMap<String, ActionAssignment>,
+    pub(crate) assignments:
+        BTreeMap<String, dotcore_proto::dotcore::application::private::v1::ApplicationAssignment>,
 
     /// Installed node view the assignments came from; absent while no view is installed.
     pub(crate) view: Option<RealizedView>,

@@ -335,6 +335,18 @@ impl ProjectedTestInput {
 }
 
 impl ModelRealizationInput for ProjectedTestInput {
+    fn assignment(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<dotcore_proto::dotcore::model::private::v1::ModelAssignment, SiteRepositoryError>
+    {
+        Ok(
+            dotcore_proto::dotcore::model::private::v1::ModelAssignment {
+                declaration: Some(declaration.clone()),
+                ..Default::default()
+            },
+        )
+    }
     fn declaration_snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
         Ok(self.snapshot.lock().expect("projected snapshot").clone())
     }

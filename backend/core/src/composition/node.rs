@@ -108,6 +108,7 @@ pub(super) struct NodeTransports {
     /// Carries the node's control stream: observations, status and view acknowledgements up,
     /// desired views down.
     pub(super) control: Arc<dyn NodeControlTransport>,
+    pub(super) downloads: dotcore_site::node::download::ModelDownloadTransport,
 
     /// Streams the node's metric buckets to the site manager.
     pub(super) metrics: Arc<dyn MetricBucketTransport>,
@@ -256,10 +257,18 @@ pub(super) async fn compose_node(
     let fixed_pins = FixedLaunchPins {
         store_paths: inputs.settings.fixed_store_paths(),
     };
+    let downloads = transports.downloads.bind(
+        runtime.accepted_view.clone(),
+        observation.control.clone(),
+        timing.private,
+    );
     let (model, observation) = node_model_for(
         &inputs.installed_targets,
         observation,
         NodeModelSources {
+            downloads,
+            #[cfg(feature = "test-support")]
+            model_cache: inputs.settings.overrides.model_cache.clone(),
             node_id: inputs.node_id.clone(),
             state: runtime.state.clone(),
             projected_input: runtime.installer.projected_input(),
@@ -370,6 +379,9 @@ struct NodeRuntime {
 
 /// What the node's model realizer and the status and log readers serving it are composed from.
 struct NodeModelSources {
+    #[cfg(feature = "test-support")]
+    model_cache: Option<dotcore_artifact::ModelArtifactCache>,
+    downloads: dotcore_site::node::download::NodeModelDownloads,
     node_id: String,
     state: FileNodeState,
 
@@ -579,6 +591,11 @@ async fn node_model_for(
         crate::model::realizer::NodeViewModelInput::new(sources.projected_input.clone());
     let composition = crate::model::realizer::ModelControllerDependencies {
         artifacts: crate::model::realizer::ArtifactDependencies {
+            #[cfg(feature = "test-support")]
+            model_cache: sources.model_cache,
+            downloads: crate::model::realizer::DownloadCredentials::Site(Arc::new(
+                sources.downloads,
+            )),
             oci_preparer: super::controllers::oci_preparer_for(
                 installed_targets,
                 dotcore_artifact::DockerOciClient::connect,

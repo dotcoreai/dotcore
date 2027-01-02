@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use dotcore_catalog::parameter_groups::retained_enabled_parameters;
+use dotcore_catalog::{parameter_groups, typed_parameters::is_secret};
 use dotcore_proto::dotcore::catalog::v1::{
     ApplicationConfigurationBinding, ApplicationGraph, ApplicationSecretBinding, ParameterValue,
     application_configuration_binding, application_secret_binding,
@@ -19,7 +19,24 @@ pub(super) fn enabled_parameters<'a>(
     graph: &'a ApplicationGraph,
     parameter_values: &[ParameterValue],
 ) -> Option<BTreeSet<&'a str>> {
-    retained_enabled_parameters(&graph.parameters, &graph.parameter_groups, parameter_values)
+    let enabled = parameter_groups::enabled_parameters(
+        &graph.parameters,
+        &graph.parameter_groups,
+        parameter_values,
+    )?;
+    let public = graph
+        .parameters
+        .iter()
+        .filter(|p| !is_secret(p) && enabled.contains(p.parameter_id.as_str()))
+        .map(|p| p.parameter_id.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut retained = BTreeSet::new();
+    for value in parameter_values {
+        if value.value.is_none() || !retained.insert(value.parameter_id.as_str()) {
+            return None;
+        }
+    }
+    (retained == public).then_some(enabled)
 }
 
 /// Returns whether a configuration binding reaches its service: always, unless a disabled

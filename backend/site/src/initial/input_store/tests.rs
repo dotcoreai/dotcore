@@ -739,6 +739,43 @@ fn concurrent_matching_initializations_are_one_idempotent_transaction() {
 }
 
 #[test]
+fn matching_initialization_preserves_the_hugging_face_token_but_replacement_refuses_it() {
+    let fixture = SiteRoot::new();
+    let root = fixture.root.join("site");
+    let inputs = initial_site_inputs();
+    let writer = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+    writer.create(&root, &inputs).unwrap();
+    let request = InitialSiteRequest::new(
+        [InitialInferenceRuntime::Simulated],
+        [InitialApplicationRuntime::Simulated],
+    );
+    let path = root.join(SITE_FILE);
+    let repository = crate::repository::SiteRepository::load(
+        &path,
+        crate::test_support::site_declaration_rules(),
+    )
+    .unwrap();
+    repository
+        .update_hugging_face_token(Some("PRIVATE-hub".into()))
+        .unwrap();
+    let site = repository.snapshot().unwrap();
+
+    assert!(matches!(
+        writer.initialize(&root, &inputs, &request, false).unwrap(),
+        InitialSiteWriteOutcome::AlreadyInitialized(_)
+    ));
+    assert!(matches!(
+        writer.initialize(&root, &inputs, &request, true),
+        Err(InitialSiteWriteError::RetainedStateResetRequired)
+    ));
+    assert!(matches!(
+        writer.replace(&root, &inputs),
+        Err(InitialSiteWriteError::DeploymentDeclarations)
+    ));
+    assert_eq!(crate::validation::decode_site(&path).unwrap(), site);
+}
+
+#[test]
 fn matching_initialization_preserves_api_keys_but_replacement_refuses_them() {
     let fixture = SiteRoot::new();
     let root = fixture.root.join("site");
@@ -1023,6 +1060,29 @@ fn replacement_names_the_schema_mismatch_and_the_reset_for_an_outdated_site_yaml
         fs::read_to_string(&site_path).expect("preserved site YAML"),
         outdated
     );
+}
+
+#[test]
+fn replacement_preserves_schema_mismatch_without_inline_values_on_a_populated_site() {
+    let fixture = SiteRoot::new();
+    let root = fixture.root.join("site");
+    let writer = InitialSiteInputWriter::new(SiteInputBundleValidator::for_test());
+    writer.create(&root, &initial_site_inputs()).unwrap();
+    let path = root.join(SITE_FILE);
+    let site = fs::read_to_string(&path).unwrap();
+    let outdated = format!(
+        "{site}secretGeneration: selected\nhuggingFaceToken: PRIVATE-inline\napplicationDeployments:\n- applicationDeploymentId: app-test\n  snapshot:\n    serviceSelections:\n    - serviceName: web\n      preparationPolicy: PRIVATE-obsolete\n"
+    );
+    fs::write(&path, &outdated).unwrap();
+
+    let error = writer.replace(&root, &initial_site_inputs()).unwrap_err();
+    assert!(matches!(
+        error,
+        InitialSiteWriteError::DeploymentInspection(SiteRepositoryError::SchemaMismatch(_))
+    ));
+    assert!(error.to_string().contains("reset the site"));
+    assert!(!format!("{error:#?} {error}").contains("PRIVATE"));
+    assert_eq!(fs::read_to_string(path).unwrap(), outdated);
 }
 
 #[test]

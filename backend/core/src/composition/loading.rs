@@ -21,7 +21,17 @@ use super::CompositionError;
 
 /// Returns the owners' rules every declaration in the desired site must satisfy.
 pub fn site_rules() -> SiteDeclarationRules {
-    crate::model::site_declaration_rules()
+    SiteDeclarationRules {
+        validate_local_model_declaration: crate::model::validate_node_resolved_declaration,
+        validate_application_credentials: |app, private| {
+            crate::application::repository::validate_secret_attachments(
+                app,
+                &private.parameters,
+                &private.attachments,
+            )
+            .is_ok()
+        },
+    }
 }
 
 /// Returns the engine rules every catalog declaration must satisfy.

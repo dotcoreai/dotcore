@@ -118,6 +118,16 @@ const ADAPTER_OWNED_SHORT_ALIASES: [&str; 2] = ["-sc", "-cc"];
 pub(crate) fn translate(
     snapshot: &ResolvedLocalModelDeploymentSnapshot,
 ) -> Result<PortableModelLaunchPlan, VllmPlanError> {
+    let mut plan = translate_with_custom(snapshot, &[])?;
+    plan.arguments
+        .extend(crate::model::engine::resolved_launch::retained_custom_arguments(snapshot));
+    Ok(plan)
+}
+
+pub(crate) fn translate_with_custom(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+    custom: &[String],
+) -> Result<PortableModelLaunchPlan, VllmPlanError> {
     let state = resolved_state(snapshot)?;
     let fixed = state
         .fixed_settings
@@ -354,8 +364,10 @@ pub(crate) fn translate(
         }
     }
 
-    validate_custom_argument_tokens(&snapshot.custom_argument_tokens)?;
-    arguments.extend(literals_from(&snapshot.custom_argument_tokens));
+    validate_custom_argument_tokens(custom)?;
+    arguments.extend(crate::model::engine::resolved_launch::custom_references(
+        custom.len(),
+    ));
     Ok(PortableModelLaunchPlan {
         arguments,
         format_version: PLAN_FORMAT_VERSION,
@@ -749,10 +761,6 @@ fn auxiliary_binding(binding_id: &str, artifact_id: &str) -> PortableModelArtifa
 
 fn literals<const N: usize>(values: [&str; N]) -> Vec<PortableModelLaunchArgumentToken> {
     values.into_iter().map(literal).collect()
-}
-
-fn literals_from(values: &[String]) -> Vec<PortableModelLaunchArgumentToken> {
-    values.iter().map(|value| literal(value)).collect()
 }
 
 fn boolean_argument(flag: &str, enabled: bool) -> PortableModelLaunchArgumentToken {
@@ -1484,9 +1492,9 @@ mod tests {
                 validate_snapshot(&selected).expect("canonical DFlash snapshot");
 
                 let override_arg = "--speculative_config.model=example/draft".to_owned();
-                selected.custom_argument_tokens = vec![override_arg.clone()];
+                let custom = [override_arg.clone()];
                 assert!(matches!(
-                    translate(&selected),
+                    super::translate_with_custom(&selected,&custom),
                     Err(VllmPlanError::ConflictingCustomArgument(argument)) if argument == override_arg
                 ));
             }

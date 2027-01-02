@@ -7377,14 +7377,29 @@ fn site_validate_success_prints_only_the_exact_machine_readable_records() {
 #[test]
 fn site_commands_read_a_site_that_holds_deployments() {
     let fixture = TemporarySite::new();
-    let valid = "siteId: cli-test-site\ndeploymentIdentityAllocator: { suffixKey: 0123456789abcdef, nextSequence: '1' }\nnodes:\n- nodeId: cli-test-node\n  host: 127.0.0.2\n  displayName: CLI test node\n  siteManager: {}\nmodelDeployments:\n- modelDeploymentId: upstream-one\n  snapshot:\n    upstream:\n      upstreamModelTemplate:\n        upstreamModelTemplateId: openai-compatible\n        displayName: OpenAI-compatible\n        wireProtocol: UPSTREAM_WIRE_PROTOCOL_OPENAI_COMPATIBLE\n  desiredState: MODEL_DEPLOYMENT_DESIRED_STATE_PRESENT\n  lifecycleGeneration: '1'\n  lifecycleTransition: MODEL_DEPLOYMENT_LIFECYCLE_TRANSITION_CREATE\n  upstreamDesiredConfiguration:\n    upstreamModelId: hosted-private-model\n    apiKey: test-upstream-key\n    inputCapabilities:\n      supportsText: true\n      supportsImage: true\n    endpoint:\n      baseUrl: https://endpoint.example/v1\n      allowInsecureHttp: false\n    boundary:\n      locality: UPSTREAM_MODEL_LOCALITY_PUBLIC_EXTERNAL\n      trustDomain: endpoint.example\n      dataEgressClass: UPSTREAM_MODEL_DATA_EGRESS_CLASS_PUBLIC_INTERNET\n";
+    let valid = "siteId: cli-test-site\ndeploymentIdentityAllocator: { suffixKey: 0123456789abcdef, nextSequence: '1' }\nnodes:\n- nodeId: cli-test-node\n  host: 127.0.0.2\n  displayName: CLI test node\n  siteManager: {}\nmodelDeployments:\n- modelDeploymentId: upstream-one\n  snapshot:\n    upstream:\n      upstreamModelTemplate:\n        upstreamModelTemplateId: openai-compatible\n        displayName: OpenAI-compatible\n        wireProtocol: UPSTREAM_WIRE_PROTOCOL_OPENAI_COMPATIBLE\n  desiredState: MODEL_DEPLOYMENT_DESIRED_STATE_PRESENT\n  lifecycleGeneration: '1'\n  lifecycleTransition: MODEL_DEPLOYMENT_LIFECYCLE_TRANSITION_CREATE\n  upstreamDesiredConfiguration:\n    upstreamModelId: hosted-private-model\n    hasApiKey: true\n    credentialRevision: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n    inputCapabilities:\n      supportsText: true\n      supportsImage: true\n    endpoint:\n      baseUrl: https://endpoint.example/v1\n      allowInsecureHttp: false\n    boundary:\n      locality: UPSTREAM_MODEL_LOCALITY_PUBLIC_EXTERNAL\n      trustDomain: endpoint.example\n      dataEgressClass: UPSTREAM_MODEL_DATA_EGRESS_CLASS_PUBLIC_INTERNET\n";
     let site_yaml = fixture.site_path().join("site.yaml");
-    std::fs::write(&site_yaml, valid).expect("Upstream site input");
-    std::fs::set_permissions(
-        &site_yaml,
-        std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    )
-    .expect("owner-only upstream site input");
+    let site = dotcore_proto::yaml::from_str(valid).expect("upstream declaration");
+    use dotcore_proto::dotcore::site::manager::v1::{
+        ModelSecrets, SiteSecrets, UpstreamCredentials,
+    };
+    let private = SiteSecrets {
+        models: vec![ModelSecrets {
+            deployment_id: "upstream-one".into(),
+            upstream: Some(UpstreamCredentials {
+                revision: "a".repeat(32),
+                api_key: Some("test-upstream-key".into()),
+                tailcat_address: None,
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    dotcore::testing::write_site_pair(&site_yaml, &site, Some(private.clone()));
+    let (site, stored) = dotcore::testing::read_site_pair(&site_yaml);
+    assert_eq!(stored, private);
+    let valid = std::fs::read_to_string(&site_yaml).expect("saved declaration");
+    assert!(!valid.contains("test-upstream-key"));
 
     let validated = dotc()
         .args(["site", "validate", "--site-dir"])
@@ -7448,6 +7463,10 @@ fn site_commands_read_a_site_that_holds_deployments() {
     assert_eq!(
         std::fs::read_to_string(&site_yaml).expect("preserved site input"),
         valid
+    );
+    assert_eq!(
+        dotcore::testing::read_site_pair(&site_yaml),
+        (site, private)
     );
 }
 
@@ -7636,6 +7655,26 @@ fn server_start_names_site_reset_for_an_unreadable_site_schema_or_state_layout()
         text(&schema.stderr),
         "server start failed: Backend composition desired site failure: site.yaml does not match the site schema of this build (unknown field `unknownSetting`, there are no fields); correct the named value or reset the site with `dotc site reset`\n"
     );
+
+    std::fs::write(
+        &site_path,
+        format!(
+            "{}\nsecretGeneration: selected\nhuggingFaceToken: PRIVATE-inline\n",
+            site.replace(
+                "applicationRuntime: { simulatedRuntime: {} }",
+                "applicationRuntime: { simulatedRuntime: { PRIVATE-obsolete: 1 } }",
+            )
+        ),
+    )
+    .expect("outdated populated site");
+    let mut start = manager_start_command(fixture.site_path(), "127.0.0.1:0");
+    start.arg("--verbose");
+    let output = output_with_timeout(start, Duration::from_secs(15)).expect("refuse startup");
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(stderr.contains("dotc site reset"), "{stderr}");
+    assert!(!stderr.contains("PRIVATE"), "{stderr}");
 
     std::fs::write(&site_path, site).expect("restore desired site");
     std::fs::write(fixture.site_path().join("state.pb"), b"owner state").expect("owner state");

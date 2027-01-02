@@ -1,7 +1,5 @@
 //! Composite model deployment exposure and route deletion integrity contracts.
 
-use std::fs;
-
 use dotcore::composition::SelectedModelService;
 use dotcore_catalog::OciArtifactPolicy;
 use dotcore_proto::dotcore::{
@@ -639,13 +637,9 @@ fn assert_teardown_blocked_by(error: &tonic::Status, route_name: &str) {
 }
 
 fn read_site(root: &std::path::Path) -> Site {
-    dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("desired site")
+    dotcore_site::validation::decode_site(&root.join("site.yaml")).expect("desired site")
 }
 
 fn write_site(root: &std::path::Path, site: &Site) {
-    fs::write(
-        root.join("site.yaml"),
-        dotcore_proto::yaml::to_string(site).expect("desired site YAML"),
-    )
-    .expect("desired site fixture");
+    dotcore::testing::write_site(&root.join("site.yaml"), site);
 }

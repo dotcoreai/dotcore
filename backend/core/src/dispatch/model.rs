@@ -56,7 +56,7 @@ impl RuntimeTargetMap {
 
     pub(crate) fn capture_operation(
         &self,
-        deployment: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        deployment: impl Into<dotcore_site::view::fencing::ActionAssignment>,
         attempt: LifecycleOperationAttempt,
     ) -> Result<LifecycleOperationToken, RuntimeTargetError> {
         self.action_authority

@@ -752,6 +752,10 @@ async fn manager_node_for(
             settings,
         },
         node::NodeTransports {
+            downloads: dotcore_site::node::download::ModelDownloadTransport::local(
+                node_id.clone(),
+                &node_views.control_streams,
+            ),
             control: Arc::new(InProcessNodeControlTransport::new(
                 inputs.site.site_id.clone(),
                 node_id,

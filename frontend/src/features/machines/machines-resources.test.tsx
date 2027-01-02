@@ -34,7 +34,7 @@ import {
   NodeObservationState,
 } from "@/gen/dotcore/site/v1/service_pb";
 import { hardwareSnapshotsPayload } from "@/test/fake-resource-watch";
-import { rejectConsoleSettingsUpdate } from "@/test/fake-site-client";
+import { fakeSiteClient } from "@/test/fake-site-client";
 import { expectResourceMarker } from "@/test/resource-marker";
 import { setupUser } from "@/test/user";
 import { getResourceColor } from "@/theme/resource-color";
@@ -411,7 +411,7 @@ function renderPage(
   read: Promise<void> = Promise.resolve(),
 ) {
   const client: MachinesSite = {
-    updateConsoleSettings: rejectConsoleSettingsUpdate,
+    ...fakeSiteClient(),
     listConfiguredExecutionTargets: vi.fn(() =>
       Promise.resolve(create(ListConfiguredExecutionTargetsResponseSchema)),
     ),

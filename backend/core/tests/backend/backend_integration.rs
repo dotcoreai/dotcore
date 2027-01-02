@@ -187,7 +187,8 @@ async fn simulated_download_progress_precedes_runtime_loading_through_management
 async fn node_startup_and_model_serving_continue_with_an_unreachable_docker_app_target() {
     let root = support::temporary_simulated_docker_fixture();
     let site_path = root.join("site.yaml");
-    let declared: Site = dotcore_proto::yaml::from_file(&site_path).expect("declared fixture site");
+    let declared: Site =
+        dotcore_site::validation::decode_site(&site_path).expect("declared fixture site");
     let docker = Arc::new(UnreachableDockerDaemon::default());
     let options = BackendOptions {
         timing: support::instant_startup_timing(),
@@ -263,7 +264,7 @@ async fn node_startup_and_model_serving_continue_with_an_unreachable_docker_app_
     .await
     .expect("the node reached for its Docker daemon");
     let started: Site =
-        dotcore_proto::yaml::from_file(&site_path).expect("site after node startup");
+        dotcore_site::validation::decode_site(&site_path).expect("site after node startup");
     assert_eq!(
         started.execution_targets, declared.execution_targets,
         "an unreachable Docker application target removes, re-parents or replaces no target"
@@ -659,7 +660,7 @@ async fn application_retains_its_creation_base_url_across_inference_listener_cha
     let first_launch = &first_launches[0];
     let site_path = root.join("site.yaml");
     let desired_before = fs::read(&site_path).expect("retained desired site");
-    let site: Site = dotcore_proto::yaml::from_file(&site_path).expect("Site node");
+    let site: Site = dotcore_site::validation::decode_site(&site_path).expect("Site node");
     let host = &site.nodes[0].host;
     let creation_base_url = format!("http://{host}:{first_port}/v1");
     assert_eq!(site.nodes[0].node_id, "fixture-node");
@@ -1190,7 +1191,8 @@ async fn application_remove_from_paused_is_idempotent_serialized_and_deletes_dat
         "Remove from paused must be accepted: {remove:?}"
     );
     wait_for_application_removal(&mut loader).await;
-    let site: Site = dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("final site");
+    let site: Site =
+        dotcore_site::validation::decode_site(&root.join("site.yaml")).expect("final site");
     let state = SiteCurrentState::decode(
         fs::read(root.join("state.pb"))
             .expect("final state")
@@ -1321,7 +1323,8 @@ async fn application_paused_snapshot_survives_catalog_removal_and_remove_never_s
         ApplicationLifecycleState::Stopping as i32
     );
     wait_for_application_removal(&mut restarted_client).await;
-    let site: Site = dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("final site");
+    let site: Site =
+        dotcore_site::validation::decode_site(&root.join("site.yaml")).expect("final site");
     let state = SiteCurrentState::decode(
         fs::read(root.join("state.pb"))
             .expect("final state")
@@ -2554,7 +2557,8 @@ async fn concurrent_pause_resume_and_unload_leave_teardown_as_the_only_durable_o
     );
     assert!(unload.is_ok(), "teardown must be accepted: {unload:?}");
     wait_for_deployment_removal_client(&mut loader).await;
-    let site: Site = dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("final site");
+    let site: Site =
+        dotcore_site::validation::decode_site(&root.join("site.yaml")).expect("final site");
     let state = SiteCurrentState::decode(
         fs::read(root.join("state.pb"))
             .expect("final state")
@@ -2798,8 +2802,8 @@ async fn route_input_application_without_a_link_reaches_ready_with_its_literal_f
     )
     .await;
 
-    let site: Site =
-        dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("retained desired site");
+    let site: Site = dotcore_site::validation::decode_site(&root.join("site.yaml"))
+        .expect("retained desired site");
     let launches = runtime.group_launches();
     assert_eq!(launches.len(), 1);
     let environment = exposed_environment(
@@ -3349,7 +3353,8 @@ fn assert_application_starting(deployment: &ApplicationDeployment) {
 }
 
 fn application_declaration(root: &Path, deployment_id: &str) -> ApplicationDeploymentDeclaration {
-    let site: Site = dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("desired site");
+    let site: Site =
+        dotcore_site::validation::decode_site(&root.join("site.yaml")).expect("desired site");
     site.application_deployments
         .into_iter()
         .find(|deployment| deployment.application_deployment_id == deployment_id)
@@ -3371,7 +3376,8 @@ fn application_current(root: &Path, deployment_id: &str) -> CurrentApplicationDe
 }
 
 fn application_declaration_count(root: &Path) -> usize {
-    let site: Site = dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("desired site");
+    let site: Site =
+        dotcore_site::validation::decode_site(&root.join("site.yaml")).expect("desired site");
     site.application_deployments.len()
 }
 
@@ -3521,7 +3527,7 @@ fn model_metadata_request(
 
 fn model_declaration(root: &std::path::Path, deployment_id: &str) -> ModelDeploymentDeclaration {
     let site: Site =
-        dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("declarative site");
+        dotcore_site::validation::decode_site(&root.join("site.yaml")).expect("declarative site");
     site.model_deployments
         .into_iter()
         .find(|deployment| deployment.model_deployment_id == deployment_id)
@@ -3996,7 +4002,7 @@ async fn model_metadata_update_persists_and_projects_through_service_reopen() {
     assert_eq!(renamed.model_deployment_name, "Model — renamed");
 
     let persisted: Site =
-        dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("persisted site");
+        dotcore_site::validation::decode_site(&root.join("site.yaml")).expect("persisted site");
     assert_eq!(
         persisted.model_deployments,
         vec![ModelDeploymentDeclaration {
@@ -4073,7 +4079,7 @@ async fn application_metadata_update_persists_and_projects_through_service_reope
     assert_eq!(renamed.application_deployment_name, "App — renamed");
 
     let persisted: Site =
-        dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("persisted site");
+        dotcore_site::validation::decode_site(&root.join("site.yaml")).expect("persisted site");
     assert_eq!(
         persisted.application_deployments,
         vec![ApplicationDeploymentDeclaration {
@@ -4611,7 +4617,7 @@ async fn interleaved_model_and_application_mutations_survive_canonical_site_rewr
         .deployment
         .expect("Application deployment");
 
-    let site: Site = dotcore_proto::yaml::from_file(&root.join("site.yaml"))
+    let site: Site = dotcore_site::validation::decode_site(&root.join("site.yaml"))
         .expect("canonical interleaved site");
     assert_eq!(site.model_deployments.len(), 1);
     assert_eq!(
@@ -4893,7 +4899,8 @@ async fn unload_retains_absent_snapshot_through_restart_and_catalog_removal() {
         unloading.state.expect("unloading state").status,
         ModelDeploymentStatus::Unloading as i32
     );
-    let retained: Site = dotcore_proto::yaml::from_file(&site_path).expect("retained desired site");
+    let retained: Site =
+        dotcore_site::validation::decode_site(&site_path).expect("retained desired site");
     let retained = retained
         .model_deployments
         .iter()
@@ -4915,7 +4922,7 @@ async fn unload_retains_absent_snapshot_through_restart_and_catalog_removal() {
     restarted.start_observer();
     wait_for_deployment_removal(&restarted).await;
     let complete: Site =
-        dotcore_proto::yaml::from_file(&site_path).expect("completed desired site");
+        dotcore_site::validation::decode_site(&site_path).expect("completed desired site");
     assert!(complete.model_deployments.is_empty());
     drop(restarted);
 }
@@ -5179,7 +5186,8 @@ async fn concurrent_load_cannot_reverse_serialized_unload_intent() {
         .deployment
         .expect("second deployment");
     assert_ne!(loaded.model_deployment_id, deployment.model_deployment_id);
-    let retained: Site = dotcore_proto::yaml::from_file(&site_path).expect("retained desired site");
+    let retained: Site =
+        dotcore_site::validation::decode_site(&site_path).expect("retained desired site");
     assert_eq!(retained.model_deployments.len(), 2);
     let first = retained
         .model_deployments
@@ -6117,8 +6125,8 @@ async fn rejected_local_configurations_return_their_reason_through_the_model_ser
             (tonic::Code::InvalidArgument, message)
         );
     }
-    let site: Site =
-        dotcore_proto::yaml::from_file(&root.join("site.yaml")).expect("site after rejections");
+    let site: Site = dotcore_site::validation::decode_site(&root.join("site.yaml"))
+        .expect("site after rejections");
     assert_eq!(
         (site.model_deployments, site.inference_routes),
         (Vec::new(), Vec::new())

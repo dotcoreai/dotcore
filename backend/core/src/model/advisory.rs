@@ -117,7 +117,9 @@ mod tests {
                 .as_mut()
                 .expect("selected target")
                 .accelerator_memory_architecture = memory_architecture as i32;
-            local.custom_argument_tokens = tokens.iter().map(|token| (*token).to_owned()).collect();
+            local.disables_kv_offload = tokens
+                .iter()
+                .any(|t| matches!(*t, "-nkvo" | "--no-kv-offload"));
 
             assert_eq!(
                 local_deployment_advisories(&EngineIntegrationRegistry::production(), local)

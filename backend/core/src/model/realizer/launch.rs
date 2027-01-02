@@ -20,12 +20,38 @@ use crate::model::deployment_state::{
 use crate::model::engine::{EngineIntegrationRegistry, resolved_launch::ResolvedModelLaunch};
 use crate::model::lifecycle::ModelLifecycleError;
 
+pub(super) fn protected_values(
+    assignment: &dotcore_proto::dotcore::model::private::v1::ModelAssignment,
+) -> impl Iterator<Item = String> + '_ {
+    assignment.redaction.iter().map(|p| p.value.clone()).chain(
+        assignment.launch_inputs.iter().flat_map(|inputs| {
+            dotcore_catalog::launch_argument_secrets(&inputs.custom_arguments, None)
+                .map(str::to_owned)
+                .chain(inputs.literals.iter().map(|v| v.value.clone()))
+        }),
+    )
+}
+
 pub(in crate::model) fn workload_launch(
     desired: &ModelDeploymentDeclaration,
     site_target: &SiteExecutionTarget,
     artifacts: &PreparedModelArtifacts,
 ) -> Result<WorkloadLaunch, ModelLifecycleError> {
-    let resolved = resolved_launch(desired)?;
+    bound_launch(desired, site_target, artifacts, None)
+}
+
+pub(super) fn bound_launch(
+    desired: &ModelDeploymentDeclaration,
+    site_target: &SiteExecutionTarget,
+    artifacts: &PreparedModelArtifacts,
+    assignment: Option<&dotcore_proto::dotcore::model::private::v1::ModelAssignment>,
+) -> Result<WorkloadLaunch, ModelLifecycleError> {
+    let mut resolved = resolved_launch(desired)?;
+    if let Some(assignment) = assignment {
+        resolved
+            .bind(assignment.launch_inputs.as_ref())
+            .map_err(catalog_configuration)?;
+    }
     let target = execution_target(site_target)?;
     let mut spec = EngineIntegrationRegistry::production()
         .materialize_workload(&resolved, &target, artifacts, &desired.model_deployment_id)

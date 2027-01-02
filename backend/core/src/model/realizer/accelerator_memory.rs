@@ -22,6 +22,7 @@ use dotcore_proto::dotcore::{
         AcceleratorMemoryDeviceUsage, AcceleratorMemoryObservation, AcceleratorMemoryUsageSet,
         accelerator_memory_observation,
     },
+    model::private::v1::ModelAssignment,
     model::v1::{
         ModelDeploymentDeclaration, ModelDeploymentState, ModelDeploymentStatus,
         model_deployment_snapshot,
@@ -143,14 +144,14 @@ impl AcceleratorAttribution {
     pub(super) fn engine_started(
         &self,
         mark: Option<EngineStartMark>,
-        desired: &ModelDeploymentDeclaration,
+        assignment: &ModelAssignment,
         target: &ExecutionTarget,
         observation: &WorkloadObservation,
     ) {
         if let (Some(launches), Some(mark), Some(workload)) =
             (&self.launches, mark, observation_identity(observation))
         {
-            launches.started(mark, desired, target, workload);
+            launches.started(mark, assignment, target, workload);
         }
     }
 
@@ -158,7 +159,7 @@ impl AcceleratorAttribution {
     /// process didn't start is recorded as rediscovered.
     pub(super) fn engine_observed(
         &self,
-        desired: &ModelDeploymentDeclaration,
+        assignment: &ModelAssignment,
         target: &ExecutionTarget,
         observation: &WorkloadObservation,
     ) {
@@ -167,7 +168,7 @@ impl AcceleratorAttribution {
             WorkloadObservation::Starting(workload) | WorkloadObservation::Running(workload),
         ) = (&self.launches, observation)
         {
-            launches.observed(&self.view.collection(), desired, target, workload);
+            launches.observed(&self.view.collection(), assignment, target, workload);
         }
     }
 

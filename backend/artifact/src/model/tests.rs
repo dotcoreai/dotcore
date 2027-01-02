@@ -1496,9 +1496,7 @@ async fn cache_probe_waits_for_an_in_flight_pointer_rewrite() {
                     false,
                     &cancellation,
                     cache.download_hugging_face_file(
-                        repository,
-                        revision,
-                        "config.json",
+                        (repository, revision, "config.json"),
                         false,
                         &cancellation,
                         ArtifactReports {
@@ -1506,6 +1504,7 @@ async fn cache_probe_waits_for_an_in_flight_pointer_rewrite() {
                             verification: None,
                             output: &discarded(),
                         },
+                        || Ok(()),
                     ),
                 )
                 .await
@@ -2722,6 +2721,358 @@ fn temp_root(name: &str) -> PathBuf {
     ))
 }
 
+#[tokio::test]
+async fn file_credentials_rotate_only_after_the_lock_and_caches_skip_lookup() {
+    let fixture = Fixture::new().await;
+    fixture.set_file_response("model.gguf", b"model");
+    fixture.set_file_response("draft.gguf", b"draft");
+    let gate = fixture.pause_first_get();
+    let token = Arc::new(Mutex::new("synthetic-A"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cache = fixture.counting_cache().with_token_source({
+        let calls = calls.clone();
+        let token = token.clone();
+        move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let value = *token.lock().unwrap();
+            async move { Ok(Some(SecretValue::new(value))) }
+        }
+    });
+    let first = tokio::spawn({
+        let cache = cache.clone();
+        async move { cache.materialize(&artifact("model")).await }
+    });
+    real_time::bound(Duration::from_secs(10), gate.started.notified())
+        .await
+        .unwrap();
+
+    let draft = artifact("draft");
+    let coordinate = ArtifactCacheError::artifact_coordinate(&draft).unwrap();
+    let lock = acquire_lock(
+        cache.lock_path(&coordinate),
+        &CancellationToken::new(),
+        None,
+    )
+    .await
+    .unwrap();
+    let attempted = Arc::new(tokio::sync::Notify::new());
+    let second = tokio::spawn({
+        let cache = cache.clone().with_lock_attempted(attempted.clone());
+        async move { cache.materialize(&draft).await }
+    });
+    real_time::bound(Duration::from_secs(10), attempted.notified())
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    *token.lock().unwrap() = "synthetic-B";
+    drop(lock);
+    second.await.unwrap().unwrap();
+    gate.release.notify_one();
+    let path = first.await.unwrap().unwrap().path;
+    assert_eq!(fs::read(&path).unwrap(), b"model");
+    cache.materialize(&artifact("model")).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    fs::write(&path, b"wrong").unwrap();
+    cache.materialize(&artifact("model")).await.unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"model");
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(fixture.digest_count.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        *fixture.auth.lock().unwrap(),
+        ["A", "A", "B", "B", "B", "B"].map(|id| Some(format!("Bearer synthetic-{id}")))
+    );
+}
+
+#[tokio::test]
+async fn snapshot_resolves_each_file_and_a_redirect_never_carries_the_token() {
+    let hub = Fixture::new().await;
+    let cdn = Fixture::new().await;
+    let snapshot = split_snapshot(&hub);
+    for (path, body) in SPLIT_SHARDS {
+        cdn.set_file_response(path, body.as_bytes());
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cache = hub.cache().with_token_source({
+        let calls = calls.clone();
+        move || {
+            let id = calls.fetch_add(1, Ordering::SeqCst);
+            async move { Ok(Some(SecretValue::new(format!("snapshot-{id}")))) }
+        }
+    });
+    *hub.redirect.lock().unwrap() = Some(format!("{}/{}", cdn.endpoint, SPLIT_SHARDS[0].0));
+    let gate = cdn.pause_first_get();
+    let transfer = tokio::spawn({
+        let cache = cache.clone();
+        let snapshot = snapshot.clone();
+        async move { cache.materialize(&snapshot).await }
+    });
+    real_time::bound(Duration::from_secs(10), gate.started.notified())
+        .await
+        .unwrap();
+    *hub.redirect.lock().unwrap() = None;
+    gate.release.notify_one();
+    transfer.await.unwrap().unwrap();
+    cache.materialize(&snapshot).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        *hub.auth.lock().unwrap(),
+        [0, 0, 1, 1].map(|id| Some(format!("Bearer snapshot-{id}")))
+    );
+    assert_eq!(*cdn.auth.lock().unwrap(), [None]);
+}
+
+#[tokio::test]
+async fn lookup_failure_and_cancellation_never_start_a_transfer() {
+    let hub = Fixture::new().await;
+    assert_lookup_failure_and_cancellation(&hub, &artifact("model")).await;
+}
+
+#[tokio::test]
+async fn snapshot_repair_lookup_failure_and_cancellation_leave_the_allowance_unspent() {
+    let hub = Fixture::new().await;
+    let snapshot = snapshot_artifact("owner/repository", [("config.json", "expected")]);
+    let publication = hub.cache_file_path(&snapshot);
+    fs::create_dir_all(&publication).unwrap();
+    assert_lookup_failure_and_cancellation(&hub, &snapshot).await;
+
+    hub.set_response(b"expected");
+    let cache = hub
+        .cache()
+        .with_token_source(|| async { Ok(Some(SecretValue::new("synthetic-site"))) });
+    cache.materialize(&snapshot).await.unwrap();
+    assert_eq!(
+        fs::read(publication.join("config.json")).unwrap(),
+        b"expected"
+    );
+    assert_eq!(hub.get_requests.load(Ordering::SeqCst), 1);
+}
+
+async fn assert_lookup_failure_and_cancellation(hub: &Fixture, source: &ModelArtifactSource) {
+    let coordinate = ArtifactCacheError::artifact_coordinate(source).unwrap();
+    let state = hub
+        .cache()
+        .lock_path(&coordinate)
+        .with_extension("repair.json");
+    let cache = hub
+        .cache()
+        .with_token_source(|| async { Err(ArtifactCacheError::TokenLookup) });
+    assert!(matches!(
+        cache.materialize(source).await,
+        Err(ArtifactCacheError::TokenLookup)
+    ));
+    assert!(!state.exists());
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let cache = hub.cache().with_token_source({
+        let started = started.clone();
+        move || {
+            started.notify_one();
+            std::future::pending()
+        }
+    });
+    let cancellation = CancellationToken::new();
+    let transfer = tokio::spawn({
+        let cancel = cancellation.clone();
+        let source = source.clone();
+        async move {
+            cache
+                .prepare_cancellable(&launch_with_artifact(source), &cancel, None)
+                .await
+        }
+    });
+    real_time::bound(Duration::from_secs(10), started.notified())
+        .await
+        .unwrap();
+    cancellation.cancel();
+    assert!(matches!(
+        real_time::bound(Duration::from_secs(10), transfer)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(ArtifactCacheError::Cancelled)
+    ));
+    assert_eq!(hub.requests.load(Ordering::SeqCst), 0);
+    assert!(!state.exists());
+}
+
+#[tokio::test]
+async fn rejected_tokens_never_fall_back_or_reach_diagnostics() {
+    for status in [401, 403] {
+        let hub = Fixture::new().await;
+        *hub.response.lock().unwrap() = Some((status, b"synthetic-echo".to_vec()));
+        let cache = hub
+            .cache()
+            .with_token_source(|| async { Ok(Some(SecretValue::new("synthetic-echo"))) });
+        let recorded = RecordedOutput::new();
+        let (result, records, _) =
+            dotcore_domain::test_support::tracing::capture_records_async(|| async {
+                crate::ArtifactManager::from_parts(cache, None)
+                    .prepare_model(
+                        &launch_with_artifact(artifact("model")),
+                        &CancellationToken::new(),
+                        None,
+                        None,
+                        None,
+                        &recorded.output(),
+                    )
+                    .await
+            })
+            .await;
+        let error = result.unwrap_err();
+        assert!(matches!(error, ArtifactCacheError::AccessDenied));
+        assert_eq!(
+            *hub.auth.lock().unwrap(),
+            [Some("Bearer synthetic-echo".to_owned())]
+        );
+        assert!(
+            !format!("{error:?} {error:#} {records:?} {:?}", recorded.kinds())
+                .contains("synthetic-echo")
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejected_redirects_cannot_publish_a_model_or_trigger_machine_fallback() {
+    let mut unpinned_digest = artifact("model");
+    if let ModelArtifactSource::HuggingFaceFile {
+        provenance_digest, ..
+    } = &mut unpinned_digest
+    {
+        provenance_digest.clear();
+    }
+    let snapshot = snapshot_artifact("owner/repository", [("model.gguf", "model")]);
+    for source in [unpinned_digest, artifact("model"), snapshot] {
+        for (status, resume) in [(401, false), (403, false), (401, true), (403, true)] {
+            let hub = Fixture::new().await;
+            let cdn = Fixture::new().await;
+            hub.set_file_response("model.gguf", b"model");
+            let blob = hub
+                .root
+                .join("models--owner--repository/blobs")
+                .join(sha256_text("model"));
+            let partial = blob.with_extension("incomplete");
+            if resume {
+                fs::create_dir_all(blob.parent().unwrap()).unwrap();
+                fs::write(&partial, b"mo").unwrap();
+            }
+            *hub.redirect.lock().unwrap() = Some(format!("{}/model.gguf", cdn.endpoint));
+            *cdn.response.lock().unwrap() = Some((status, b"error".to_vec()));
+            let token = Arc::new(Mutex::new("synthetic-A"));
+            let cache = hub.cache().with_token_source({
+                let token = token.clone();
+                move || {
+                    let value = *token.lock().unwrap();
+                    async move { Ok(Some(SecretValue::new(value))) }
+                }
+            });
+
+            let result = cache.materialize(&source).await;
+            assert!(
+                matches!(result, Err(ArtifactCacheError::AccessDenied)),
+                "{source:?} GET {status}: {result:?}"
+            );
+            assert_eq!(*cdn.auth.lock().unwrap(), [None]);
+            assert_eq!(
+                *hub.auth.lock().unwrap(),
+                vec![Some("Bearer synthetic-A".to_owned()); 2]
+            );
+            assert!(!hub.cache_file_path(&source).exists());
+            assert!(!hub.cache_file_path(&artifact("model")).exists());
+            assert!(!blob.exists());
+            if resume {
+                assert_eq!(fs::read(&partial).unwrap(), b"mo");
+            }
+
+            *token.lock().unwrap() = "synthetic-B";
+            cdn.set_response(b"model");
+            let materialized = cache.materialize(&source).await.unwrap();
+            let path = if materialized.path.is_dir() {
+                materialized.path.join("model.gguf")
+            } else {
+                materialized.path
+            };
+            assert_eq!(fs::read(path).unwrap(), b"model");
+            assert!(!partial.exists());
+            let expected_range = resume.then(|| "bytes=2-".to_owned());
+            assert_eq!(
+                *cdn.ranges.lock().unwrap(),
+                [expected_range.clone(), expected_range]
+            );
+            assert_eq!(*cdn.auth.lock().unwrap(), [None, None]);
+            assert_eq!(
+                *hub.auth.lock().unwrap(),
+                ["A", "A", "B", "B"].map(|id| Some(format!("Bearer synthetic-{id}")))
+            );
+        }
+    }
+}
+
+#[test]
+fn removal_restores_the_isolated_machine_login_or_anonymous_default() {
+    for (login, file, env, disabled, expected) in [
+        (None, None, None, false, ""),
+        (Some("home"), None, None, false, "home"),
+        (Some("home"), Some("file"), None, false, "file"),
+        (Some("home"), Some("file"), Some("env"), false, "env"),
+        (Some("home"), Some("file"), Some("env"), true, ""),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--ignored", "--exact", "model::tests::machine_login_helper"])
+            .env_remove("HF_TOKEN")
+            .env_remove("HF_TOKEN_PATH")
+            .env_remove("HF_HUB_DISABLE_IMPLICIT_TOKEN")
+            .env("HF_HOME", home.path())
+            .env("DOTCORE_TEST_LOGIN", expected);
+        if let Some(login) = login {
+            fs::write(home.path().join("token"), login).unwrap();
+        }
+        if let Some(file) = file {
+            let path = home.path().join("custom");
+            fs::write(&path, format!("{file}\n")).unwrap();
+            command.env("HF_TOKEN_PATH", path);
+        }
+        if let Some(value) = env {
+            command.env("HF_TOKEN", value);
+        }
+        if disabled {
+            command.env("HF_HUB_DISABLE_IMPLICIT_TOKEN", "1");
+        }
+        let child = command.output().unwrap();
+        assert!(child.status.success(), "{child:?}");
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    }
+}
+
+#[tokio::test]
+#[ignore = "runs in a subprocess with an isolated Hub login"]
+async fn machine_login_helper() {
+    let expected = std::env::var("DOTCORE_TEST_LOGIN").unwrap();
+    let hub = Fixture::new().await;
+    hub.set_file_response("model.gguf", b"model");
+    hub.set_file_response("draft.gguf", b"draft");
+    let token = Arc::new(Mutex::new(Some(SecretValue::new("synthetic-site"))));
+    let client = HFClient::builder()
+        .cache_dir(&hub.root)
+        .endpoint(&hub.endpoint)
+        .build();
+    let cache = ModelArtifactCache::with_client(hub.root.clone(), client, None, None)
+        .unwrap()
+        .with_token_source(move || {
+            let value = token.lock().unwrap().take();
+            async move { Ok(value) }
+        });
+    cache.materialize(&artifact("model")).await.unwrap();
+    cache.materialize(&artifact("draft")).await.unwrap();
+    let site = Some("Bearer synthetic-site".to_owned());
+    let local = (!expected.is_empty()).then(|| format!("Bearer {expected}"));
+    assert_eq!(
+        *hub.auth.lock().unwrap(),
+        [site.clone(), site, local.clone(), local]
+    );
+}
+
 struct FirstGetGate {
     started: tokio::sync::Notify,
     release: tokio::sync::Notify,
@@ -2739,6 +3090,9 @@ impl FirstGetGate {
 }
 
 struct Fixture {
+    auth: Arc<Mutex<Vec<Option<String>>>>,
+    ranges: Arc<Mutex<Vec<Option<String>>>>,
+    redirect: Arc<Mutex<Option<String>>>,
     root: PathBuf,
     endpoint: String,
     response: Arc<std::sync::Mutex<Option<HubResponse>>>,
@@ -2760,6 +3114,9 @@ impl Fixture {
         let response = Arc::new(std::sync::Mutex::new(None));
         let file_responses = Arc::new(std::sync::Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
         let first_get_gate = Arc::new(Mutex::new(None::<Arc<FirstGetGate>>));
+        let auth = Arc::new(Mutex::new(Vec::new()));
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let redirect = Arc::new(Mutex::new(None::<String>));
         let requests = Arc::new(AtomicUsize::new(0));
         let get_requests = Arc::new(AtomicUsize::new(0));
         let digest_count = Arc::new(AtomicUsize::new(0));
@@ -2767,6 +3124,9 @@ impl Fixture {
         let task = tokio::spawn({
             let response = response.clone();
             let file_responses = file_responses.clone();
+            let auth = auth.clone();
+            let ranges = ranges.clone();
+            let redirect = redirect.clone();
             let requests = requests.clone();
             let first_get_gate = first_get_gate.clone();
             let get_requests = get_requests.clone();
@@ -2778,6 +3138,9 @@ impl Fixture {
                     };
                     let response = response.clone();
                     let file_responses = file_responses.clone();
+                    let auth = auth.clone();
+                    let ranges = ranges.clone();
+                    let redirect = redirect.clone();
                     let requests = requests.clone();
                     let first_get_gate = first_get_gate.clone();
                     let get_requests = get_requests.clone();
@@ -2793,6 +3156,16 @@ impl Fixture {
                             .split_whitespace();
                         let method = parts.next().expect("method");
                         let path = parts.next().expect("path").to_owned();
+                        let header = |name: &str| {
+                            request
+                                .lines()
+                                .filter_map(|line| line.split_once(':'))
+                                .find(|(header, _)| header.eq_ignore_ascii_case(name))
+                                .map(|(_, value)| value.trim().to_owned())
+                        };
+                        auth.lock().unwrap().push(header("authorization"));
+                        let range = header("range");
+                        ranges.lock().unwrap().push(range.clone());
                         requests.fetch_add(1, Ordering::SeqCst);
                         let file_response = file_responses
                             .lock()
@@ -2802,6 +3175,11 @@ impl Fixture {
                             .map(|(_, body)| body.clone());
                         paths.lock().await.push(path);
                         if method == "GET" {
+                            let location = redirect.lock().unwrap().clone();
+                            if let Some(location) = location {
+                                socket.write_all(format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                                return;
+                            }
                             get_requests.fetch_add(1, Ordering::SeqCst);
                             let gate = first_get_gate.lock().expect("first GET gate").clone();
                             if let Some(gate) = gate
@@ -2826,8 +3204,26 @@ impl Fixture {
                                 (status, body, "fixture-blob".to_owned())
                             }
                         };
+                        let (status, body, content_range) = match range {
+                            Some(range) if status == 200 => {
+                                let start: usize = range
+                                    .strip_prefix("bytes=")
+                                    .unwrap()
+                                    .strip_suffix('-')
+                                    .unwrap()
+                                    .parse()
+                                    .unwrap();
+                                let end = body.len() - 1;
+                                let header = format!(
+                                    "Content-Range: bytes {start}-{end}/{}\r\n",
+                                    body.len()
+                                );
+                                (206, &body[start..], header)
+                            }
+                            _ => (status, &body[..], String::new()),
+                        };
                         let headers = format!(
-                            "HTTP/1.1 {status} Test\r\nETag: \"{etag}\"\r\nX-Repo-Commit: 0123456789abcdef0123456789abcdef01234567\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 {status} Test\r\n{content_range}X-Error-Message: synthetic-echo\r\nETag: \"{etag}\"\r\nX-Repo-Commit: 0123456789abcdef0123456789abcdef01234567\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             body.len()
                         );
                         socket
@@ -2835,7 +3231,7 @@ impl Fixture {
                             .await
                             .expect("response headers");
                         if method != "HEAD" {
-                            socket.write_all(&body).await.expect("response body");
+                            socket.write_all(body).await.expect("response body");
                         }
                     });
                 }
@@ -2844,6 +3240,9 @@ impl Fixture {
         let root = temp_root("fixture");
         std::fs::create_dir_all(&root).expect("cache root");
         Self {
+            auth,
+            ranges,
+            redirect,
             root,
             endpoint,
             response,

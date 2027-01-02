@@ -14,8 +14,12 @@ use std::{
 use dotcore_domain::{deployment::DeploymentOwner, valid_id};
 use dotcore_proto::dotcore::{
     application::private::v1::ApplicationAssignment,
+    model::private::v1::ModelAssignment,
     model::v1::{ModelDeploymentDeclaration, ModelDeploymentDesiredState},
-    site::v1::{ExecutionTarget, Site},
+    site::{
+        private::v1::NodeViewReference,
+        v1::{ExecutionTarget, Site},
+    },
 };
 use prost::Message;
 use sha2::{Digest, Sha256};
@@ -71,11 +75,20 @@ impl ManagerSession {
 /// Model declarations must be placed on included targets, because an invalid model intent rejects
 /// the whole view. Application assignments are kept exactly as their owner built them: each one
 /// is validated on its own by the node, so one invalid assignment fails only its deployment.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct NodeViewProjection {
     execution_targets: Vec<ExecutionTarget>,
-    model_deployments: Vec<ModelDeploymentDeclaration>,
+    model_assignments: Vec<ModelAssignment>,
     application_assignments: Vec<ApplicationAssignment>,
+}
+
+impl fmt::Debug for NodeViewProjection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NodeViewProjection")
+            .field("models", &self.model_assignments.len())
+            .field("applications", &self.application_assignments.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl NodeViewProjection {
@@ -137,9 +150,36 @@ impl NodeViewProjection {
             .sort_by(|left, right| left.model_deployment_id.cmp(&right.model_deployment_id));
         Ok(Self {
             execution_targets,
-            model_deployments,
+            model_assignments: model_deployments
+                .into_iter()
+                .map(|declaration| ModelAssignment {
+                    declaration: Some(declaration),
+                    ..Default::default()
+                })
+                .collect(),
             application_assignments: Vec::new(),
         })
+    }
+
+    pub(crate) fn with_model_assignments(
+        mut self,
+        mut assignments: Vec<ModelAssignment>,
+    ) -> Result<Self, NodeViewError> {
+        assignments.sort_by(|a, b| model_assignment_id(a).cmp(model_assignment_id(b)));
+        if !self
+            .model_assignments
+            .iter()
+            .map(|a| &a.declaration)
+            .eq(assignments.iter().map(|a| &a.declaration))
+        {
+            return Err(NodeViewError::InvalidIdentity);
+        }
+        self.model_assignments = assignments;
+        Ok(self)
+    }
+
+    pub(crate) fn model_assignments(&self) -> &[ModelAssignment] {
+        &self.model_assignments
     }
 
     /// Replaces the application section with complete owner-built assignments, normalized by
@@ -167,8 +207,11 @@ impl NodeViewProjection {
         &self.execution_targets
     }
 
-    pub fn model_deployments(&self) -> &[ModelDeploymentDeclaration] {
-        &self.model_deployments
+    pub fn model_deployments(&self) -> Vec<ModelDeploymentDeclaration> {
+        self.model_assignments
+            .iter()
+            .filter_map(|a| a.declaration.clone())
+            .collect()
     }
 
     pub fn application_assignments(&self) -> &[ApplicationAssignment] {
@@ -180,15 +223,10 @@ impl NodeViewProjection {
     pub(crate) fn contains_assignment(&self, assignment: &ActionAssignment) -> bool {
         match assignment.owner {
             DeploymentOwner::Model => self
-                .model_deployments
-                .binary_search_by(|candidate| {
-                    candidate
-                        .model_deployment_id
-                        .as_str()
-                        .cmp(&assignment.deployment_id)
-                })
+                .model_assignments
+                .binary_search_by(|a| model_assignment_id(a).cmp(&assignment.deployment_id))
                 .is_ok_and(|index| {
-                    ActionAssignment::from(&self.model_deployments[index]) == *assignment
+                    ActionAssignment::from(&self.model_assignments[index]) == *assignment
                 }),
             DeploymentOwner::Application => self
                 .application_assignments
@@ -205,9 +243,9 @@ impl NodeViewProjection {
     fn assigns(&self, owner: DeploymentOwner, deployment_id: &str) -> bool {
         match owner {
             DeploymentOwner::Model => self
-                .model_deployments
+                .model_assignments
                 .iter()
-                .any(|deployment| deployment.model_deployment_id == deployment_id),
+                .any(|a| model_assignment_id(a) == deployment_id),
             DeploymentOwner::Application => self
                 .application_assignments
                 .iter()
@@ -220,7 +258,7 @@ impl NodeViewProjection {
         hasher.update(b"dotcore.node-view.semantic.v1\0");
         hasher.update(NODE_VIEW_SCHEMA_VERSION.to_be_bytes());
         hash_messages(&mut hasher, b"execution-target\0", &self.execution_targets);
-        hash_messages(&mut hasher, b"model-deployment\0", &self.model_deployments);
+        hash_messages(&mut hasher, b"model-assignment\0", &self.model_assignments);
         // An empty application section adds nothing, so a view without application intent has
         // one digest whether its application section is explicit or absent.
         if !self.application_assignments.is_empty() {
@@ -267,13 +305,29 @@ impl ActionAssignment {
 /// invalidates an action in flight, and the node's own pin and the projected one digest alike.
 impl From<&ModelDeploymentDeclaration> for ActionAssignment {
     fn from(declaration: &ModelDeploymentDeclaration) -> Self {
-        let intent = ModelDeploymentDeclaration {
-            node_resolved_launch_identities: Vec::new(),
-            ..declaration.clone()
-        };
+        Self::from(&ModelAssignment {
+            declaration: Some(declaration.clone()),
+            ..Default::default()
+        })
+    }
+}
+
+fn model_assignment_id(assignment: &ModelAssignment) -> &str {
+    assignment
+        .declaration
+        .as_ref()
+        .map_or("", |d| d.model_deployment_id.as_str())
+}
+
+impl From<&ModelAssignment> for ActionAssignment {
+    fn from(assignment: &ModelAssignment) -> Self {
+        let mut intent = assignment.clone();
+        if let Some(declaration) = &mut intent.declaration {
+            declaration.node_resolved_launch_identities.clear();
+        }
         Self::new(
             DeploymentOwner::Model,
-            &declaration.model_deployment_id,
+            model_assignment_id(assignment),
             &intent,
         )
     }
@@ -411,6 +465,7 @@ pub struct AcceptedNodeViewAuthority {
     state: Arc<Mutex<AcceptedViewState>>,
     listener: Arc<Notify>,
     application_listener: Arc<Notify>,
+    view_installed: Arc<Notify>,
 }
 
 impl AcceptedNodeViewAuthority {
@@ -442,6 +497,7 @@ impl AcceptedNodeViewAuthority {
             })),
             listener: Arc::new(Notify::new()),
             application_listener: Arc::new(Notify::new()),
+            view_installed: Arc::new(Notify::new()),
         })
     }
 
@@ -504,6 +560,7 @@ impl AcceptedNodeViewAuthority {
         if acceptance == ViewAcceptance::Installed {
             self.listener.notify_one();
             self.application_listener.notify_one();
+            self.view_installed.notify_waiters();
         }
         Ok(acceptance)
     }
@@ -575,31 +632,47 @@ impl AcceptedNodeViewAuthority {
         self.snapshot_with_permit().map(|(_, permit)| permit)
     }
 
-    pub(crate) fn accepted_view_reference(
+    /// Waits for a later view of the same manager session without consuming either
+    /// controller's change signal. A replacement session invalidates the pending read.
+    pub(crate) async fn newer_view_reference(
         &self,
-    ) -> Option<dotcore_proto::dotcore::site::private::v1::NodeViewReference> {
+        previous: &NodeViewReference,
+    ) -> Option<NodeViewReference> {
+        loop {
+            // Subscribe before reading, including when installation raced the manager's reply.
+            let installed = self.view_installed.notified();
+            let current = self.accepted_view_reference()?;
+            if current.manager_session_id != previous.manager_session_id {
+                return None;
+            }
+            if current.view_revision > previous.view_revision {
+                return Some(current);
+            }
+            installed.await;
+        }
+    }
+
+    pub(crate) fn accepted_view_reference(&self) -> Option<NodeViewReference> {
         let state = self.state.lock().expect("accepted node view lock");
         let accepted = state.accepted.as_ref()?;
-        Some(
-            dotcore_proto::dotcore::site::private::v1::NodeViewReference {
-                site_id: accepted.identity.site_id.clone(),
-                node_id: accepted.identity.node_id.clone(),
-                manager_session_id: accepted
-                    .identity
-                    .publication
-                    .manager_session
-                    .as_str()
-                    .to_owned(),
-                node_incarnation_id: accepted
-                    .identity
-                    .publication
-                    .node_incarnation
-                    .as_str()
-                    .to_owned(),
-                view_revision: accepted.identity.revision,
-                content_sha256: accepted.identity.content_digest.as_str().to_owned(),
-            },
-        )
+        Some(NodeViewReference {
+            site_id: accepted.identity.site_id.clone(),
+            node_id: accepted.identity.node_id.clone(),
+            manager_session_id: accepted
+                .identity
+                .publication
+                .manager_session
+                .as_str()
+                .to_owned(),
+            node_incarnation_id: accepted
+                .identity
+                .publication
+                .node_incarnation
+                .as_str()
+                .to_owned(),
+            view_revision: accepted.identity.revision,
+            content_sha256: accepted.identity.content_digest.as_str().to_owned(),
+        })
     }
 
     /// Authorizes serving one exact deployment generation from the installed view.
@@ -723,6 +796,40 @@ pub struct AcceptedModelOwnerInput {
 }
 
 impl AcceptedModelOwnerInput {
+    /// Captures all private inputs for exactly the installed declaration, ignoring only node-local pins.
+    pub fn assignment(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<ModelAssignment, crate::repository::SiteRepositoryError> {
+        let state = self
+            .authority
+            .state
+            .lock()
+            .expect("accepted node view lock");
+        let assignment = state
+            .accepted
+            .as_ref()
+            .and_then(|v| {
+                v.projection
+                    .model_assignments
+                    .iter()
+                    .find(|a| model_assignment_id(a) == declaration.model_deployment_id)
+            })
+            .ok_or(crate::repository::SiteRepositoryError::NoAcceptedView)?;
+        let mut assignment = assignment.clone();
+        let installed = assignment
+            .declaration
+            .as_mut()
+            .expect("validated assignment");
+        installed
+            .node_resolved_launch_identities
+            .clone_from(&declaration.node_resolved_launch_identities);
+        if installed != declaration {
+            return Err(crate::repository::SiteRepositoryError::NoAcceptedView);
+        }
+        Ok(assignment)
+    }
+
     /// Returns the installed model section with its site identity and execution targets, or
     /// fails before a view is installed.
     pub fn declaration_snapshot(
@@ -740,7 +847,7 @@ impl AcceptedModelOwnerInput {
         Ok(crate::repository::ModelSiteSnapshot {
             site_id: accepted.identity.site_id.clone(),
             execution_targets: accepted.projection.execution_targets().to_vec(),
-            deployments: accepted.projection.model_deployments().to_vec(),
+            deployments: accepted.projection.model_deployments(),
         })
     }
 
@@ -1313,7 +1420,7 @@ mod tests {
         let projection = projection(false).expect("normalized projection");
         assert_eq!(
             projection.digest().as_str(),
-            "cb9fb807af933378f5a186939311975c17601bab4323dd5ffc076032973d2af9"
+            "5b305d2c03704d28bfbe7e0567592fde9c82ab5ae0430b7772a18385e82382a9"
         );
         let first = AcceptedNodeViewIdentity::for_projection(
             "site-one",
@@ -1509,7 +1616,7 @@ mod tests {
             .install_for_test("site-one", "worker-one", 1, &projection)
             .expect("accepted view");
         let authority = RuntimeActionAuthority::Leased(accepted.clone());
-        let deployment = projection.model_deployments[0].clone();
+        let deployment = projection.model_deployments()[0].clone();
         let token = authority
             .capture_operation(
                 &deployment,
@@ -1756,6 +1863,68 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn private_only_input_changes_fence_actions_without_changing_the_declarations() {
+        use dotcore_proto::dotcore::{
+            application::private::v1::ApplicationRedactionValue,
+            model::private::v1::{ModelAssignment, ModelLaunchInputs},
+        };
+        let model = deployment("model-one", "target-one");
+        let mut app = application("application-one", "Application one");
+        app.redaction.push(ApplicationRedactionValue {
+            parameter_id: "password".into(),
+            value: "PRIVATE-original".into(),
+        });
+        let mut input = ModelAssignment {
+            declaration: Some(model.clone()),
+            launch_inputs: Some(ModelLaunchInputs {
+                custom_arguments: vec!["PRIVATE-first".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let project = |m: &ModelAssignment, a: &ApplicationAssignment| {
+            mixed(&model, a)
+                .with_model_assignments(vec![m.clone()])
+                .unwrap()
+        };
+        let first = project(&input, &app);
+        assert!(!format!("{first:?}").contains("PRIVATE"));
+        let accepted = AcceptedNodeViewAuthority::new(
+            "site-one",
+            "worker-one",
+            node_incarnation('1'),
+            manager_session('a'),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        install(&accepted, 1, &first);
+        let authority = RuntimeActionAuthority::Leased(accepted.clone());
+        let attempt = || LifecycleOperationAttempt::Runtime {
+            reconcile_generation: 1,
+        };
+        let old = authority.capture_operation(&input, attempt()).unwrap();
+        let app_token = authority.capture_operation(&app, attempt()).unwrap();
+        input.launch_inputs.as_mut().unwrap().custom_arguments[0] = "PRIVATE-second".into();
+        let next = project(&input, &app);
+        assert_ne!(first.digest(), next.digest());
+        install(&accepted, 2, &next);
+        assert_eq!(
+            authority.commit_operation(&old, || ()),
+            Err(ActionPermitError::DeploymentNotAccepted)
+        );
+        assert_eq!(authority.commit_operation(&app_token, || ()), Ok(()));
+        app.redaction[0].value = "PRIVATE-replacement".into();
+        let last = project(&input, &app);
+        assert_ne!(next.digest(), last.digest());
+        install(&accepted, 3, &last);
+        assert_eq!(
+            authority.commit_operation(&app_token, || ()),
+            Err(ActionPermitError::DeploymentNotAccepted)
+        );
+        assert!(authority.authorize_deployment(&input).is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn recording_an_application_pin_keeps_the_in_flight_application_token() {
         let model = deployment("model-one", "target-one");
         let application = application("application-one", "Application one");
@@ -1980,6 +2149,8 @@ mod tests {
 
     fn application(id: &str, name: &str) -> ApplicationAssignment {
         ApplicationAssignment {
+            launch_secrets: Vec::new(),
+            redaction: Vec::new(),
             declaration: Some(ApplicationDeploymentDeclaration {
                 application_deployment_id: id.to_owned(),
                 application_deployment_name: name.to_owned(),

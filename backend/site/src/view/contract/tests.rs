@@ -119,8 +119,7 @@ fn duplicate_typed_section_payload_is_rejected_before_installation() {
 #[test]
 fn model_wire_projection_preserves_exact_local_launch_intent_without_resume_authorization() {
     let secret_launch_value = "assigned-secret-launch-value";
-    let declaration = local_declaration(secret_launch_value);
-    let (open, view) = assigned_view(declaration.clone());
+    let (open, view, declaration) = private_view(secret_launch_value);
     let encoded = view.encode_to_vec();
     assert!(
         encoded
@@ -133,14 +132,12 @@ fn model_wire_projection_preserves_exact_local_launch_intent_without_resume_auth
         validated.projection.model_deployments(),
         std::slice::from_ref(&declaration)
     );
-    // Each wire assignment is exactly its declaration field: nothing authorizes Resume.
-    let assignments = match view.sections[0].payload.as_ref().expect("payload") {
-        desired_view_section::Payload::Model(model) => &model.assignments,
-        desired_view_section::Payload::Application(_) => panic!("model section"),
-    };
-    let mut declaration_only = Vec::new();
-    prost::encoding::message::encode(1, &declaration, &mut declaration_only);
-    assert_eq!(assignments[0].encode_to_vec(), declaration_only);
+    let assigned = validated.projection.model_assignments();
+    assert_eq!(
+        assigned[0].launch_inputs.as_ref().unwrap().custom_arguments,
+        ["--assigned-value", secret_launch_value]
+    );
+    assert!(!String::from_utf8_lossy(&declaration.encode_to_vec()).contains(secret_launch_value));
 
     let mut upstream = view;
     let assignment = match upstream.sections[0].payload.as_mut().expect("payload") {
@@ -164,7 +161,7 @@ fn model_wire_projection_preserves_exact_local_launch_intent_without_resume_auth
 
 #[test]
 fn model_wire_projection_rejects_unassigned_target_workload_configuration() {
-    let declaration = local_declaration("assigned-value");
+    let declaration = local_declaration();
     let (open, mut view) = assigned_view(declaration);
     let target = &mut view.execution_targets[0];
     target.runtime_binding = Some(execution_target::RuntimeBinding::ModelRuntime(
@@ -190,7 +187,7 @@ fn model_wire_projection_rejects_unassigned_target_workload_configuration() {
 #[test]
 fn model_wire_projection_preserves_amd64_and_arm64_linux_targets() {
     for architecture in ["amd64", "arm64"] {
-        let declaration = local_declaration("assigned-value");
+        let declaration = local_declaration();
         let (open, mut view) = assigned_view(declaration.clone());
         view.execution_targets[0]
             .platform
@@ -217,7 +214,7 @@ fn model_wire_projection_preserves_amd64_and_arm64_linux_targets() {
 #[test]
 fn model_wire_projection_accepts_darwin_simulated_and_rejects_darwin_docker_targets() {
     for (docker, accepted) in [(false, true), (true, false)] {
-        let declaration = local_declaration("assigned-value");
+        let declaration = local_declaration();
         let (open, mut view) = assigned_view(declaration.clone());
         let target = &mut view.execution_targets[0];
         let platform = target.platform.as_mut().expect("platform");
@@ -734,7 +731,7 @@ fn hosting_node_keeps_the_memory_refresh_outcome_and_bounds_a_failed_reason() {
 #[test]
 fn rejection_and_status_wire_values_never_echo_assigned_launch_secrets() {
     let secret = "synthetic-required-launch-secret";
-    let (_, assigned) = assigned_view(local_declaration(secret));
+    let (_, assigned, _) = private_view(secret);
     assert!(
         assigned
             .encode_to_vec()
@@ -768,7 +765,7 @@ fn rejection_and_status_wire_values_never_echo_assigned_launch_secrets() {
 
 #[test]
 fn application_section_is_explicit_on_application_nodes_and_empty_removes_only_its_intent() {
-    let model = local_declaration("model-value");
+    let model = local_declaration();
     let (open, view) = mixed_view(vec![model.clone()], Vec::new());
     let validated = validate(&open, &view).expect("explicit empty application section");
     assert_eq!(
@@ -811,7 +808,7 @@ fn application_section_is_explicit_on_application_nodes_and_empty_removes_only_i
 
 #[test]
 fn invalid_application_assignments_install_while_unattributable_ones_reject_the_view() {
-    let model = local_declaration("model-value");
+    let model = local_declaration();
     let mut unknown_route = application_assignment("application-two", "application-target-one", 1);
     unknown_route
         .declaration
@@ -1112,6 +1109,46 @@ fn empty_view() -> (NodeControlOpen, NodeDesiredView) {
     (stream_open(), view)
 }
 
+fn private_view(value: &str) -> (NodeControlOpen, NodeDesiredView, ModelDeploymentDeclaration) {
+    use dotcore_proto::dotcore::model::{
+        private::v1::ModelLaunchInputs,
+        v1::{
+            PortableModelLaunchArgumentToken, PortableModelLaunchPlan,
+            portable_model_launch_argument_token::Value,
+        },
+    };
+    let mut declaration = local_declaration();
+    let Some(model_deployment_snapshot::Source::Local(snapshot)) =
+        declaration.snapshot.as_mut().unwrap().source.as_mut()
+    else {
+        unreachable!()
+    };
+    snapshot.desired_launch_plan = Some(PortableModelLaunchPlan {
+        arguments: (0..2)
+            .map(|i| PortableModelLaunchArgumentToken {
+                value: Some(Value::CustomArgumentIndex(i)),
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let (open, mut view) = assigned_view(declaration.clone());
+    let Some(desired_view_section::Payload::Model(payload)) = view.sections[0].payload.as_mut()
+    else {
+        unreachable!()
+    };
+    payload.assignments[0].launch_inputs = Some(ModelLaunchInputs {
+        custom_arguments: vec!["--assigned-value".into(), value.into()],
+        ..Default::default()
+    });
+    let projection =
+        NodeViewProjection::new(view.execution_targets.clone(), vec![declaration.clone()])
+            .unwrap()
+            .with_model_assignments(payload.assignments.clone())
+            .unwrap();
+    view.identity.as_mut().unwrap().content_sha256 = projection.digest().as_str().to_owned();
+    (open, view, declaration)
+}
+
 fn assigned_view(declaration: ModelDeploymentDeclaration) -> (NodeControlOpen, NodeDesiredView) {
     let target = model_target();
     let projection = NodeViewProjection::new(vec![target.clone()], vec![declaration.clone()])
@@ -1138,6 +1175,7 @@ fn assigned_view(declaration: ModelDeploymentDeclaration) -> (NodeControlOpen, N
                 ModelDesiredViewSection {
                     assignments: vec![ModelAssignment {
                         declaration: Some(declaration),
+                        ..Default::default()
                     }],
                 },
             )),
@@ -1160,7 +1198,7 @@ fn stream_open() -> NodeControlOpen {
     }
 }
 
-fn local_declaration(secret_launch_value: &str) -> ModelDeploymentDeclaration {
+fn local_declaration() -> ModelDeploymentDeclaration {
     ModelDeploymentDeclaration {
         model_deployment_id: "model-one".to_owned(),
         placement: Some(ExactPlacement {
@@ -1170,10 +1208,6 @@ fn local_declaration(secret_launch_value: &str) -> ModelDeploymentDeclaration {
         snapshot: Some(ModelDeploymentSnapshot {
             source: Some(model_deployment_snapshot::Source::Local(
                 ResolvedLocalModelDeploymentSnapshot {
-                    custom_argument_tokens: vec![
-                        "--assigned-value".to_owned(),
-                        secret_launch_value.to_owned(),
-                    ],
                     ..Default::default()
                 },
             )),
@@ -1240,6 +1274,8 @@ fn application_assignment(
     lifecycle_generation: u64,
 ) -> ApplicationAssignment {
     ApplicationAssignment {
+        launch_secrets: Vec::new(),
+        redaction: Vec::new(),
         declaration: Some(ApplicationDeploymentDeclaration {
             application_deployment_id: id.to_owned(),
             application_deployment_name: id.to_owned(),

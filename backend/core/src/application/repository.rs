@@ -14,17 +14,19 @@ use dotcore_domain::{
     valid_id,
 };
 use dotcore_proto::dotcore::{
+    application::private::v1::{ApplicationRedactionValue, ApplicationSecretAttachment},
     application::v1::{
         ApplicationConfigurationAttachment, ApplicationDeploymentDeclaration,
         ApplicationDeploymentDesiredState, ApplicationLifecycleState, ApplicationReadinessState,
-        ApplicationSecretAttachment, ApplicationServiceLifecycleState,
-        ApplicationStorageAttachment, CurrentApplicationDeployment,
-        ResolvedApplicationDeploymentSnapshot, ResolvedApplicationServiceSelection,
+        ApplicationServiceLifecycleState, ApplicationStorageAttachment,
+        CurrentApplicationDeployment, ResolvedApplicationDeploymentSnapshot,
+        ResolvedApplicationServiceSelection,
     },
     catalog::v1::{
         ApplicationSecretForm, StoragePlacement, application_configuration_binding,
         application_secret_binding,
     },
+    site::manager::v1::ApplicationSecrets,
     site::store::v1::SiteCurrentState,
 };
 use dotcore_site::{
@@ -82,6 +84,20 @@ impl From<RecordMutation> for ApplicationRepositoryMutation {
 /// and accept it only when it advances the declaration, so accepted intent never reuses a
 /// generation.
 pub(crate) trait ApplicationDeclarationRepository: Send + Sync {
+    fn private_values(
+        &self,
+        declaration: &ApplicationDeploymentDeclaration,
+    ) -> Result<ApplicationSecrets, ApplicationRepositoryError>;
+
+    #[cfg(test)]
+    fn upsert(
+        &self,
+        deployment: ApplicationDeploymentDeclaration,
+        expected: u64,
+    ) -> Result<ApplicationRepositoryMutation, ApplicationRepositoryError> {
+        self.upsert_private(deployment, ApplicationSecrets::default(), expected)
+    }
+
     fn snapshot(&self) -> Result<ApplicationDeclarationSnapshot, ApplicationRepositoryError>;
 
     /// Durably reserves a never-reused identity for a new deployment of `application_id`. A
@@ -91,9 +107,10 @@ pub(crate) trait ApplicationDeclarationRepository: Send + Sync {
         application_id: &str,
     ) -> Result<String, ApplicationRepositoryError>;
 
-    fn upsert(
+    fn upsert_private(
         &self,
         deployment: ApplicationDeploymentDeclaration,
+        private: ApplicationSecrets,
         expected_storage_revision: u64,
     ) -> Result<ApplicationRepositoryMutation, ApplicationRepositoryError>;
 
@@ -217,6 +234,16 @@ impl<S: CurrentStateStore<State = SiteCurrentState>> ApplicationLifecycleGenerat
 }
 
 impl ApplicationDeclarationRepository for SiteRepository {
+    fn private_values(
+        &self,
+        declaration: &ApplicationDeploymentDeclaration,
+    ) -> Result<ApplicationSecrets, ApplicationRepositoryError> {
+        Ok(self
+            .application_secrets(declaration)
+            .map_err(site_repository_error)?
+            .unwrap_or_default())
+    }
+
     fn snapshot(&self) -> Result<ApplicationDeclarationSnapshot, ApplicationRepositoryError> {
         let snapshot = self.application_snapshot().map_err(site_repository_error)?;
         validate_declarations(&snapshot.deployments)?;
@@ -235,15 +262,17 @@ impl ApplicationDeclarationRepository for SiteRepository {
             .map_err(site_repository_error)
     }
 
-    fn upsert(
+    fn upsert_private(
         &self,
         deployment: ApplicationDeploymentDeclaration,
+        private: ApplicationSecrets,
         expected_storage_revision: u64,
     ) -> Result<ApplicationRepositoryMutation, ApplicationRepositoryError> {
         if expected_storage_revision != 0 {
             return Err(ApplicationRepositoryError::RevisionConflict);
         }
-        self.mutate_application_deployments(|deployments| {
+        validate_secret_attachments(&deployment, &private.parameters, &private.attachments)?;
+        self.create_application(private, |deployments| {
             upsert_declaration(deployments, deployment)
         })
         .map_err(scoped_site_mutation_error)?;
@@ -591,7 +620,6 @@ pub(crate) fn validate_declaration(
     validate_storage_attachments(deployment)?;
     validate_inference_route_binding(deployment)?;
     validate_configuration_attachments(deployment)?;
-    validate_secret_attachments(deployment)?;
     Ok(())
 }
 
@@ -854,17 +882,19 @@ fn validate_configuration_attachments(
 
 /// Checks that enabled secret bindings, and no others, carry the resolved secret in the right
 /// form. Every inference key binding must carry the same key naming this deployment.
-fn validate_secret_attachments(
+pub(crate) fn validate_secret_attachments(
     deployment: &ApplicationDeploymentDeclaration,
+    parameters: &[ApplicationRedactionValue],
+    attachments: &[ApplicationSecretAttachment],
 ) -> Result<(), ApplicationRepositoryError> {
     let snapshot = deployment
         .snapshot
         .as_ref()
-        .expect("Application declaration snapshot was validated");
+        .ok_or(ApplicationRepositoryError::InvalidState)?;
     let graph = snapshot
         .graph
         .as_ref()
-        .expect("Application snapshot was validated");
+        .ok_or(ApplicationRepositoryError::InvalidState)?;
     let enabled = enabled_parameters(graph, &snapshot.parameter_values)
         .ok_or(ApplicationRepositoryError::InvalidState)?;
     let mut expected = BTreeMap::new();
@@ -886,7 +916,7 @@ fn validate_secret_attachments(
         binding_name,
         environment_variable,
         value: attachment,
-    } in &deployment.secret_attachments
+    } in attachments
     {
         let key = (service_name.as_str(), binding_name.as_str());
         let carries_its_form = expected.get(&key).is_some_and(|binding| {
@@ -895,7 +925,10 @@ fn validate_secret_attachments(
             &binding.environment_variable == environment_variable
                 && match (&binding.source, binding.form()) {
                     (Some(Source::ParameterId(id)), ApplicationSecretForm::Plain) => {
-                        canonical_value_text(&snapshot.parameter_values, id).as_ref()
+                        parameters
+                            .iter()
+                            .find(|p| p.parameter_id == *id)
+                            .map(|p| &p.value)
                             == Some(attachment)
                     }
                     (Some(Source::ParameterId(_)), ApplicationSecretForm::Bcrypt) => {
@@ -1120,12 +1153,12 @@ impl From<StoreError> for ApplicationRepositoryError {
 #[cfg(test)]
 mod tests {
     use dotcore_domain::test_support::oci::{ServiceArtifactOci as _, digest_artifact};
+    use dotcore_proto::dotcore::application::private::v1::ApplicationSecretAttachment;
     use dotcore_proto::dotcore::{
         application::v1::{
             ApplicationConfigurationAttachment, ApplicationDeploymentDeclaration,
-            ApplicationDeploymentDesiredState, ApplicationSecretAttachment,
-            ApplicationStorageAttachment, ResolvedApplicationDeploymentSnapshot,
-            ResolvedApplicationServiceSelection,
+            ApplicationDeploymentDesiredState, ApplicationStorageAttachment,
+            ResolvedApplicationDeploymentSnapshot, ResolvedApplicationServiceSelection,
         },
         catalog::v1::{
             Application, ApplicationConfigurationBinding, ApplicationEndpointProtocol,
@@ -1434,6 +1467,11 @@ mod tests {
 
     #[test]
     fn secret_attachment_carries_its_form_unless_its_binding_is_disabled() {
+        use dotcore_proto::dotcore::{
+            application::private::v1::ApplicationRedactionValue,
+            site::manager::v1::ApplicationSecrets,
+        };
+
         let with_secret = |attachment_value: &str| {
             let mut deployment = valid_deployment();
             let snapshot = deployment.snapshot.as_mut().expect("snapshot");
@@ -1485,41 +1523,45 @@ mod tests {
                 )),
                 form: ApplicationSecretForm::Plain as i32,
             }];
-            snapshot.parameter_values = vec![
-                ParameterValue {
-                    parameter_id: "username".to_owned(),
-                    value: Some(parameter_value::Value::String("admin".to_owned())),
-                },
-                ParameterValue {
-                    parameter_id: "password".to_owned(),
-                    value: Some(parameter_value::Value::String(
-                        "retained-password".to_owned(),
-                    )),
-                },
-            ];
+            snapshot.parameter_values = vec![ParameterValue {
+                parameter_id: "username".to_owned(),
+                value: Some(parameter_value::Value::String("admin".to_owned())),
+            }];
             deployment.configuration_attachments = vec![ApplicationConfigurationAttachment {
                 service_name: "service".to_owned(),
                 binding_name: "username".to_owned(),
                 environment_variable: "USERNAME".to_owned(),
                 value: "admin".to_owned(),
             }];
-            deployment.secret_attachments = vec![ApplicationSecretAttachment {
+            let attachments = vec![ApplicationSecretAttachment {
                 service_name: "service".to_owned(),
                 binding_name: "password".to_owned(),
                 environment_variable: "PASSWORD".to_owned(),
                 value: attachment_value.to_owned(),
             }];
-            deployment
+            let private = ApplicationSecrets {
+                deployment_id: deployment.application_deployment_id.clone(),
+                parameters: vec![ApplicationRedactionValue {
+                    parameter_id: "password".into(),
+                    value: "retained-password".into(),
+                }],
+                attachments,
+            };
+            (deployment, private)
+        };
+        let check = |(d, private): (ApplicationDeploymentDeclaration, ApplicationSecrets)| {
+            validate_declarations(std::slice::from_ref(&d))?;
+            super::validate_secret_attachments(&d, &private.parameters, &private.attachments)
         };
 
-        assert!(validate_declarations(&[with_secret("retained-password")]).is_ok());
+        assert!(check(with_secret("retained-password")).is_ok());
         for invalid in [with_secret("other-password-1"), {
             let mut missing = with_secret("retained-password");
-            missing.secret_attachments.clear();
+            missing.1.attachments.clear();
             missing
         }] {
             assert!(matches!(
-                validate_declarations(&[invalid]),
+                check(invalid),
                 Err(ApplicationRepositoryError::InvalidState)
             ));
         }
@@ -1527,7 +1569,7 @@ mod tests {
         // A bcrypt attachment only needs to be a well-formed hash: this one was computed from
         // another value and still reads back, since reads never verify it.
         let with_hash = |attachment_value: &str| {
-            let mut deployment = with_secret(attachment_value);
+            let (mut deployment, private) = with_secret(attachment_value);
             deployment
                 .snapshot
                 .as_mut()
@@ -1536,24 +1578,24 @@ mod tests {
                 .services[0]
                 .secret_bindings[0]
                 .form = ApplicationSecretForm::Bcrypt as i32;
-            deployment
+            (deployment, private)
         };
         let foreign_hash = "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
         assert!(!bcrypt::verify("retained-password", foreign_hash).expect("verifiable hash"));
-        assert!(validate_declarations(&[with_hash(foreign_hash)]).is_ok());
+        assert!(check(with_hash(foreign_hash)).is_ok());
         for invalid in [
             "retained-password",
             "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhW",
         ] {
             assert!(matches!(
-                validate_declarations(&[with_hash(invalid)]),
+                check(with_hash(invalid)),
                 Err(ApplicationRepositoryError::InvalidState)
             ));
         }
 
         // A switched group's members keep a value and an attachment exactly while its switch is on.
         let with_switch = |login: Option<bool>, members_retained: bool, attached: bool| {
-            let mut deployment = with_secret("retained-password");
+            let (mut deployment, mut private) = with_secret("retained-password");
             let snapshot = deployment.snapshot.as_mut().expect("snapshot");
             let graph = snapshot.graph.as_mut().expect("graph");
             graph.parameters.insert(
@@ -1593,10 +1635,11 @@ mod tests {
                 });
             if !members_retained {
                 snapshot.parameter_values.clear();
+                private.parameters.clear();
             }
             if !attached {
                 deployment.configuration_attachments.clear();
-                deployment.secret_attachments.clear();
+                private.attachments.clear();
             }
             if let Some(login) = login {
                 snapshot.parameter_values.insert(
@@ -1615,10 +1658,10 @@ mod tests {
                         value: login.to_string(),
                     });
             }
-            deployment
+            (deployment, private)
         };
-        assert!(validate_declarations(&[with_switch(Some(true), true, true)]).is_ok());
-        assert!(validate_declarations(&[with_switch(Some(false), false, false)]).is_ok());
+        assert!(check(with_switch(Some(true), true, true)).is_ok());
+        assert!(check(with_switch(Some(false), false, false)).is_ok());
         for (label, invalid) in [
             (
                 "disabled members keep values",
@@ -1640,7 +1683,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    validate_declarations(&[invalid]),
+                    check(invalid),
                     Err(ApplicationRepositoryError::InvalidState)
                 ),
                 "{label}"
@@ -1648,15 +1691,10 @@ mod tests {
         }
 
         let mut enabled_without_password = with_switch(Some(true), true, true);
-        enabled_without_password
-            .snapshot
-            .as_mut()
-            .expect("snapshot")
-            .parameter_values
-            .retain(|value| value.parameter_id != "password");
-        enabled_without_password.secret_attachments.clear();
+        enabled_without_password.1.parameters.clear();
+        enabled_without_password.1.attachments.clear();
         assert!(matches!(
-            validate_declarations(&[enabled_without_password]),
+            check(enabled_without_password),
             Err(ApplicationRepositoryError::InvalidState)
         ));
     }

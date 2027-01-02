@@ -1,44 +1,43 @@
 //! The secrets a model deployment holds: what its public projection withholds, and the one read that
 //! returns a value.
 //!
-//! Declarations and node views keep the values; every management answer names the secrets that are
-//! set without them. A friend's model holds the sharing site's credentials, which are never
-//! returned.
+//! Ordinary declarations hold binding identities. Only the explicitly authorized reveal path
+//! reads their values, and it cannot reveal credentials received from a sharing site.
 
-use dotcore_proto::dotcore::model::v1::{
-    ModelDeployment, ModelDeploymentDeclaration, ModelDeploymentSecret,
-    UpstreamModelDesiredConfiguration, UpstreamModelSecret, model_deployment_secret::Secret,
-    model_deployment_snapshot::Source,
+use dotcore_proto::dotcore::{
+    model::v1::{
+        ModelDeployment, ModelDeploymentDeclaration, ModelDeploymentSecret,
+        UpstreamModelDesiredConfiguration, UpstreamModelSecret, model_deployment_secret::Secret,
+        model_deployment_snapshot::Source,
+    },
+    site::manager::v1::ModelSecrets,
 };
 
-use crate::model::{
-    engine::resolved_launch::{secret_engine_parameter_values, withhold_local_secrets},
-    lifecycle::ModelLifecycleError,
-};
+use crate::model::{engine::resolved_launch::project_arguments, lifecycle::ModelLifecycleError};
 
-/// Removes every secret from a projected deployment and records which ones are set, and whether it
-/// is a friend's model.
-pub(super) fn withhold(deployment: &mut ModelDeployment) {
+pub(super) fn project(
+    deployment: &mut ModelDeployment,
+    desired: &ModelDeploymentDeclaration,
+    private: &ModelSecrets,
+) {
     let mut set = Vec::new();
-    if let Some(Source::Local(local)) = deployment
-        .snapshot
-        .as_mut()
-        .and_then(|snapshot| snapshot.source.as_mut())
+    if let Some(Source::Local(local)) = deployment.snapshot.as_mut().and_then(|s| s.source.as_mut())
     {
+        deployment.custom_argument_preview = project_arguments(local, private);
         set.extend(
-            withhold_local_secrets(local)
-                .into_iter()
-                .map(Secret::EngineParameterId),
+            local
+                .engine_parameter_schema
+                .iter()
+                .flat_map(|s| &s.parameters)
+                .filter(|d| dotcore_catalog::typed_parameters::is_secret(d))
+                .map(|d| Secret::EngineParameterId(d.parameter_id.clone())),
         );
-    }
-    if let Some(configuration) = deployment.upstream_desired_configuration.as_mut() {
-        deployment.friend_model = is_friend_model(configuration);
-        if !std::mem::take(&mut configuration.api_key).is_empty() {
+    } else if let Some(config) = &desired.upstream_desired_configuration {
+        deployment.friend_model = config.endpoint.as_ref().is_some_and(|e| e.shared);
+        if config.has_api_key {
             set.push(Secret::Upstream(UpstreamModelSecret::ApiKey as i32));
         }
-        if let Some(endpoint) = configuration.endpoint.as_mut()
-            && !std::mem::take(&mut endpoint.tailcat_address).is_empty()
-        {
+        if deployment.friend_model {
             set.push(Secret::Upstream(UpstreamModelSecret::TailcatAddress as i32));
         }
     }
@@ -50,28 +49,31 @@ pub(super) fn withhold(deployment: &mut ModelDeployment) {
         .collect();
 }
 
-/// Returns the value of one secret the deployment holds.
 pub(super) fn reveal(
     declaration: &ModelDeploymentDeclaration,
+    private: &ModelSecrets,
     secret: &Secret,
 ) -> Result<String, ModelLifecycleError> {
-    let upstream = declaration.upstream_desired_configuration.as_ref();
-    if upstream.is_some_and(is_friend_model) {
+    if declaration
+        .upstream_desired_configuration
+        .as_ref()
+        .and_then(|c| c.endpoint.as_ref())
+        .is_some_and(|e| e.shared)
+    {
         return Err(ModelLifecycleError::FriendsSecret);
     }
     let value = match secret {
-        Secret::EngineParameterId(parameter_id) => {
-            secret_engine_parameter_values(declaration).remove(parameter_id)
+        Secret::EngineParameterId(id) => private
+            .parameters
+            .iter()
+            .find(|p| p.parameter_id == *id)
+            .map(|p| p.value.clone()),
+        Secret::Upstream(field)
+            if UpstreamModelSecret::try_from(*field) == Ok(UpstreamModelSecret::ApiKey) =>
+        {
+            private.upstream.as_ref().and_then(|c| c.api_key.clone())
         }
-        Secret::Upstream(field) => match UpstreamModelSecret::try_from(*field) {
-            Ok(UpstreamModelSecret::ApiKey) => upstream
-                .map(|configuration| configuration.api_key.clone())
-                .filter(|key| !key.is_empty()),
-            // Only a friend's model has an address, and its secrets are never revealed.
-            Ok(UpstreamModelSecret::TailcatAddress | UpstreamModelSecret::Unspecified) | Err(_) => {
-                None
-            }
-        },
+        _ => None,
     };
     value.ok_or(ModelLifecycleError::SecretNotSet)
 }
@@ -120,27 +122,53 @@ mod tests {
 
     #[test]
     fn a_local_deployment_withholds_its_engine_secrets_from_values_and_arguments() {
-        let mut declaration = test_strata_desired_deployment_with_api_key("local", ENGINE_KEY);
+        let (mut declaration, mut private) =
+            test_strata_desired_deployment_with_api_key("local", ENGINE_KEY);
         let local = local_mut(&mut declaration.snapshot);
-        local.custom_argument_tokens = ["--api-key", CUSTOM_KEY, "--seed", "7"]
-            .map(str::to_owned)
-            .to_vec();
+        let custom_arguments = [
+            "--api-key",
+            CUSTOM_KEY,
+            "second-custom",
+            "-hft",
+            "short-custom",
+            "--seed",
+            "7",
+            "--copy=second-custom",
+        ]
+        .map(str::to_owned)
+        .to_vec();
         let arguments = &mut local.desired_launch_plan.as_mut().expect("plan").arguments;
         let planned = arguments.len();
+        use dotcore_proto::dotcore::model::private::v1::{ModelLaunchInputs, PrivateLaunchLiteral};
+        let literals = vec![PrivateLaunchLiteral {
+            position: planned as u32,
+            value: format!("--engine={ENGINE_KEY}"),
+        }];
+        arguments.push(PortableModelLaunchArgumentToken {
+            value: Some(Value::PrivateLiteral(Default::default())),
+        });
+        arguments.extend((0..custom_arguments.len() as u32).map(|i| {
+            PortableModelLaunchArgumentToken {
+                value: Some(Value::CustomArgumentIndex(i)),
+            }
+        }));
         arguments.extend(
             [
-                format!("--engine={ENGINE_KEY}"),
-                format!("--hf-token={CUSTOM_KEY}"),
-                "--api-key".to_owned(),
-                CUSTOM_KEY.to_owned(),
-                "--verbose".to_owned(),
+                Value::Literal("-hft".into()),
+                Value::ServiceHost("host".into()),
+                Value::Literal("after-symbol".into()),
             ]
-            .map(|literal| PortableModelLaunchArgumentToken {
-                value: Some(Value::Literal(literal)),
-            }),
+            .map(|value| PortableModelLaunchArgumentToken { value: Some(value) }),
         );
-
-        let mut deployment = projected(&declaration);
+        private.launch_inputs = Some(ModelLaunchInputs {
+            custom_arguments,
+            literals,
+        });
+        let state = current_deployment(&declaration.model_deployment_id)
+            .state
+            .unwrap();
+        let mut deployment =
+            super::super::projection::projected_deployment(&declaration, state, &private).unwrap();
 
         assert_eq!(
             deployment.set_secrets,
@@ -149,11 +177,30 @@ mod tests {
             ))]
         );
         assert!(!deployment.friend_model);
-        assert_absent(&deployment, &[ENGINE_KEY, CUSTOM_KEY]);
+        assert_absent(
+            &deployment,
+            &[
+                ENGINE_KEY,
+                CUSTOM_KEY,
+                "second-custom",
+                "short-custom",
+                "second-plan",
+                "short-plan",
+            ],
+        );
         let projected = local_mut(&mut deployment.snapshot);
         assert_eq!(
-            projected.custom_argument_tokens,
-            ["--api-key", "<redacted>", "--seed", "7"]
+            deployment.custom_argument_preview,
+            [
+                "--api-key",
+                "<redacted>",
+                "<redacted>",
+                "-hft",
+                "<redacted>",
+                "--seed",
+                "7",
+                "--copy=[REDACTED]",
+            ]
         );
         let arguments = &projected
             .desired_launch_plan
@@ -175,17 +222,24 @@ mod tests {
                 .map(|argument| argument.value.clone().expect("argument"))
                 .collect::<Vec<_>>(),
             [
-                "--engine=[REDACTED]",
-                "--hf-token=<redacted>",
-                "--api-key",
-                "<redacted>",
-                "--verbose"
+                Value::Literal("<redacted>".into()),
+                Value::Literal("--api-key".into()),
+                Value::Literal("<redacted>".into()),
+                Value::Literal("<redacted>".into()),
+                Value::Literal("-hft".into()),
+                Value::Literal("<redacted>".into()),
+                Value::Literal("--seed".into()),
+                Value::Literal("7".into()),
+                Value::Literal("--copy=[REDACTED]".into()),
+                Value::Literal("-hft".into()),
+                Value::ServiceHost("host".into()),
+                Value::Literal("after-symbol".into()),
             ]
-            .map(|literal| Value::Literal(literal.to_owned()))
         );
         assert_eq!(
             reveal(
                 &declaration,
+                &private,
                 &Secret::EngineParameterId(API_KEY_PARAMETER_ID.to_owned())
             )
             .expect("engine secret"),
@@ -194,6 +248,7 @@ mod tests {
         assert!(matches!(
             reveal(
                 &declaration,
+                &private,
                 &Secret::EngineParameterId("total-context".to_owned())
             ),
             Err(ModelLifecycleError::SecretNotSet)
@@ -204,7 +259,18 @@ mod tests {
     fn an_upstream_deployment_names_its_key_and_reveals_it() {
         let mut declaration = valid_upstream_desired_deployment();
         let key = "provider-key-do-not-return";
-        configuration_mut(&mut declaration).api_key = key.to_owned();
+        let mut input = crate::model::repository::public_upstream(
+            declaration.upstream_desired_configuration.as_ref().unwrap(),
+        );
+        input.api_key = key.to_owned();
+        let (stored, private) = crate::model::repository::upstream_parts(
+            &declaration.model_deployment_id,
+            &input,
+            None,
+        )
+        .unwrap();
+        declaration.upstream_desired_configuration = Some(stored);
+        let private = private.unwrap();
         let api_key = Secret::Upstream(UpstreamModelSecret::ApiKey as i32);
 
         let deployment = projected(&declaration);
@@ -212,12 +278,19 @@ mod tests {
         assert_eq!(deployment.set_secrets, [secret(api_key.clone())]);
         assert!(!deployment.friend_model);
         assert_absent(&deployment, &[key]);
-        assert_eq!(reveal(&declaration, &api_key).expect("provider key"), key);
+        assert_eq!(
+            reveal(&declaration, &private, &api_key).expect("provider key"),
+            key
+        );
 
-        configuration_mut(&mut declaration).api_key.clear();
+        declaration
+            .upstream_desired_configuration
+            .as_mut()
+            .unwrap()
+            .has_api_key = false;
         assert_eq!(projected(&declaration).set_secrets, []);
         assert!(matches!(
-            reveal(&declaration, &api_key),
+            reveal(&declaration, &ModelSecrets::default(), &api_key),
             Err(ModelLifecycleError::SecretNotSet)
         ));
     }
@@ -225,7 +298,13 @@ mod tests {
     #[test]
     fn a_friends_model_never_reveals_its_token_or_address() {
         let mut declaration = valid_upstream_desired_deployment();
-        *configuration_mut(&mut declaration) = friend_configuration();
+        let (config, private) = crate::model::repository::upstream_parts(
+            &declaration.model_deployment_id,
+            &friend_configuration(),
+            None,
+        )
+        .unwrap();
+        declaration.upstream_desired_configuration = Some(config);
         let secrets = [
             Secret::Upstream(UpstreamModelSecret::ApiKey as i32),
             Secret::Upstream(UpstreamModelSecret::TailcatAddress as i32),
@@ -238,7 +317,7 @@ mod tests {
         assert_absent(&deployment, &[FRIEND_TOKEN, FRIEND_ADDRESS]);
         for secret in &secrets {
             assert!(matches!(
-                reveal(&declaration, secret),
+                reveal(&declaration, private.as_ref().unwrap(), secret),
                 Err(ModelLifecycleError::FriendsSecret)
             ));
         }
@@ -288,14 +367,5 @@ mod tests {
             panic!("a local snapshot");
         };
         local
-    }
-
-    fn configuration_mut(
-        declaration: &mut ModelDeploymentDeclaration,
-    ) -> &mut UpstreamModelDesiredConfiguration {
-        declaration
-            .upstream_desired_configuration
-            .as_mut()
-            .expect("upstream configuration")
     }
 }

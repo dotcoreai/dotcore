@@ -65,6 +65,14 @@ impl NodeViewModelInput {
 }
 
 impl ModelRealizationInput for NodeViewModelInput {
+    fn assignment(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<dotcore_proto::dotcore::model::private::v1::ModelAssignment, SiteRepositoryError>
+    {
+        self.input.assignment(declaration)
+    }
+
     fn declaration_snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
         self.input.declaration_snapshot()
     }

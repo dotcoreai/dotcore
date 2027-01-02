@@ -14,6 +14,7 @@ use dotcore_domain::{
         LaunchIdentityResolution, node_resolved_selection, validate_launch_identity,
         validate_nix_launch_identity,
     },
+    deployment::secret::SecretValue,
     oci::render_reference,
 };
 use dotcore_proto::dotcore::{
@@ -27,6 +28,7 @@ use dotcore_proto::dotcore::{
     },
     deployment::v1::ArtifactPreparationPolicy,
     engine::v1::EngineKind,
+    model::private::v1::ModelLaunchInputs,
     model::v1::{
         ModelDeploymentDeclaration, ModelDeploymentSnapshot, PortableModelLaunchPlan,
         ResolvedLocalModelDeploymentSnapshot, ResolvedSizing, deployment_memory_mode,
@@ -34,6 +36,7 @@ use dotcore_proto::dotcore::{
         portable_model_artifact_binding::Artifact as BoundArtifact,
         portable_model_launch_argument_token::Value as ArgumentValue,
     },
+    site::manager::v1::ModelSecrets,
     telemetry::record::v1 as record,
 };
 
@@ -52,6 +55,7 @@ pub struct ResolvedModelLaunch {
     pub input_capabilities: ResolvedModelInputCapabilities,
     pub accelerator_memory: MemoryArchitecture,
     pub plan: PortableModelLaunchPlan,
+    pub(super) private_arguments: BTreeMap<usize, SecretValue>,
     pub(crate) snapshot: ResolvedLocalModelDeploymentSnapshot,
 }
 
@@ -171,8 +175,28 @@ impl ResolvedModelLaunch {
             ),
             accelerator_memory: selected_target_memory_architecture(local)?,
             plan,
+            private_arguments: Default::default(),
             snapshot: local.clone(),
         })
+    }
+
+    /// Binds only argument values, leaving the declaration and the portable plan unchanged.
+    pub(crate) fn bind(&mut self, inputs: Option<&ModelLaunchInputs>) -> Result<(), CatalogError> {
+        for (position, token) in self.plan.arguments.iter().enumerate() {
+            let value = match token.value.as_ref() {
+                Some(ArgumentValue::CustomArgumentIndex(i)) => {
+                    inputs.and_then(|v| v.custom_arguments.get(*i as usize))
+                }
+                Some(ArgumentValue::PrivateLiteral(_)) => inputs
+                    .and_then(|v| v.literals.iter().find(|l| l.position as usize == position))
+                    .map(|l| &l.value),
+                _ => continue,
+            }
+            .ok_or_else(|| invalid("missing private launch argument"))?;
+            self.private_arguments
+                .insert(position, SecretValue::new(value.clone()));
+        }
+        Ok(())
     }
 
     /// Storage bindings of the engine release, retained in the deployment snapshot.
@@ -263,12 +287,20 @@ impl ResolvedModelLaunch {
             whole_pool_claim: whole_pool_claim.then(memory),
             free_before_start: None,
             engine_cache: engine_cache.into(),
-            launch_argument_tokens: launch_argument_tokens(snapshot, &self.plan),
+            launch_argument_tokens: launch_argument_tokens(&self.plan, &self.private_arguments),
             custom_argument_tokens: mask_sensitive_arguments(
-                &snapshot
-                    .custom_argument_tokens
+                &self
+                    .plan
+                    .arguments
                     .iter()
-                    .map(|token| without_path(token))
+                    .enumerate()
+                    .filter(|(_, t)| matches!(t.value, Some(ArgumentValue::CustomArgumentIndex(_))))
+                    .map(|(i, _)| {
+                        self.private_arguments.get(&i).map_or_else(
+                            || MASKED_ARGUMENT_VALUE.to_owned(),
+                            |v| without_path(v.expose()),
+                        )
+                    })
                     .collect::<Vec<_>>(),
             ),
         }
@@ -505,102 +537,122 @@ pub(crate) fn validate_local_snapshot(
     validate_local_snapshot_with(local, LaunchIdentityResolution::Retained)
 }
 
-/// Validates one complete local snapshot, which a launch reads: it is valid as resolution builds it
-/// and holds a value for every secret engine parameter. With node resolution, a development engine
-/// leaves its launch identity empty for the hosting SiteNode.
+/// Validates retained launch intent without resolving any private argument. Secret parameters
+/// are represented by definitions, never by their values in the snapshot or profile defaults.
 pub(crate) fn validate_local_snapshot_with(
     local: &ResolvedLocalModelDeploymentSnapshot,
     resolution: LaunchIdentityResolution,
 ) -> Result<(), CatalogError> {
     validate_resolved_local_snapshot(local, resolution)?;
-    let missing_secret = local
+    let required = local
         .engine_parameter_schema
         .iter()
-        .flat_map(|schema| &schema.parameters)
-        .filter(|definition| is_secret(definition))
-        .any(|definition| {
-            !local
-                .engine_parameter_values
-                .iter()
-                .flat_map(|values| &values.values)
-                .any(|value| value.parameter_id == definition.parameter_id)
-        });
-    if missing_secret {
-        return Err(invalid(
-            "local deployment snapshot is missing a secret engine parameter value",
-        ));
+        .flat_map(|s| &s.parameters)
+        .filter(|d| is_secret(d));
+    for definition in required {
+        if local
+            .engine_parameter_values
+            .iter()
+            .chain(&local.profile_engine_parameter_defaults)
+            .flat_map(|v| &v.values)
+            .any(|p| p.parameter_id == definition.parameter_id)
+        {
+            return Err(invalid(
+                "local deployment snapshot contains a private parameter",
+            ));
+        }
     }
     Ok(())
 }
 
-/// The secret engine parameter values a local deployment retains, which logs, failure text and
-/// telemetry never show, by parameter ID; none for an upstream deployment.
-pub(crate) fn secret_engine_parameter_values(
-    declaration: &ModelDeploymentDeclaration,
-) -> BTreeMap<String, String> {
-    match declaration
-        .snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.source.as_ref())
-    {
-        Some(Source::Local(local)) => local_secret_values(local),
-        _ => BTreeMap::new(),
-    }
+pub(super) fn retained_custom_arguments(
+    snapshot: &ResolvedLocalModelDeploymentSnapshot,
+) -> impl Iterator<Item = dotcore_proto::dotcore::model::v1::PortableModelLaunchArgumentToken> {
+    let count = snapshot
+        .desired_launch_plan
+        .iter()
+        .flat_map(|plan| &plan.arguments)
+        .filter(|token| matches!(token.value, Some(ArgumentValue::CustomArgumentIndex(_))))
+        .count();
+    custom_references(count)
 }
 
-/// Removes every secret from a snapshot a client reads but never launches: the secret engine
-/// parameter values, wherever an argument repeats them, and the values of arguments whose flag
-/// names a secret. Returns the IDs of the secret parameters that were set.
-pub(crate) fn withhold_local_secrets(
-    local: &mut ResolvedLocalModelDeploymentSnapshot,
-) -> Vec<String> {
-    let secrets = local_secret_values(local);
-    strip_secret_engine_parameter_values(local);
+pub(super) fn custom_references(
+    count: usize,
+) -> impl Iterator<Item = dotcore_proto::dotcore::model::v1::PortableModelLaunchArgumentToken> {
+    (0..count).map(
+        |i| dotcore_proto::dotcore::model::v1::PortableModelLaunchArgumentToken {
+            value: Some(ArgumentValue::CustomArgumentIndex(i as u32)),
+        },
+    )
+}
 
-    let protected = ProtectedLogValues::new(secrets.values().cloned());
-    let withhold = |tokens: &[String]| {
-        mask_sensitive_arguments(tokens)
+/// Builds a display-only preview. The retained plan keeps typed positions, never custom text.
+pub(crate) fn project_arguments(
+    local: &mut ResolvedLocalModelDeploymentSnapshot,
+    private: &ModelSecrets,
+) -> Vec<String> {
+    let custom = private
+        .launch_inputs
+        .as_ref()
+        .map_or(&[][..], |v| v.custom_arguments.as_slice());
+    let protected = ProtectedLogValues::new(
+        private
+            .parameters
             .iter()
-            .map(|token| protected.redact(token))
-            .collect::<Vec<_>>()
-    };
-    local.custom_argument_tokens = withhold(&local.custom_argument_tokens);
+            .chain(&private.profile_defaults)
+            .map(|v| v.value.clone())
+            .chain(
+                dotcore_catalog::launch_argument_secrets(
+                    custom,
+                    local.desired_launch_plan.as_ref(),
+                )
+                .map(str::to_owned),
+            )
+            .chain(
+                private
+                    .launch_inputs
+                    .iter()
+                    .flat_map(|v| &v.literals)
+                    .map(|l| l.value.clone()),
+            ),
+    );
+    let masked: Vec<_> = mask_sensitive_arguments(custom)
+        .into_iter()
+        .map(|s| protected.redact(&s))
+        .collect();
     if let Some(plan) = local.desired_launch_plan.as_mut() {
-        // A symbolic token holds its place, so the flag before it masks nothing after it.
-        let tokens = plan
+        let tokens: Vec<_> = plan
             .arguments
             .iter()
-            .map(|argument| match argument.value.as_ref() {
-                Some(ArgumentValue::Literal(literal)) => literal.clone(),
+            .map(|token| match token.value.as_ref() {
+                Some(ArgumentValue::Literal(value)) => value.clone(),
+                Some(ArgumentValue::CustomArgumentIndex(i)) => masked
+                    .get(*i as usize)
+                    .cloned()
+                    .unwrap_or_else(|| MASKED_ARGUMENT_VALUE.to_owned()),
+                Some(ArgumentValue::PrivateLiteral(_)) => MASKED_ARGUMENT_VALUE.to_owned(),
                 _ => String::new(),
             })
-            .collect::<Vec<_>>();
-        for (argument, withheld) in plan.arguments.iter_mut().zip(withhold(&tokens)) {
-            if let Some(ArgumentValue::Literal(literal)) = argument.value.as_mut() {
-                *literal = withheld;
+            .collect();
+        for (token, masked) in plan
+            .arguments
+            .iter_mut()
+            .zip(mask_sensitive_arguments(&tokens))
+        {
+            if matches!(
+                token.value,
+                Some(
+                    ArgumentValue::Literal(_)
+                        | ArgumentValue::CustomArgumentIndex(_)
+                        | ArgumentValue::PrivateLiteral(_)
+                )
+            ) {
+                token.value = Some(ArgumentValue::Literal(protected.redact(&masked)));
             }
         }
     }
-
-    secrets.into_keys().collect()
-}
-
-/// Removes the secret engine parameter values from a snapshot a client reads but never launches.
-pub(crate) fn strip_secret_engine_parameter_values(
-    local: &mut ResolvedLocalModelDeploymentSnapshot,
-) {
-    let secret_ids = local
-        .engine_parameter_schema
-        .iter()
-        .flat_map(|schema| &schema.parameters)
-        .filter(|definition| is_secret(definition))
-        .map(|definition| definition.parameter_id.clone())
-        .collect::<Vec<_>>();
-    if let Some(values) = local.engine_parameter_values.as_mut() {
-        values
-            .values
-            .retain(|value| !secret_ids.contains(&value.parameter_id));
-    }
+    masked
 }
 
 /// Validates a local snapshot as launch resolution builds it: every part is present and consistent,
@@ -769,32 +821,6 @@ pub(crate) fn selected_target_memory_architecture(
     )
 }
 
-/// The nonempty secret engine parameter values the snapshot retains, by parameter ID.
-fn local_secret_values(local: &ResolvedLocalModelDeploymentSnapshot) -> BTreeMap<String, String> {
-    local
-        .engine_parameter_values
-        .iter()
-        .flat_map(|values| &values.values)
-        .filter(|value| is_secret_value(local, &value.parameter_id))
-        .filter_map(|value| match value.value.as_ref() {
-            Some(EngineParameterValueKind::String(secret)) if !secret.is_empty() => {
-                Some((value.parameter_id.clone(), secret.clone()))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// Whether the snapshot's retained engine parameter schema declares `parameter_id` as a secret
-/// parameter, whose value logs, failure text and telemetry never show.
-fn is_secret_value(local: &ResolvedLocalModelDeploymentSnapshot, parameter_id: &str) -> bool {
-    local
-        .engine_parameter_schema
-        .iter()
-        .flat_map(|schema| &schema.parameters)
-        .any(|definition| definition.parameter_id == parameter_id && is_secret(definition))
-}
-
 /// Requires every derived parameter id to name one retained engine parameter value.
 fn validate_sizing(
     sizing: Option<&ResolvedSizing>,
@@ -888,7 +914,12 @@ fn validate_artifact_bindings(
             Some(ArgumentValue::ServiceHost(name) | ArgumentValue::ServicePort(name)) => {
                 name.is_empty()
             }
-            Some(ArgumentValue::Literal(_) | ArgumentValue::EngineExecutable(_)) => false,
+            Some(
+                ArgumentValue::Literal(_)
+                | ArgumentValue::EngineExecutable(_)
+                | ArgumentValue::CustomArgumentIndex(_)
+                | ArgumentValue::PrivateLiteral(_),
+            ) => false,
             None => true,
         })
     {
@@ -978,33 +1009,23 @@ fn recorded_option_value(
     })
 }
 
-/// Renders the portable launch plan's arguments as recorded tokens: values the runtime resolves
-/// at launch stay symbolic, a literal that is a path or a secret parameter's value is masked, and
-/// sensitive flags' values are masked.
+/// Records symbolic runtime inputs and masks private literals, paths and sensitive flags.
+/// Unbound arguments never contribute values.
 fn launch_argument_tokens(
-    snapshot: &ResolvedLocalModelDeploymentSnapshot,
     plan: &PortableModelLaunchPlan,
+    private: &BTreeMap<usize, SecretValue>,
 ) -> Vec<String> {
-    let secrets = snapshot
-        .engine_parameter_values
-        .iter()
-        .flat_map(|values| &values.values)
-        .filter(|value| is_secret_value(snapshot, &value.parameter_id))
-        .filter_map(|value| match &value.value {
-            Some(EngineParameterValueKind::String(secret)) if !secret.is_empty() => {
-                Some(secret.as_str())
-            }
-            _ => None,
-        })
-        .collect::<BTreeSet<_>>();
     let tokens = plan
         .arguments
         .iter()
         .filter_map(|argument| argument.value.as_ref())
-        .map(|value| match value {
-            ArgumentValue::Literal(literal) if secrets.contains(literal.as_str()) => {
-                MASKED_ARGUMENT_VALUE.to_owned()
-            }
+        .enumerate()
+        .map(|(position, value)| match value {
+            ArgumentValue::CustomArgumentIndex(_) => private.get(&position).map_or_else(
+                || MASKED_ARGUMENT_VALUE.to_owned(),
+                |v| without_path(v.expose()),
+            ),
+            ArgumentValue::PrivateLiteral(_) => MASKED_ARGUMENT_VALUE.to_owned(),
             ArgumentValue::Literal(literal) => without_path(literal),
             ArgumentValue::ArtifactBindingId(binding) => format!("<artifact:{binding}>"),
             ArgumentValue::EngineExecutable(_) => "<engine>".to_owned(),
@@ -1051,35 +1072,20 @@ const MASKED_ARGUMENT_VALUE: &str = "<redacted>";
 /// Stands for a literal launch argument that names a file system location.
 const PATH_ARGUMENT_VALUE: &str = "<path>";
 
-/// Masks the value of every long flag whose name contains a sensitive name as whole words, in the
-/// `--flag value` and `--flag=value` forms, keeping the flag and the token order. Best effort:
-/// short aliases and secrets without a sensitive flag name are not detected.
+/// Masks sensitive option values while keeping the flag and argument order.
 fn mask_sensitive_arguments(tokens: &[String]) -> Vec<String> {
-    let mut masked = Vec::with_capacity(tokens.len());
-    let mut mask_next = false;
-    for token in tokens {
-        if std::mem::take(&mut mask_next) && !token.starts_with("--") {
-            masked.push(MASKED_ARGUMENT_VALUE.to_owned());
-            continue;
-        }
-        let Some(flag) = token.strip_prefix("--") else {
-            masked.push(token.clone());
-            continue;
-        };
-        let (name, has_value) = match flag.split_once('=') {
-            Some((name, _)) => (name, true),
-            None => (flag, false),
-        };
-        if !dotcore_catalog::is_sensitive_name(name) {
-            masked.push(token.clone());
-        } else if has_value {
-            masked.push(format!("--{name}={MASKED_ARGUMENT_VALUE}"));
-        } else {
-            masked.push(token.clone());
-            mask_next = true;
-        }
-    }
-    masked
+    let values = dotcore_catalog::sensitive_argument_values(tokens.iter().map(String::as_str));
+    tokens
+        .iter()
+        .zip(values)
+        .map(|(token, value)| match value {
+            Some(value) => format!(
+                "{}{MASKED_ARGUMENT_VALUE}",
+                &token[..token.len() - value.len()]
+            ),
+            None => token.clone(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1105,19 +1111,16 @@ mod tests {
     use dotcore_domain::test_support::model::local_model_snapshot;
 
     #[test]
-    fn a_launched_snapshot_holds_every_secret_value_and_a_resolved_one_may_not_yet() {
+    fn a_retained_snapshot_has_secret_definitions_but_not_their_values() {
         let mut snapshot =
             crate::model::engine::test_support::strata::local_model_snapshot_with_api_key(
                 "fixture-strata-model",
-                "fixture-api-key-value",
             );
         let Some(Source::Local(local)) = snapshot.source.as_mut() else {
             panic!("local fixture snapshot");
         };
         let resolution = dotcore_domain::deployment::artifact::LaunchIdentityResolution::Retained;
-        super::validate_local_snapshot(local).expect("snapshot with its secret");
-
-        super::strip_secret_engine_parameter_values(local);
+        super::validate_local_snapshot(local).expect("ordinary retained snapshot");
 
         assert!(
             !local
@@ -1129,16 +1132,6 @@ mod tests {
         );
         super::validate_resolved_local_snapshot(local, resolution)
             .expect("a resolved snapshot may miss a secret");
-        let error = super::validate_local_snapshot(local).expect_err("launched without its secret");
-        assert!(
-            matches!(
-                &error,
-                CatalogError::Invalid(source)
-                    if source.to_string()
-                        == "local deployment snapshot is missing a secret engine parameter value"
-            ),
-            "{error}"
-        );
     }
 
     #[test]
@@ -1660,15 +1653,24 @@ mod tests {
                 }
             }),
         );
-        launch.snapshot.custom_argument_tokens =
-            ["--seed", "7", "--api-key", "sk-1", "--lora=~/adapter.gguf"]
-                .map(str::to_owned)
-                .to_vec();
+        let custom_arguments = ["--seed", "7", "--api-key", "sk-1", "--lora=~/adapter.gguf"]
+            .map(str::to_owned)
+            .to_vec();
 
+        launch
+            .plan
+            .arguments
+            .extend(super::custom_references(custom_arguments.len()));
+        launch
+            .bind(Some(&super::ModelLaunchInputs {
+                custom_arguments,
+                ..Default::default()
+            }))
+            .unwrap();
         let inputs = launch.launch_inputs();
 
         assert_eq!(
-            inputs.launch_argument_tokens[18..],
+            inputs.launch_argument_tokens[18..21],
             ["--chat-template-file", "<path>", "--log-file=<path>"]
         );
         assert_eq!(

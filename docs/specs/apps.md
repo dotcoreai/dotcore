@@ -121,7 +121,9 @@ What an application deployment keeps from creation:
   ([catalog](catalog.md#app-graph)).
 - Its secret parameters: generated at creation unless you supply them, and fixed from then on.
   Redeploy to change one. A secret binding hands a service the value in plain form, or as a
-  password hash computed once at creation. Access rules: [access](access.md#secrets).
+  password hash computed once at creation. The hosting node also gets the original value to
+  filter logs and failures, even when the service gets only the hash. Both forms stay in the
+  deployment's [private values](access.md#secrets).
 - The inference base URL at which the hosting node reaches the site manager, composed at creation.
 - Its own API key for inference when the app declares that dependency, generated at creation and
   handed to its services like a secret parameter ([access](access.md#credentials)).

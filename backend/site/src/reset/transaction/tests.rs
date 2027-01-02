@@ -378,6 +378,19 @@ async fn reset_rotates_manager_trust_and_clears_worker_pins() {
     InitialSiteInputWriter::new(SiteInputBundleValidator::for_test())
         .create(&fixture.site_root, &inputs)
         .expect("initialize manager trust");
+    let mut existing = inputs.site().clone();
+    existing
+        .model_deployments
+        .push(crate::test_support::upstream_model_deployment("provider"));
+    crate::test_support::write_site_pair(
+        &fixture.site_root.join("site.yaml"),
+        &existing,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            hugging_face_token: Some("hf_resetFixture".into()),
+            ..Default::default()
+        }),
+    );
+    assert!(fixture.site_root.join("secrets.yaml").is_file());
     let trust = fixture.site_root.join("trust");
     let old_anchor = fs::read(trust.join("site-ca.der")).expect("initial trust anchor");
     fs::write(
@@ -400,6 +413,7 @@ async fn reset_rotates_manager_trust_and_clears_worker_pins() {
         .await
         .expect("reset site");
 
+    assert!(!fixture.site_root.join("secrets.yaml").exists());
     assert_ne!(
         fs::read(trust.join("site-ca.der")).expect("rotated trust anchor"),
         old_anchor
@@ -897,6 +911,18 @@ fn delete_transaction(
 #[tokio::test]
 async fn delete_inventories_without_mutation_then_cleans_runtime_before_removing_the_root() {
     let fixture = existing_site_fixture("doomed-site");
+    let path = fixture.site_root.join("site.yaml");
+    let mut site = crate::validation::decode_site(&path).unwrap();
+    site.model_deployments
+        .push(crate::test_support::upstream_model_deployment("provider"));
+    crate::test_support::write_site_pair(
+        &path,
+        &site,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            hugging_face_token: Some("hf_deleteFixture".into()),
+            ..Default::default()
+        }),
+    );
     let state = Arc::new(Mutex::new(ResetState {
         runtime_resources: vec!["docker-model".to_owned(), "docker-application".to_owned()],
         ..ResetState::default()
@@ -919,6 +945,7 @@ async fn delete_inventories_without_mutation_then_cleans_runtime_before_removing
         ["docker-model", "docker-application"]
     );
     assert!(fixture.site_root.join("state.pb").exists());
+    assert!(fixture.site_root.join("secrets.yaml").is_file());
     assert_eq!(
         state.lock().expect("reset state").calls,
         ["inventory:doomed-site"]

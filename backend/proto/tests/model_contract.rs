@@ -244,7 +244,7 @@ fn generated_bindings_preserve_typed_status_and_byte_progress() {
 }
 
 #[test]
-fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_and_snapshot() {
+fn generated_bindings_preserve_custom_argument_input_and_snapshot_plan() {
     let context_values = ParameterValues {
         values: vec![ParameterValue {
             parameter_id: "total-context".to_owned(),
@@ -378,13 +378,8 @@ fn generated_bindings_preserve_exact_ordered_custom_argument_tokens_in_preview_a
         }),
         profile_engine_parameter_defaults: None,
         profile_engine_parameter_visibility_overrides: Vec::new(),
-        custom_argument_tokens: vec![
-            "--reasoning-format".to_owned(),
-            "deepseek".to_owned(),
-            "--flag=value".to_owned(),
-            "$(touch /tmp/not-a-shell-command)".to_owned(),
-            " value with spaces ".to_owned(),
-        ],
+        private_profile_default_ids: Vec::new(),
+        disables_kv_offload: false,
         resolved_options: Vec::new(),
         selected_target: Some(dotcore_proto::dotcore::model::v1::ResolvedSelectedTarget {
             accelerator_memory_architecture:
@@ -2098,7 +2093,8 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("profile_engine_parameter_defaults", 23),
             ("profile_engine_parameter_visibility_overrides", 24),
             ("desired_launch_plan", 16),
-            ("custom_argument_tokens", 17),
+            ("private_profile_default_ids", 31),
+            ("disables_kv_offload", 32),
             ("resolved_options", 18),
             ("selected_target", 19),
             ("memory_mode", 25),
@@ -2194,6 +2190,8 @@ fn model_descriptors_define_typed_configuration_and_resolved_plan_contracts() {
             ("engine_executable", 3, ".google.protobuf.Empty"),
             ("service_host", 4, "TYPE_STRING"),
             ("service_port", 5, "TYPE_STRING"),
+            ("custom_argument_index", 6, "TYPE_UINT32"),
+            ("private_literal", 7, ".google.protobuf.Empty"),
         ]
     );
     assert_eq!(
@@ -2542,6 +2540,7 @@ fn model_descriptors_preserve_existing_status_values_and_define_pause_api() {
             ("set_secrets", 14),
             ("friend_model", 15),
             ("lifecycle_generation", 16),
+            ("custom_argument_preview", 17),
         ]
     );
     assert_eq!(
@@ -2599,6 +2598,8 @@ fn render_workload_arguments(plan: &PortableModelLaunchPlan) -> Vec<String> {
         .iter()
         .map(
             |argument| match argument.value.as_ref().expect("argument value") {
+                PortableArgumentValue::CustomArgumentIndex(i) => format!("{{custom:{i}}}"),
+                PortableArgumentValue::PrivateLiteral(_) => "<redacted>".into(),
                 PortableArgumentValue::Literal(value) => value.clone(),
                 PortableArgumentValue::ArtifactBindingId(binding_id) => {
                     assert!(

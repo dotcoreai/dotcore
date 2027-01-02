@@ -242,9 +242,9 @@ describe("ConsoleLayout", () => {
     );
     expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute("href", "/overview");
 
-    const settings = screen.getByRole("button", { name: "Settings" });
-    expect(settings).toHaveAttribute("aria-disabled", "true");
-    expect(settings).toHaveAttribute("tabindex", "-1");
+    const settings = screen.getByRole("link", { name: "Settings" });
+    expect(settings).toHaveAttribute("href", "/settings");
+    expect(settings).not.toHaveAttribute("aria-current");
 
     expect(screen.getAllByRole("main")).toHaveLength(1);
     expect(screen.getByRole("main")).toHaveTextContent("Route content");
@@ -264,7 +264,7 @@ describe("ConsoleLayout", () => {
   });
 
   it.each([false, true])(
-    "keeps primary links in order and disabled sections out of the tab order (collapsed: %s)",
+    "keeps primary and footer navigation in tab order (collapsed: %s)",
     async (collapsed) => {
       const user = setupUser();
       const storage = new FakeStorage();
@@ -304,6 +304,8 @@ describe("ConsoleLayout", () => {
       await user.tab();
       expect(document.activeElement).toHaveAccessibleName("Chat");
 
+      await user.tab();
+      expect(document.activeElement).toHaveAttribute("href", "/settings");
       await user.tab();
       expect(document.activeElement).toHaveAccessibleName(collapsed ? "Expand" : "Collapse");
     },

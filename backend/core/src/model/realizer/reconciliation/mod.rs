@@ -25,6 +25,7 @@ use dotcore_domain::{
     diagnostic::diagnostic_chain,
     timing::{ModelTiming, ReconcileCadence, ReconcileOutcome},
 };
+use dotcore_proto::dotcore::model::private::v1::ModelAssignment;
 use dotcore_proto::dotcore::model::v1::{
     CurrentModelDeployment, ModelDeploymentActivationPhase, ModelDeploymentFailure,
     ModelDeploymentStatus, ModelWorkloadProcess,
@@ -405,7 +406,11 @@ impl ModelRealizerInner {
         let startup_progress = publication.runtime_observer(run.progress_notification.clone());
         run.progress_publications
             .insert(deployment_id.clone(), publication);
-        let artifacts = self.artifacts.clone();
+        let artifacts = self.downloads.for_assignment(
+            self.artifacts.clone(),
+            deployment_id.clone(),
+            desired.lifecycle_generation,
+        );
         let preparation_output = self
             .preparation_logs
             .output(PreparationOwner::Model, &deployment_id);
@@ -1220,8 +1225,9 @@ impl ModelRealizerInner {
         deployment: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
         attempt: LifecycleOperationAttempt,
     ) -> Result<LifecycleOperationToken, ModelLifecycleError> {
+        let assignment = self.desired.assignment(deployment).map_err(desired_error)?;
         self.runtimes
-            .capture_operation(deployment, attempt)
+            .capture_operation(&assignment, attempt)
             .map_err(ModelLifecycleError::Runtime)
     }
 
@@ -1635,7 +1641,8 @@ impl ModelRealizerInner {
         else {
             return Ok(DeploymentOutcome::pending(true));
         };
-        let launch = workload_launch(desired, target, &artifacts)?;
+        let assignment = self.desired.assignment(desired).map_err(desired_error)?;
+        let launch = super::launch::bound_launch(desired, target, &artifacts, Some(&assignment))?;
         let activation_state = current_record.state.as_ref();
         let previously_realized =
             previously_realized_deployments.contains(&desired.model_deployment_id);
@@ -1652,7 +1659,7 @@ impl ModelRealizerInner {
         );
         // Runtime errors may quote the launch, so neither failure text nor logs show them
         // unredacted.
-        let protected = protected_startup_values(desired, &launch.spec.environment);
+        let protected = protected_startup_values(&assignment, &launch.spec.environment);
         if let (Some(attribution), Some(observed)) = (&self.accelerator_attribution, &observation) {
             attribution.record_unusable_exit(&desired.model_deployment_id, &observed.observation);
         }
@@ -1665,7 +1672,14 @@ impl ModelRealizerInner {
             previously_realized,
         });
         match self
-            .transition_workload(desired, target, &launch, transition, activation_state)
+            .transition_workload(
+                desired,
+                &assignment,
+                target,
+                &launch,
+                transition,
+                activation_state,
+            )
             .await
         {
             Ok(Some(transitioned)) => {
@@ -2168,12 +2182,16 @@ impl ModelRealizerInner {
                 Some(entry.transition().await)
             };
             let _operation = self.operation.lock().await;
-            let token = self.capture_operation(
-                desired,
-                LifecycleOperationAttempt::Runtime {
-                    reconcile_generation,
-                },
-            )?;
+            let assignment = self.desired.assignment(desired).map_err(desired_error)?;
+            let token = self
+                .runtimes
+                .capture_operation(
+                    &assignment,
+                    LifecycleOperationAttempt::Runtime {
+                        reconcile_generation,
+                    },
+                )
+                .map_err(ModelLifecycleError::Runtime)?;
             let (registered, attempt) = self.commit_operation(&token, || {
                 let registered =
                     register_observation_status(&self.engine_integrations, desired, observation)?;
@@ -2181,7 +2199,7 @@ impl ModelRealizerInner {
                     .accelerator_attribution
                     .as_ref()
                     .and_then(|attribution| {
-                        attribution.engine_observed(desired, target, observation);
+                        attribution.engine_observed(&assignment, target, observation);
                         let WorkloadObservation::Running(workload) = observation else {
                             return None;
                         };
@@ -2609,19 +2627,23 @@ impl ModelRealizerInner {
     async fn transition_workload(
         &self,
         desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        assignment: &ModelAssignment,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         launch: &dotcore_runtime::WorkloadLaunch,
         transition: WorkloadTransition,
         activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
     ) -> Result<Option<TransitionedWorkload>, ModelLifecycleError> {
         let generation = launch.correlation.reconcile_generation;
-        let protected = protected_startup_values(desired, &launch.spec.environment);
-        let operation = self.capture_operation(
-            desired,
-            LifecycleOperationAttempt::Runtime {
-                reconcile_generation: generation,
-            },
-        )?;
+        let protected = protected_startup_values(assignment, &launch.spec.environment);
+        let operation = self
+            .runtimes
+            .capture_operation(
+                assignment,
+                LifecycleOperationAttempt::Runtime {
+                    reconcile_generation: generation,
+                },
+            )
+            .map_err(ModelLifecycleError::Runtime)?;
         match transition {
             WorkloadTransition::ReplaceStale(stale) => {
                 replace_stale_workload_admitted(&self.runtimes, &operation, stale).await?;
@@ -2629,7 +2651,7 @@ impl ModelRealizerInner {
                     .retire_inactive_deployment(&desired.model_deployment_id);
                 self.forget_announced_workload(desired);
                 self.create_workload(
-                    desired,
+                    assignment,
                     target,
                     launch,
                     &operation,
@@ -2648,7 +2670,7 @@ impl ModelRealizerInner {
                         .retire_inactive_deployment(&desired.model_deployment_id);
                 }
                 self.create_workload(
-                    desired,
+                    assignment,
                     target,
                     launch,
                     &operation,
@@ -2682,7 +2704,7 @@ impl ModelRealizerInner {
                 self.engine_integrations
                     .retire_inactive_deployment(&desired.model_deployment_id);
                 self.create_workload(
-                    desired,
+                    assignment,
                     target,
                     launch,
                     &operation,
@@ -2732,7 +2754,7 @@ impl ModelRealizerInner {
                     )
                     .await?;
                 self.record_engine_ran(desired, activation_state);
-                self.record_engine_started(start_observer, desired, target, &started);
+                self.record_engine_started(start_observer, assignment, target, &started);
                 self.announce_started_workload(desired);
                 self.commit_operation(&operation, || {
                     self.persist_resume_activation(
@@ -2751,7 +2773,7 @@ impl ModelRealizerInner {
                 exited_at,
             } => self
                 .restart_stopped_workload(
-                    desired,
+                    assignment,
                     target,
                     &operation,
                     &protected,
@@ -2789,7 +2811,7 @@ impl ModelRealizerInner {
     )]
     async fn restart_stopped_workload(
         &self,
-        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        assignment: &ModelAssignment,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         operation: &LifecycleOperationToken,
         protected: &crate::management_logs::ProtectedLogValues,
@@ -2801,6 +2823,10 @@ impl ModelRealizerInner {
         exited_at: Option<SystemTime>,
         activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
     ) -> Result<TransitionedWorkload, ModelLifecycleError> {
+        let desired = assignment
+            .declaration
+            .as_ref()
+            .expect("validated model assignment");
         self.forget_announced_workload(desired);
         let retained = activation_state.map(|state| state.status());
         let record_loading =
@@ -2868,7 +2894,7 @@ impl ModelRealizerInner {
             }
         };
         self.record_engine_ran(desired, activation_state);
-        self.record_engine_started(start_observer, desired, target, &started);
+        self.record_engine_started(start_observer, assignment, target, &started);
         self.announce_started_workload(desired);
         self.commit_operation(operation, || ())?;
         Ok(started.into())
@@ -2879,13 +2905,17 @@ impl ModelRealizerInner {
     /// its preparation reported is no longer pending.
     async fn create_workload(
         &self,
-        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        assignment: &ModelAssignment,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         launch: &dotcore_runtime::WorkloadLaunch,
         operation: &LifecycleOperationToken,
         protected: &crate::management_logs::ProtectedLogValues,
         activation_state: Option<&dotcore_proto::dotcore::model::v1::ModelDeploymentState>,
     ) -> Result<Option<TransitionedWorkload>, ModelLifecycleError> {
+        let desired = assignment
+            .declaration
+            .as_ref()
+            .expect("validated model assignment");
         let execution_target_id = &desired
             .placement
             .as_ref()
@@ -2905,7 +2935,7 @@ impl ModelRealizerInner {
         self.preparations
             .settle_replacement(&desired.model_deployment_id);
         self.record_engine_ran(desired, activation_state);
-        self.record_engine_started(start_observer, desired, target, &created);
+        self.record_engine_started(start_observer, assignment, target, &created);
         self.announce_started_workload(desired);
         self.commit_operation(operation, || ())?;
         Ok(Some(created.into()))
@@ -3088,7 +3118,10 @@ impl ModelRealizerInner {
             && self.engine_stop_confirmed(desired, observed.engine_stopped);
         let (observation, crash) = match observation {
             WorkloadObservation::Running(workload) if engine_stop_confirmed => {
-                let protected = protected_startup_values(desired, &launch.spec.environment);
+                let protected = protected_startup_values(
+                    &self.desired.assignment(desired).map_err(desired_error)?,
+                    &launch.spec.environment,
+                );
                 match self
                     .stop_running_crashed_engine(
                         desired,
@@ -3461,14 +3494,14 @@ impl ModelRealizerInner {
     fn record_engine_started(
         &self,
         start: Option<crate::model::realizer::launch_records::EngineStartObservation>,
-        desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+        assignment: &ModelAssignment,
         target: &dotcore_proto::dotcore::site::v1::ExecutionTarget,
         observation: &WorkloadObservation,
     ) {
         if let Some(attribution) = &self.accelerator_attribution {
             attribution.engine_started(
                 start.and_then(|start| start.into_mark()),
-                desired,
+                assignment,
                 target,
                 observation,
             );
@@ -4213,7 +4246,7 @@ async fn replace_stale_workload_admitted(
 /// Values startup output and failure text never show: the deployment's secret engine parameter
 /// values and the literal values of sensitive environment variables.
 fn protected_startup_values(
-    desired: &dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    assignment: &ModelAssignment,
     environment: &BTreeMap<String, dotcore_runtime::WorkloadValue>,
 ) -> crate::management_logs::ProtectedLogValues {
     // Token values are runtime-resolved paths, hosts, and ports, never owner secrets, so each
@@ -4228,10 +4261,7 @@ fn protected_startup_values(
             }
             _ => None,
         })
-        .chain(
-            crate::model::engine::resolved_launch::secret_engine_parameter_values(desired)
-                .into_values(),
-        );
+        .chain(super::launch::protected_values(assignment));
     crate::management_logs::ProtectedLogValues::new(values)
 }
 

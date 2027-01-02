@@ -21,9 +21,8 @@ use dotcore_proto::{
         model::v1::{
             ModelDeploymentDeclaration, ModelDeploymentDesiredState,
             ModelDeploymentLifecycleTransition, ModelDeploymentSnapshot, ModelDeploymentStatus,
-            OpenAiCompatibleEndpointConfiguration, UpstreamModelDeploymentSnapshot,
-            UpstreamModelDesiredConfiguration, UpstreamModelInputCapabilities,
-            model_deployment_snapshot::Source,
+            StoredUpstreamConfiguration, StoredUpstreamEndpoint, UpstreamModelDeploymentSnapshot,
+            UpstreamModelInputCapabilities, model_deployment_snapshot::Source,
         },
         scheduling::v1::{
             CreateSchedulingRuleRequest, IdleRule, SchedulingRuleMemberStatus, SwapGroupRule,
@@ -88,13 +87,7 @@ impl SchedulerFixture {
         declaration.model_deployments.push(upstream_deployment());
         let directory = dotcore_domain::test_support::canonical_tempdir().expect("site directory");
         let path = directory.path().join("site.yaml");
-        std::fs::write(
-            &path,
-            dotcore_proto::yaml::to_string(&declaration).expect("site YAML"),
-        )
-        .expect("site fixture");
-        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
-            .expect("owner-only site fixture");
+        dotcore_site::test_support::write_site(&path, &declaration);
         let site = SiteRepository::load(&path, crate::test_support::site_declaration_rules())
             .expect("validated site");
 
@@ -565,17 +558,18 @@ fn upstream_deployment() -> ModelDeploymentDeclaration {
                 }),
             })),
         }),
-        upstream_desired_configuration: Some(UpstreamModelDesiredConfiguration {
+        upstream_desired_configuration: Some(StoredUpstreamConfiguration {
             upstream_model_id: "gpt-4o".to_owned(),
-            api_key: "test-key".to_owned(),
+            has_api_key: false,
+            credential_revision: "a".repeat(32),
             input_capabilities: Some(UpstreamModelInputCapabilities {
                 supports_text: true,
                 supports_image: false,
             }),
-            endpoint: Some(OpenAiCompatibleEndpointConfiguration {
+            endpoint: Some(StoredUpstreamEndpoint {
                 base_url: "https://example.test/v1".to_owned(),
                 allow_insecure_http: false,
-                tailcat_address: String::new(),
+                shared: false,
             }),
             boundary: Some(UpstreamModelBoundary {
                 locality: UpstreamModelLocality::PublicExternal as i32,

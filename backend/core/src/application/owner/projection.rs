@@ -1,12 +1,9 @@
 //! Apps-controller projection of declarations and observed state.
 
-use std::collections::BTreeSet;
-
-use dotcore_catalog::typed_parameters::is_secret;
 use dotcore_proto::dotcore::application::v1::{
     ApplicationDeployment, ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
     ApplicationDeploymentState, ApplicationLifecycleState, ApplicationReadinessState,
-    ApplicationSelectedInferenceRoute, ResolvedApplicationDeploymentSnapshot,
+    ApplicationSelectedInferenceRoute,
 };
 
 use super::{ApplicationLifecycleError, desired_state};
@@ -20,8 +17,8 @@ pub(super) fn project(
     selected_inference_route: Option<ApplicationSelectedInferenceRoute>,
 ) -> Result<ApplicationDeployment, ApplicationLifecycleError> {
     let desired_state = desired_state(desired)?;
-    let mut snapshot = desired.snapshot.clone();
-    let set_secret_parameter_ids = withhold_secrets(snapshot.as_mut());
+    let snapshot = desired.snapshot.clone();
+    let set_secret_parameter_ids = snapshot.as_ref().map(secret_parameters).unwrap_or_default();
     Ok(ApplicationDeployment {
         application_deployment_id: desired.application_deployment_id.clone(),
         application_deployment_name: desired.application_deployment_name.clone(),
@@ -35,28 +32,6 @@ pub(super) fn project(
         service_accelerator_memory: Vec::new(),
         set_secret_parameter_ids,
     })
-}
-
-/// Removes the secret parameter values from a projected snapshot and returns the IDs of the ones
-/// that were set, in graph declaration order.
-fn withhold_secrets(snapshot: Option<&mut ResolvedApplicationDeploymentSnapshot>) -> Vec<String> {
-    let Some(snapshot) = snapshot else {
-        return Vec::new();
-    };
-    let set = secret_parameters(snapshot)
-        .map(|(parameter_id, _)| parameter_id.to_owned())
-        .collect();
-    let secret_ids = snapshot
-        .graph
-        .iter()
-        .flat_map(|graph| &graph.parameters)
-        .filter(|definition| is_secret(definition))
-        .map(|definition| definition.parameter_id.as_str())
-        .collect::<BTreeSet<_>>();
-    snapshot
-        .parameter_values
-        .retain(|value| !secret_ids.contains(value.parameter_id.as_str()));
-    set
 }
 
 fn sanitize_state(

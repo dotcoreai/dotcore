@@ -77,6 +77,23 @@ impl NativeOwnerRecord {
             WorkloadIpcMode::Isolated => store::IpcMode::Isolated,
             WorkloadIpcMode::HostShared => store::IpcMode::HostShared,
         };
+        let mut arguments = Vec::new();
+        let mut private_arguments = Vec::new();
+        for (index, value) in spec.arguments.iter().enumerate() {
+            match value.segments() {
+                [dotcore_runtime::WorkloadValueSegment::Private(Some(secret))] => private_arguments
+                    .push(store::PrivateArgument {
+                        position: index as u32,
+                        value: secret.expose().to_owned(),
+                    }),
+                [dotcore_runtime::WorkloadValueSegment::Private(None)] => {
+                    return Err(NativeRecordError::Invalid {
+                        field: "spec.private_arguments",
+                    });
+                }
+                _ => arguments.push(value.to_string()),
+            }
+        }
         Ok(store::NativeWorkloadRecord {
             schema_version: SCHEMA_VERSION,
             identity_version: self.identity_version,
@@ -101,7 +118,8 @@ impl NativeOwnerRecord {
                 executable_path: spec.executable.path.clone(),
                 operating_system: spec.required_platform.operating_system().to_owned(),
                 architecture: spec.required_platform.architecture().to_owned(),
-                arguments: spec.arguments.iter().map(ToString::to_string).collect(),
+                arguments,
+                private_arguments,
                 environment: spec
                     .environment
                     .iter()
@@ -183,17 +201,34 @@ impl NativeOwnerRecord {
                 });
             }
         }
+        let mut arguments = spec
+            .arguments
+            .iter()
+            .map(|value| template(value, "spec.arguments"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut last = None;
+        for private in spec.private_arguments {
+            let position = private.position as usize;
+            if last.is_some_and(|p| p >= position) || position > arguments.len() {
+                return Err(NativeRecordError::Invalid {
+                    field: "spec.private_arguments",
+                });
+            }
+            last = Some(position);
+            arguments.insert(
+                position,
+                WorkloadValue::private(Some(dotcore_domain::deployment::secret::SecretValue::new(
+                    private.value,
+                ))),
+            );
+        }
         let spec = WorkloadSpec {
             executable: WorkloadExecutable {
                 artifact: WorkloadExecutableArtifact::NixStorePath(spec.nix_store_path),
                 path: spec.executable_path,
             },
             required_platform,
-            arguments: spec
-                .arguments
-                .iter()
-                .map(|value| template(value, "spec.arguments"))
-                .collect::<Result<_, _>>()?,
+            arguments,
             environment: spec
                 .environment
                 .into_iter()
@@ -272,6 +307,23 @@ mod tests {
 
     use super::*;
     use crate::native::test_support::{HASH, launch, ports};
+
+    #[test]
+    fn native_private_arguments_round_trip_at_their_exact_positions() {
+        use dotcore_domain::deployment::secret::SecretValue;
+        let mut record = record();
+        for position in [1, 3] {
+            record.launch.spec.arguments.insert(
+                position,
+                dotcore_runtime::WorkloadValue::private(Some(SecretValue::new(format!(
+                    "PRIVATE-{position}-{{service:http.port}}"
+                )))),
+            );
+        }
+        let decoded = NativeOwnerRecord::decode(&record.encode().unwrap()).unwrap();
+        assert_eq!(decoded, record);
+        assert!(!format!("{decoded:?}").contains("PRIVATE"));
+    }
 
     #[test]
     fn records_round_trip_the_symbolic_spec_and_assigned_ports() {

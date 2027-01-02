@@ -28,6 +28,7 @@ use dotcore_proto::dotcore::{
         parameter_value::Value as EngineParameterValueKind,
     },
     deployment::v1::ArtifactPreparationPolicy,
+    model::private::v1::{EngineSecret, ModelLaunchInputs},
     model::v1::{
         HardwareClassResourceEstimate, LaunchRejection as ProtoLaunchRejection,
         LaunchRejectionReason, LocalModelDeploymentConfiguration, ModelDeploymentSnapshot,
@@ -36,6 +37,7 @@ use dotcore_proto::dotcore::{
         ScalarResourceEstimate as ProtoScalarResourceEstimate, UpstreamModelDeploymentSnapshot,
         model_deployment_snapshot::Source as ModelDeploymentSnapshotSource,
     },
+    site::manager::v1::ModelSecrets,
     telemetry::record::v1::{CapacityDecisionInputs, CapacityPolicy, CapacityScenarioInputs},
 };
 use dotcore_site::node::target_inventory::TargetCapabilityInventory;
@@ -417,6 +419,13 @@ impl LocalLaunchResolution<'_> {
     pub fn into_snapshot(
         self,
     ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelLaunchResolutionError> {
+        self.into_parts().map(|(snapshot, _)| snapshot)
+    }
+
+    pub(crate) fn into_parts(
+        self,
+    ) -> Result<(ResolvedLocalModelDeploymentSnapshot, ModelSecrets), ModelLaunchResolutionError>
+    {
         let Self {
             catalog,
             configuration,
@@ -427,11 +436,46 @@ impl LocalLaunchResolution<'_> {
         let sizing = resolved.resolved_sizing();
         let memory_mode = resolved.memory.mode;
         let selection = resolved.selection;
-        let parameter_values = resolved.engine_parameter_values;
+        let mut parameter_values = resolved.engine_parameter_values;
         let engine_parameter_schema = resolved.engine_parameter_schema;
         let option_values = resolved.option_values;
-        let profile_engine_parameter_defaults =
+        let mut profile_engine_parameter_defaults =
             selected_configuration_defaults(catalog, &selection)?;
+        let private_parameters =
+            |values: &mut dotcore_proto::dotcore::catalog::v1::ParameterValues| {
+                let mut private = Vec::new();
+                let mut public = Vec::new();
+                for value in std::mem::take(&mut values.values) {
+                    if engine_parameter_schema.parameters.iter().any(|d| {
+                        d.parameter_id == value.parameter_id
+                            && dotcore_catalog::typed_parameters::is_secret(d)
+                    }) {
+                        let Some(EngineParameterValueKind::String(secret)) = value.value else {
+                            return Err(ModelLaunchResolutionError::InvalidConfiguration(
+                                "invalid secret engine parameter",
+                            ));
+                        };
+                        private.push(EngineSecret {
+                            parameter_id: value.parameter_id,
+                            value: secret,
+                        });
+                    } else {
+                        public.push(value);
+                    }
+                }
+                values.values = public;
+                Ok(private)
+            };
+        let custom = &configuration.custom_argument_tokens;
+        let private = ModelSecrets {
+            parameters: private_parameters(&mut parameter_values)?,
+            profile_defaults: private_parameters(&mut profile_engine_parameter_defaults)?,
+            launch_inputs: (!custom.is_empty()).then(|| ModelLaunchInputs {
+                custom_arguments: custom.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
         let engine_target =
             selection
                 .engine_target
@@ -503,7 +547,14 @@ impl LocalLaunchResolution<'_> {
                 .profile
                 .engine_parameter_visibility_overrides,
             desired_launch_plan: None,
-            custom_argument_tokens: configuration.custom_argument_tokens.clone(),
+            private_profile_default_ids: private
+                .profile_defaults
+                .iter()
+                .map(|p| p.parameter_id.clone())
+                .collect(),
+            disables_kv_offload: custom
+                .iter()
+                .any(|t| matches!(t.as_str(), "-nkvo" | "--no-kv-offload")),
             resolved_options: option_values
                 .into_iter()
                 .map(|values| ResolvedModelOption {
@@ -525,7 +576,7 @@ impl LocalLaunchResolution<'_> {
         };
         local.desired_launch_plan = Some(
             EngineIntegrationRegistry::production()
-                .translate(&local)
+                .translate(&local, custom)
                 .map_err(|error| match error {
                     EngineIntegrationError::CustomArgumentConflict(conflict) => {
                         ModelLaunchResolutionError::ConflictingCustomArgument(conflict)
@@ -537,7 +588,7 @@ impl LocalLaunchResolution<'_> {
             dotcore_domain::deployment::artifact::LaunchIdentityResolution::NodeResolved;
         crate::model::engine::resolved_launch::validate_resolved_local_snapshot(&local, resolution)
             .map_err(ModelLaunchResolutionError::CatalogResolution)?;
-        Ok(local)
+        Ok((local, private))
     }
 }
 
@@ -1913,7 +1964,7 @@ mod tests {
         ] {
             let (target, inventory) =
                 crate::model::engine::test_support::execution_target_capabilities(platform);
-            let snapshot = resolve_local_launch(
+            let (snapshot, private) = resolve_local_launch(
                 &catalog,
                 &CatalogModelId("fixture-model".to_owned()),
                 "fixture-profile",
@@ -1940,7 +1991,7 @@ mod tests {
             .and_then(|resolution| {
                 resolution.generate_missing_secrets(&crate::RandomSecretGenerator)
             })
-            .and_then(|resolution| resolution.into_snapshot())
+            .and_then(|resolution| resolution.into_parts())
             .expect("manager admission");
 
             crate::model::engine::resolved_launch::validate_local_snapshot(&snapshot)
@@ -1963,11 +2014,11 @@ mod tests {
             )
             .expect("worker realization input");
             assert_eq!(
-                snapshot.custom_argument_tokens,
+                private.launch_inputs.unwrap().custom_arguments,
                 ["--synthetic-secret", secret]
             );
             assert!(
-                encoded
+                !encoded
                     .windows(secret.len())
                     .any(|bytes| bytes == secret.as_bytes())
             );

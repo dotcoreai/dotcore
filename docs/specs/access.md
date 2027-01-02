@@ -495,7 +495,11 @@ route.
 
 ### Secrets
 
-- Platform and provider credentials are stored as references, never as durable plaintext values.
+- Ordinary site declarations refer to secrets. They never contain the values, even in memory.
+  This includes provider credentials and copies in launch arguments. The site manager keeps the
+  values in a separate plaintext file accessible only to the account running Dotcore. This trusts
+  the manager's disk and anyone who can read its backups. Sign-in records and machine identities
+  stay separate.
 - A deployment's secret parameters, such as an app login or an engine key, belong to that
   deployment. Its controller generates or accepts them at creation, keeps them with the
   deployment, and gives each workload only the value or derived form it needs.
@@ -505,6 +509,11 @@ route.
   and telemetry never carry any of them.
 - A credential that can't be asked for later, such as an API key or a share string, is returned
   once, when it's created.
+- The management API accepts a Hugging Face token and reports whether one is set. It may show a
+  short identifying prefix, never the full token. The manager gives the full token only to the
+  artifact manager for an assigned model download, never to the workload. For a worker, check
+  the authenticated node, the current manager session and node process, and the deployment
+  assignment and generation before releasing the token.
 - Verification and serving each receive only the credential capability they need.
 - Private provider credentials stay apart from inference client credentials and public connection
   information.

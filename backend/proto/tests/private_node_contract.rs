@@ -57,7 +57,7 @@ fn private_descriptor_keeps_desired_views_service_free_with_typed_model_sections
     );
     assert_eq!(
         field_names(message(model, "ModelAssignment")),
-        ["declaration"]
+        ["declaration", "launch_inputs", "redaction"]
     );
     assert!(
         model
@@ -231,10 +231,10 @@ fn application_owner_extends_the_generic_envelope_with_bounded_failure_text_and_
         ]
     );
 
-    // The route id stays in the declaration; the assignment adds only the projected name.
+    // Service inputs and redaction values stay outside the declaration.
     assert_eq!(
         field_names(message(application, "ApplicationAssignment")),
-        ["declaration", "linked_route"]
+        ["declaration", "linked_route", "launch_secrets", "redaction"]
     );
     assert_eq!(
         field_names(message(application, "ApplicationLinkedRouteProjection")),
@@ -340,6 +340,7 @@ fn application_wire_round_trip_keeps_route_projection_pins_and_cleanup_receipt_e
                         "chat".to_owned(),
                     )),
                 }),
+                ..Default::default()
             },
             ApplicationAssignment {
                 declaration: Some(ApplicationDeploymentDeclaration {
@@ -351,6 +352,7 @@ fn application_wire_round_trip_keeps_route_projection_pins_and_cleanup_receipt_e
                         dotcore_proto::google::protobuf::Empty {},
                     )),
                 }),
+                ..Default::default()
             },
         ],
     };
@@ -472,7 +474,7 @@ fn application_wire_round_trip_keeps_route_projection_pins_and_cleanup_receipt_e
 }
 
 #[test]
-fn node_control_descriptor_defines_one_bidi_stream_with_its_own_payloads() {
+fn node_control_descriptor_separates_the_control_stream_from_download_lookups() {
     let descriptors =
         FileDescriptorSet::decode(FILE_DESCRIPTOR_SET).expect("generated descriptor set");
     let control = descriptor_file(&descriptors, "dotcore/site/private/v1/node_control.proto");
@@ -501,16 +503,28 @@ fn node_control_descriptor_defines_one_bidi_stream_with_its_own_payloads() {
         .collect::<Vec<_>>();
     assert_eq!(
         methods,
-        [(
-            "NodeControlService",
-            vec![(
-                "StreamNodeControl",
-                ".dotcore.site.private.v1.StreamNodeControlRequest",
-                ".dotcore.site.private.v1.StreamNodeControlResponse",
-                true,
-                true,
-            )]
-        )]
+        [
+            (
+                "NodeControlService",
+                vec![(
+                    "StreamNodeControl",
+                    ".dotcore.site.private.v1.StreamNodeControlRequest",
+                    ".dotcore.site.private.v1.StreamNodeControlResponse",
+                    true,
+                    true,
+                )]
+            ),
+            (
+                "ModelDownloadService",
+                vec![(
+                    "LookupHuggingFaceToken",
+                    ".dotcore.site.private.v1.LookupHuggingFaceTokenRequest",
+                    ".dotcore.site.private.v1.LookupHuggingFaceTokenResponse",
+                    false,
+                    false,
+                )]
+            )
+        ]
     );
 
     // Node payloads are the stream's own messages; views reuse the desired-view envelope.

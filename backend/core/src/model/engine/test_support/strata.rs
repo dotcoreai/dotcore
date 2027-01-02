@@ -198,12 +198,8 @@ pub(crate) fn inkling_model_snapshot(
     local_model_snapshot_with_options("inkling-2-mini", &model, &configuration, &values)
 }
 
-/// Returns [`local_model_snapshot`] from [`release_with_api_key`], with `api_key` as the value of
-/// its secret.
-pub(crate) fn local_model_snapshot_with_api_key(
-    model_id: &str,
-    api_key: &str,
-) -> ModelDeploymentSnapshot {
+/// A retained snapshot whose schema has a secret parameter. Its value is supplied separately.
+pub(crate) fn local_model_snapshot_with_api_key(model_id: &str) -> ModelDeploymentSnapshot {
     let mut snapshot = local_model_snapshot(model_id);
     let Some(model_deployment_snapshot::Source::Local(local)) = snapshot.source.as_mut() else {
         panic!("local fixture snapshot");
@@ -217,15 +213,6 @@ pub(crate) fn local_model_snapshot_with_api_key(
         .parameters
         .retain(|parameter| parameter.parameter_id != EXPERT_HOST_MEMORY_MIB_PARAMETER_ID);
     local.engine_parameter_schema = Some(schema);
-    local
-        .engine_parameter_values
-        .as_mut()
-        .expect("engine parameter values")
-        .values
-        .push(ParameterValue {
-            parameter_id: API_KEY_PARAMETER_ID.to_owned(),
-            value: Some(parameter_value::Value::String(api_key.to_owned())),
-        });
     refresh_launch_plan(local);
     snapshot
 }

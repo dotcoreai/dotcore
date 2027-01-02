@@ -24,15 +24,20 @@ pub(super) fn upstream_desired_deployment() -> ModelDeploymentDeclaration {
 pub(super) fn friend_desired_deployment() -> ModelDeploymentDeclaration {
     let mut deployment = valid_upstream_desired_deployment();
     deployment.model_deployment_id = "friend".to_owned();
-    deployment.upstream_desired_configuration = Some(friend_configuration());
+    deployment.upstream_desired_configuration = Some(
+        crate::model::repository::upstream_parts("friend", &friend_configuration(), None)
+            .unwrap()
+            .0,
+    );
     deployment
 }
 
 /// The configuration of [`friend_desired_deployment`].
 pub(super) fn friend_configuration() -> UpstreamModelDesiredConfiguration {
-    let mut configuration = valid_upstream_desired_deployment()
+    let configuration = valid_upstream_desired_deployment()
         .upstream_desired_configuration
         .expect("upstream configuration");
+    let mut configuration = crate::model::repository::public_upstream(&configuration);
     configuration.upstream_model_id = "gemma".to_owned();
     configuration.api_key = FRIEND_TOKEN.to_owned();
     configuration.endpoint = Some(OpenAiCompatibleEndpointConfiguration {

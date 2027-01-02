@@ -1243,6 +1243,7 @@ mod tests {
                         .map(|declaration| ApplicationAssignment {
                             declaration: Some(declaration),
                             linked_route: None,
+                            ..Default::default()
                         })
                         .collect(),
                 )

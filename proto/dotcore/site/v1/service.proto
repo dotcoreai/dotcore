@@ -8,8 +8,7 @@ import "google/protobuf/empty.proto";
 import "google/protobuf/field_mask.proto";
 import "google/protobuf/timestamp.proto";
 
-// Management API for configured machine inventory, current hardware snapshots and the site-wide
-// console settings.
+// Management API for operators to inspect machines and manage site-wide settings.
 service SiteService {
   rpc ListMachines(ListMachinesRequest) returns (ListMachinesResponse);
   rpc ListConfiguredExecutionTargets(ListConfiguredExecutionTargetsRequest) returns (ListConfiguredExecutionTargetsResponse);
@@ -22,6 +21,14 @@ service SiteService {
   // missing value or mask, or a mask path that is empty, repeated or not writable), UNAVAILABLE
   // (the settings were accepted but their save is uncertain; retry or read them back).
   rpc UpdateConsoleSettings(UpdateConsoleSettingsRequest) returns (UpdateConsoleSettingsResponse);
+
+  // Reports the running site's token status without contacting Hugging Face.
+  rpc GetHuggingFaceTokenStatus(GetHuggingFaceTokenStatusRequest) returns (GetHuggingFaceTokenStatusResponse);
+
+  // Applies the change to new file transfers before saving it. INVALID_ARGUMENT rejects missing
+  // operations and invalid tokens. UNAVAILABLE with dotcore-hugging-face-token-persistence: failed
+  // means the change took effect but may not survive restart, even when replacing a token.
+  rpc UpdateHuggingFaceToken(UpdateHuggingFaceTokenRequest) returns (UpdateHuggingFaceTokenResponse);
 }
 
 // Requests every configured machine in the site.
@@ -250,4 +257,36 @@ message UpdateConsoleSettingsRequest {
 message UpdateConsoleSettingsResponse {
   // The complete accepted console settings.
   ConsoleSettings settings = 1;
+}
+
+// Requests the site's Hugging Face download token status.
+message GetHuggingFaceTokenStatusRequest {}
+
+// Reports the running site's token status without checking validity.
+message GetHuggingFaceTokenStatusResponse {
+  // True when the running site supplies a token for new transfers.
+  bool configured = 1;
+
+  // First five characters of hf_ followed by at least nine ASCII letters or digits, otherwise empty.
+  string prefix = 2;
+}
+
+// Requests exactly one change to the site's Hugging Face download token.
+message UpdateHuggingFaceTokenRequest {
+  oneof operation {
+    // Add or replace the token with this nonempty secret.
+    string set = 1;
+
+    // Restore each downloading machine's local Hugging Face defaults.
+    google.protobuf.Empty remove = 2;
+  }
+}
+
+// Reports the site's status after the accepted change.
+message UpdateHuggingFaceTokenResponse {
+  // True when the site supplies a token after this change.
+  bool configured = 1;
+
+  // First five characters of hf_ followed by at least nine ASCII letters or digits, otherwise empty.
+  string prefix = 2;
 }

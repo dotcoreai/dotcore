@@ -258,6 +258,8 @@ async fn manager_controls_a_worker_hosted_application_across_restarts_and_discon
     )
     .await;
     assert_ready(&after_worker_restart, &placement, &health);
+    assert!(harness.manager().site_root().join("secrets.yaml").is_file());
+    assert!(!harness.worker().site_root().join("secrets.yaml").exists());
     assert!(worker_realizes(&harness, &deployment_id));
 
     // A frozen worker stops all contact. Once its liveness expires, the manager keeps the last
@@ -1030,6 +1032,11 @@ graph:
           input:
             inferenceRoute:
               projection: "APPLICATION_INFERENCE_ROUTE_PROJECTION_ROUTE_NAME"
+      secretBindings:
+        - bindingName: "inference-key"
+          environmentVariable: "INFERENCE_KEY"
+          inferenceApiKey: {}
+          form: "APPLICATION_SECRET_FORM_PLAIN"
       storageBindings: [{ bindingName: "data", displayName: "Data", description: "Application files.", mountPath: "/data", kind: "STORAGE_KIND_DATA", placements: ["STORAGE_PLACEMENT_DEPLOYMENT"] }]
       readiness: { httpGet: { portName: "http", path: "/health" } }
   noLogin: {}
@@ -1137,11 +1144,7 @@ fn start_harness(
 
 /// Returns the exact placement on the application target provisioned for the worker.
 fn node_application_placement(harness: &TwoProcessObservationHarness) -> ExactPlacement {
-    let site: Site = dotcore_proto::yaml::from_str(
-        &fs::read_to_string(harness.manager().site_root().join("site.yaml"))
-            .expect("manager site.yaml"),
-    )
-    .expect("manager site");
+    let site: Site = harness.manager_site();
     let target = site
         .execution_targets
         .iter()

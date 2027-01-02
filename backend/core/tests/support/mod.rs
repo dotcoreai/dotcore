@@ -249,7 +249,7 @@ pub async fn model_service_for(
 pub async fn wait_for_site_store_release(site_paths: &dotcore_domain::SitePaths) {
     relax_file_sync();
     let site_path = site_paths.root.join("site.yaml");
-    let Ok(site) = dotcore_proto::yaml::from_file::<Site>(&site_path) else {
+    let Ok(site) = dotcore_site::validation::decode_site(&site_path) else {
         return;
     };
     let node_lock_path = site_paths.root.join("node").join("state.pb.lock");
@@ -753,11 +753,8 @@ impl TwoProcessObservationHarness {
 
     /// Returns the manager's current site configuration.
     pub fn manager_site(&self) -> Site {
-        yaml::from_str(
-            &fs::read_to_string(self.manager.site_root().join("site.yaml"))
-                .expect("manager site.yaml"),
-        )
-        .expect("manager site")
+        dotcore_site::validation::decode_site(&self.manager.site_root().join("site.yaml"))
+            .expect("manager site")
     }
 
     /// Loads the validated node folder used by the worker process.

@@ -147,7 +147,7 @@ impl ModelPlanner {
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
     ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationError> {
-        let mut snapshot = self.resolve(
+        let (mut snapshot, private) = self.resolve(
             inputs,
             model_id,
             profile_id,
@@ -155,7 +155,7 @@ impl ModelPlanner {
             configuration,
             ResolutionPurpose::Preview,
         )?;
-        crate::model::engine::resolved_launch::strip_secret_engine_parameter_values(&mut snapshot);
+        crate::model::engine::resolved_launch::project_arguments(&mut snapshot, &private);
         Ok(snapshot)
     }
 
@@ -170,7 +170,13 @@ impl ModelPlanner {
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
         secrets: &dyn SecretGenerator,
-    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationError> {
+    ) -> Result<
+        (
+            ResolvedLocalModelDeploymentSnapshot,
+            dotcore_proto::dotcore::site::manager::v1::ModelSecrets,
+        ),
+        ModelDeclarationError,
+    > {
         self.resolve(
             inputs,
             model_id,
@@ -271,7 +277,13 @@ impl ModelPlanner {
         placement: &ExactPlacement,
         configuration: &LocalModelDeploymentConfiguration,
         purpose: ResolutionPurpose<'_>,
-    ) -> Result<ResolvedLocalModelDeploymentSnapshot, ModelDeclarationError> {
+    ) -> Result<
+        (
+            ResolvedLocalModelDeploymentSnapshot,
+            dotcore_proto::dotcore::site::manager::v1::ModelSecrets,
+        ),
+        ModelDeclarationError,
+    > {
         let catalog_model_id = CatalogModelId(model_id.to_owned());
         validate_model_profile(
             &catalog_model_id,
@@ -291,7 +303,7 @@ impl ModelPlanner {
         if let Some(workloads) = inputs.workloads.get(&target.site_node_id) {
             selected.capacity = std::mem::take(&mut selected.capacity).with_workloads(workloads);
         }
-        let local = crate::model::resolution::resolve_local_launch_on_selected_target(
+        let (local, private) = crate::model::resolution::resolve_local_launch_on_selected_target(
             &self.catalog,
             &catalog_model_id,
             profile_id,
@@ -307,14 +319,14 @@ impl ModelPlanner {
                 .generate_missing_secrets(secrets),
             ResolutionPurpose::Preview => Ok(resolution),
         })
-        .and_then(|resolution| resolution.into_snapshot())
+        .and_then(|resolution| resolution.into_parts())
         .map_err(launch_resolution_error)?;
         if local.model_id != model_id || local.profile_id != profile_id {
             return Err(ModelDeclarationError::InvalidState(
                 "Catalog snapshot does not match the selected model profile",
             ));
         }
-        Ok(local)
+        Ok((local, private))
     }
 
     #[cfg(test)]
@@ -622,6 +634,7 @@ mod tests {
         use crate::model::engine::test_support::strata::{
             API_KEY_GENERATED_LENGTH, API_KEY_PARAMETER_ID, CATALOG_MODEL,
         };
+        use crate::model::repository::ModelDeclarationRepository as _;
 
         let excluding_model = CATALOG_MODEL.replace(
             r#"excludedEngineParameterIds: ["expert-host-memory-mib"]"#,
@@ -647,22 +660,35 @@ mod tests {
                     &crate::capacity::NodeWorkloads::new(),
                 )
                 .expect("deployment");
-            (generator.calls(), local_snapshot(&deployment))
+            (
+                generator.calls(),
+                local_snapshot(&deployment),
+                planning
+                    .repository
+                    .private_values(&deployment)
+                    .unwrap()
+                    .parameters,
+            )
         };
 
         // The same fixture without the exclusion generates the key, so the exclusion is what
         // keeps it out below.
-        let (calls, included) = created(CATALOG_MODEL);
+        let (calls, included, values) = created(CATALOG_MODEL);
+        assert_eq!(secret_of(&included, API_KEY_PARAMETER_ID), None);
         assert_eq!(calls, 1);
         assert_eq!(
-            secret_of(&included, API_KEY_PARAMETER_ID),
+            values
+                .iter()
+                .find(|p| p.parameter_id == API_KEY_PARAMETER_ID)
+                .map(|p| p.value.clone()),
             Some(crate::test_support::sequential_secret(
                 1,
                 API_KEY_GENERATED_LENGTH as usize
             ))
         );
 
-        let (calls, excluded) = created(&excluding_model);
+        let (calls, excluded, values) = created(&excluding_model);
+        assert!(values.is_empty());
         assert_eq!(calls, 0);
         let stored = excluded
             .engine_parameter_values
@@ -735,9 +761,17 @@ mod tests {
             });
 
         // The previews and estimate drew nothing: the first generated value is the first call.
+        use crate::model::repository::ModelDeclarationRepository as _;
+        let private = |d: &ModelDeploymentDeclaration| {
+            planning.repository.private_values(d).unwrap().parameters
+        };
         let generated_local = local_snapshot(&generated);
+        assert_eq!(secret_of(&generated_local, API_KEY_PARAMETER_ID), None);
         assert_eq!(
-            secret_of(&generated_local, API_KEY_PARAMETER_ID),
+            private(&generated)
+                .into_iter()
+                .find(|p| p.parameter_id == API_KEY_PARAMETER_ID)
+                .map(|p| p.value),
             Some(crate::test_support::sequential_secret(
                 1,
                 API_KEY_GENERATED_LENGTH as usize
@@ -755,8 +789,12 @@ mod tests {
             ])
         );
         let kept_local = local_snapshot(&kept);
+        assert_eq!(secret_of(&kept_local, API_KEY_PARAMETER_ID), None);
         assert_eq!(
-            secret_of(&kept_local, API_KEY_PARAMETER_ID),
+            private(&kept)
+                .into_iter()
+                .find(|p| p.parameter_id == API_KEY_PARAMETER_ID)
+                .map(|p| p.value),
             Some(typed_key.to_owned())
         );
         assert_eq!(
@@ -786,6 +824,14 @@ mod tests {
                 .find(|deployment| deployment.model_deployment_id == created.model_deployment_id)
                 .expect("retained deployment");
             assert_eq!(retained.snapshot, created.snapshot);
+            assert_eq!(
+                reloaded
+                    .model_secrets(retained)
+                    .unwrap()
+                    .unwrap()
+                    .parameters,
+                private(created)
+            );
             crate::model::engine::resolved_launch::ResolvedModelLaunch::from_declaration(retained)
                 .expect("relaunch from the retained snapshot");
         }
@@ -1090,7 +1136,7 @@ mod tests {
         let (target, inventory) = crate::model::engine::test_support::execution_target_capabilities(
             dotcore_domain::ExecutionPlatform::linux_amd64(),
         );
-        let direct = crate::model::resolution::resolve_local_launch(
+        let (mut direct, private) = crate::model::resolution::resolve_local_launch(
             catalog.as_ref(),
             &CatalogModelId("fixture-model".to_owned()),
             "fixture-profile",
@@ -1100,8 +1146,9 @@ mod tests {
             None,
         )
         .and_then(|resolution| resolution.generate_missing_secrets(&crate::RandomSecretGenerator))
-        .and_then(|resolution| resolution.into_snapshot())
+        .and_then(|resolution| resolution.into_parts())
         .expect("direct launch resolution");
+        crate::model::engine::resolved_launch::project_arguments(&mut direct, &private);
 
         let preview = planning
             .preview(
@@ -1172,10 +1219,6 @@ mod tests {
             4
         );
         assert_eq!(
-            preview.custom_argument_tokens,
-            ["--port=9000", "--port", "8081", "  $(printf inert)  ",]
-        );
-        assert_eq!(
             preview
                 .desired_launch_plan
                 .as_ref()
@@ -1212,10 +1255,18 @@ mod tests {
             created.lifecycle_transition,
             ModelDeploymentLifecycleTransition::Create as i32
         );
-        let created_snapshot = match created.snapshot.expect("created snapshot").source {
+        let private = site.model_secrets(&created).unwrap().unwrap();
+        let mut created_snapshot = match created.snapshot.expect("created snapshot").source {
             Some(ModelDeploymentSnapshotSource::Local(local)) => local,
             _ => panic!("created local snapshot"),
         };
+        assert_eq!(
+            crate::model::engine::resolved_launch::project_arguments(
+                &mut created_snapshot,
+                &private
+            ),
+            configuration.custom_argument_tokens
+        );
         assert_eq!(created_snapshot, preview);
         assert_eq!(created.model_deployment_name, "Preview parity");
         let after = site.snapshot().expect("Site after creation");
@@ -1571,20 +1622,22 @@ mod tests {
         let authoritative = site.snapshot().expect("authoritative site");
         let authoritative_bytes = authoritative.encode_to_vec();
         assert!(
-            authoritative_bytes
+            !authoritative_bytes
                 .windows(other_node_secret.len())
                 .any(|window| window == other_node_secret.as_bytes())
         );
         assert!(
-            authoritative_bytes
+            !authoritative_bytes
                 .windows(upstream_secret.len())
                 .any(|window| window == upstream_secret.as_bytes())
         );
-        assert!(authoritative.model_deployments.iter().any(|candidate| {
-            candidate
-                .upstream_desired_configuration
-                .as_ref()
-                .is_some_and(|configuration| configuration.api_key == upstream_secret)
+        assert!(authoritative.model_deployments.iter().any(|d| {
+            site.model_secrets(d)
+                .unwrap()
+                .and_then(|s| s.upstream)
+                .and_then(|s| s.api_key)
+                .as_deref()
+                == Some(upstream_secret)
         }));
 
         let projection = NodeViewProjection::for_site_node(&authoritative, "worker-node")
@@ -1598,8 +1651,13 @@ mod tests {
                 .model_deployments()
                 .iter()
                 .cloned()
-                .map(|declaration| ModelAssignment {
-                    declaration: Some(declaration),
+                .map(|declaration| {
+                    let private = site.model_secrets(&declaration).unwrap().unwrap();
+                    ModelAssignment {
+                        declaration: Some(declaration),
+                        redaction: private.parameters,
+                        launch_inputs: private.launch_inputs,
+                    }
                 })
                 .collect(),
         }

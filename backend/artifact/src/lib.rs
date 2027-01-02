@@ -31,7 +31,7 @@ mod progress;
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-use dotcore_domain::deployment::launch_pin::PinSource;
+use dotcore_domain::deployment::{launch_pin::PinSource, secret::SecretValue};
 use dotcore_domain::nix::DotcoreSources;
 use dotcore_proto::dotcore::{
     application::v1::ResolvedApplicationDeploymentSnapshot,
@@ -121,6 +121,18 @@ impl ArtifactManager {
             self.nix_preparer = self.nix_preparer.with_roots(roots.clone());
         }
         self.nix = nix;
+        self
+    }
+
+    /// Binds this preparation to a fresh credential lookup for each actual file transfer.
+    pub fn with_hugging_face_token_source<F>(
+        mut self,
+        lookup: impl Fn() -> F + Send + Sync + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Result<Option<SecretValue>, ArtifactCacheError>> + Send + 'static,
+    {
+        self.model_cache = self.model_cache.with_token_source(lookup);
         self
     }
 

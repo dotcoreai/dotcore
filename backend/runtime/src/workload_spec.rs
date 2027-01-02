@@ -277,6 +277,12 @@ impl WorkloadSpec {
         for segment in &value.segments {
             match segment {
                 WorkloadValueSegment::Literal(literal) => resolved.push_str(literal),
+                WorkloadValueSegment::Private(value) => resolved.push_str(
+                    value
+                        .as_ref()
+                        .ok_or(WorkloadSpecError::MissingPrivateArgument)?
+                        .expose(),
+                ),
                 WorkloadValueSegment::Token(WorkloadToken::Executable) => {
                     resolved.push_str(&resolver.executable(&self.executable));
                 }
@@ -335,11 +341,20 @@ pub trait WorkloadTokenResolver {
 }
 
 /// Concrete command line produced by resolving a spec for one runtime.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedWorkloadCommand {
     pub executable: String,
     pub arguments: Vec<String>,
     pub environment: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for ResolvedWorkloadCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedWorkloadCommand")
+            .field("executable", &self.executable)
+            .field("argument_count", &self.arguments.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The program a workload runs: one path inside one executable artifact.
@@ -419,6 +434,14 @@ pub struct WorkloadValue {
 }
 
 impl WorkloadValue {
+    /// A private argument never contributes its bytes to display or identity. Only a fully bound
+    /// value can be resolved to a process command.
+    pub fn private(value: Option<dotcore_domain::deployment::secret::SecretValue>) -> Self {
+        Self {
+            segments: vec![WorkloadValueSegment::Private(value)],
+        }
+    }
+
     /// Builds a value that is used verbatim, even when it contains braces.
     pub fn literal(value: impl Into<String>) -> Self {
         let value = value.into();
@@ -485,7 +508,7 @@ impl WorkloadValue {
             .iter()
             .map(|segment| match segment {
                 WorkloadValueSegment::Literal(literal) => Some(literal.as_str()),
-                WorkloadValueSegment::Token(_) => None,
+                WorkloadValueSegment::Token(_) | WorkloadValueSegment::Private(_) => None,
             })
             .collect()
     }
@@ -497,7 +520,7 @@ impl WorkloadValue {
     fn tokens(&self) -> impl Iterator<Item = &WorkloadToken> {
         self.segments.iter().filter_map(|segment| match segment {
             WorkloadValueSegment::Token(token) => Some(token),
-            WorkloadValueSegment::Literal(_) => None,
+            WorkloadValueSegment::Literal(_) | WorkloadValueSegment::Private(_) => None,
         })
     }
 
@@ -518,6 +541,7 @@ impl fmt::Display for WorkloadValue {
                     formatter.write_str(&literal.replace('{', "{{").replace('}', "}}"))?;
                 }
                 WorkloadValueSegment::Token(token) => write!(formatter, "{token}")?,
+                WorkloadValueSegment::Private(_) => formatter.write_str("<private>")?,
             }
         }
         Ok(())
@@ -527,6 +551,8 @@ impl fmt::Display for WorkloadValue {
 /// One piece of a workload value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkloadValueSegment {
+    Private(Option<dotcore_domain::deployment::secret::SecretValue>),
+
     Literal(String),
 
     Token(WorkloadToken),
@@ -591,6 +617,8 @@ impl fmt::Display for WorkloadToken {
 /// Invalid workload spec or token syntax.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum WorkloadSpecError {
+    #[error("private argument is missing")]
+    MissingPrivateArgument,
     #[error(
         "workload value uses unknown token {token}; supported tokens are {{engine.executable}}, \
          {{artifact:<binding>}}, {{service:<name>.host}}, and {{service:<name>.port}}"
@@ -874,6 +902,32 @@ mod tests {
             renumbered.reconcile_generation(&target)
         );
         assert_ne!(fingerprint(&spec), fingerprint(&renumbered));
+    }
+
+    #[test]
+    fn private_arguments_are_exact_at_execution_and_never_part_of_the_runtime_identity() {
+        use dotcore_domain::deployment::secret::SecretValue;
+
+        let mut spec = literal_spec();
+        spec.arguments.push(WorkloadValue::private(None));
+        assert_eq!(
+            spec.resolve(&ContainerResolver),
+            Err(WorkloadSpecError::MissingPrivateArgument)
+        );
+        let expected = spec.reconcile_generation(&target());
+        for value in [
+            "PRIVATE-token",
+            "--key=PRIVATE-{service:http.port}",
+            "  PRIVATE with spaces  ",
+            "",
+        ] {
+            spec.arguments[2] = WorkloadValue::private(Some(SecretValue::new(value.to_owned())));
+            assert_eq!(spec.reconcile_generation(&target()), expected);
+            assert!(!format!("{spec:?}").contains("PRIVATE"));
+            let command = spec.resolve(&ContainerResolver).unwrap();
+            assert_eq!(command.arguments, ["--port", "8080", value]);
+            assert!(!format!("{command:?}").contains("PRIVATE"));
+        }
     }
 
     #[test]

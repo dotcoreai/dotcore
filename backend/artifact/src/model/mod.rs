@@ -24,8 +24,8 @@ use std::{
 
 use anyhow::anyhow;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use dotcore_domain::real_time;
-use futures_util::{StreamExt, stream::FuturesUnordered};
+use dotcore_domain::{deployment::secret::SecretValue, real_time};
+use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use hf_hub::{
     HFClient, HFError,
     progress::{DownloadEvent, Progress, ProgressEvent, ProgressHandler},
@@ -46,11 +46,15 @@ const HUGGING_FACE_ENDPOINT: &str = "https://huggingface.co";
 const VERIFICATION_MARKER_VERSION: u8 = 1;
 static MARKER_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
 
+type TokenSource =
+    dyn Fn() -> BoxFuture<'static, Result<Option<SecretValue>, ArtifactCacheError>> + Send + Sync;
+
 /// Limited private Hugging Face cache coordinator for known immutable catalog model artifacts.
 #[derive(Clone)]
 pub struct ModelArtifactCache {
     root: PathBuf,
     client: HFClient,
+    token_source: Option<Arc<TokenSource>>,
     progress: Option<Progress>,
     failed_digests: Arc<Mutex<BTreeSet<String>>>,
     digest_count: Option<Arc<AtomicUsize>>,
@@ -69,6 +73,17 @@ impl ModelArtifactCache {
             .endpoint(HUGGING_FACE_ENDPOINT)
             .build();
         Self::with_client(root, client, None, None)
+    }
+
+    pub(super) fn with_token_source<F>(
+        mut self,
+        lookup: impl Fn() -> F + Send + Sync + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Result<Option<SecretValue>, ArtifactCacheError>> + Send + 'static,
+    {
+        self.token_source = Some(Arc::new(move || Box::pin(lookup())));
+        self
     }
 
     /// Returns the cache root directory.
@@ -426,12 +441,11 @@ impl ModelArtifactCache {
                         false,
                         cancellation,
                         self.download_hugging_face_file(
-                            repository,
-                            revision,
-                            path,
+                            (repository, revision, path),
                             false,
                             cancellation,
                             reports,
+                            || Ok(()),
                         ),
                     )
                     .await?
@@ -508,8 +522,19 @@ impl ModelArtifactCache {
                     let force = sources.contains_key(&path);
                     let publication_absent = fs::symlink_metadata(&publication)
                         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-                    if (!publication_absent || force) && !reserved_remote {
-                        if let Err(error) = self.reserve_snapshot_remote_repair(&state_path) {
+                    // Taking the file lock before releasing the coordinate lock makes a concurrent
+                    // writer's source probe wait for this fetch, so it never reads the recorded
+                    // failure of a repair that is still in progress as a finished one.
+                    let _file_lock = self
+                        .lock_hugging_face_file(repository, revision, &path, cancellation)
+                        .await?;
+                    let before_send = || {
+                        if !publication_absent || force || reserved_remote {
+                            let reservation = if reserved_remote {
+                                Ok(())
+                            } else {
+                                self.reserve_snapshot_remote_repair(&state_path)
+                            };
                             self.record_snapshot_repair_failure(
                                 &coordinate,
                                 &publication,
@@ -517,26 +542,12 @@ impl ModelArtifactCache {
                                 &state_path,
                                 SnapshotRepairCause::IncompleteRemote,
                             )?;
-                            return Err(error);
+                            reservation?;
+                            reserved_remote = true;
                         }
-                        reserved_remote = true;
-                    }
-                    if reserved_remote {
-                        self.record_snapshot_repair_failure(
-                            &coordinate,
-                            &publication,
-                            &sources,
-                            &state_path,
-                            SnapshotRepairCause::IncompleteRemote,
-                        )?;
-                    }
-                    // Taking the file lock before releasing the coordinate lock makes a concurrent
-                    // writer's source probe wait for this fetch, so it never reads the recorded
-                    // failure of a repair that is still in progress as a finished one.
-                    let _file_lock = self
-                        .lock_hugging_face_file(repository, revision, &path, cancellation)
-                        .await?;
-                    drop(lock);
+                        drop(lock);
+                        Ok(())
+                    };
                     if let Some(progress) = reports.progress {
                         progress.file_started(0);
                     }
@@ -548,12 +559,11 @@ impl ModelArtifactCache {
                             force,
                             cancellation,
                             self.download_hugging_face_file(
-                                repository,
-                                revision,
-                                &path,
+                                (repository, revision, &path),
                                 force,
                                 cancellation,
                                 reports,
+                                before_send,
                             ),
                         )
                         .await?
@@ -797,21 +807,47 @@ impl ModelArtifactCache {
         }
     }
 
+    /// Resolves credentials under the file lock, only after the last cache probe missed.
+    async fn transfer_client(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<HFClient, ArtifactCacheError> {
+        let Some(lookup) = &self.token_source else {
+            return Ok(self.client.clone());
+        };
+        let token = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(ArtifactCacheError::Cancelled),
+            result = lookup() => result?,
+        };
+        let Some(token) = token else {
+            return Ok(self.client.clone());
+        };
+        HFClient::builder()
+            .cache_dir(&self.root)
+            .endpoint(self.client.endpoint())
+            .token(token.expose())
+            .build()
+            .map_err(|_| ArtifactCacheError::message("Hugging Face download client setup failed"))
+    }
+
     /// Sends one snapshot file's Hub download; callers hold the file's lock.
     async fn download_hugging_face_file(
         &self,
-        repository: &str,
-        revision: &str,
-        path: &str,
+        (repository, revision, path): (&str, &str, &str),
         force: bool,
         cancellation: &CancellationToken,
         reports: ArtifactReports<'_>,
+        before_send: impl FnOnce() -> Result<(), ArtifactCacheError>,
     ) -> Result<(), ArtifactCacheError> {
         check_cancellation(cancellation)?;
         let (owner, name) = repository
             .split_once('/')
             .expect("validated Hugging Face repository has an owner and name");
-        let model = self.client.model(owner, name);
+        let client = self.transfer_client(cancellation).await?;
+        check_cancellation(cancellation)?;
+        before_send()?;
+        let model = client.model(owner, name);
         let request = model
             .download_file()
             .filename(path)
@@ -829,11 +865,9 @@ impl ModelArtifactCache {
             result = request => result
                 .map(|_| ())
                 .map_err(|error| {
-                    anyhow::Error::new(error)
-                        .context(format!(
-                            "Hugging Face snapshot file download failed for {repository}@{revision}",
-                        ))
-                        .into()
+                    download_failure(error, format!(
+                        "Hugging Face snapshot file download failed for {repository}@{revision}"
+                    ))
                 }),
         };
         if result.is_ok() {
@@ -1088,7 +1122,8 @@ impl ModelArtifactCache {
         let (owner, name) = repository
             .split_once('/')
             .expect("validated Hugging Face repository has an owner and name");
-        let model = self.client.model(owner, name);
+        let client = self.transfer_client(cancellation).await?;
+        let model = client.model(owner, name);
         let request = model
             .download_file()
             .filename(file)
@@ -1104,14 +1139,12 @@ impl ModelArtifactCache {
             biased;
             () = cancellation.cancelled() => Err(ArtifactCacheError::Cancelled),
             result = request => result
-            .map(|_| ())
-            .map_err(|error| {
-                anyhow::Error::new(error)
-                    .context(format!(
+                .map(|_| ())
+                .map_err(|error| {
+                    download_failure(error, format!(
                         "Hugging Face artifact download failed for {repository}@{revision}"
                     ))
-                    .into()
-            }),
+                }),
         };
         if result.is_ok() {
             reports
@@ -1340,6 +1373,7 @@ impl ModelArtifactCache {
         }
         Ok(Self {
             root,
+            token_source: None,
             client: client.map_err(|error| {
                 ArtifactCacheError::from(
                     anyhow::Error::new(error).context("Hugging Face client setup failed"),
@@ -1354,6 +1388,18 @@ impl ModelArtifactCache {
             pointer_rewrite: None,
             refuse_hard_links: false,
         })
+    }
+}
+
+// Hub errors can contain arbitrary response headers, bodies and signed URLs. Do not
+// retain that data in a diagnostic chain, even when the outer message is safe.
+fn download_failure(error: HFError, context: String) -> ArtifactCacheError {
+    match error {
+        HFError::AuthRequired { .. } | HFError::Forbidden { .. } => {
+            ArtifactCacheError::AccessDenied
+        }
+        HFError::Io(source) => ArtifactCacheError::context(context, source),
+        _ => ArtifactCacheError::message(context),
     }
 }
 
@@ -1492,6 +1538,12 @@ pub struct ModelArtifactPreparation {
 pub enum ArtifactCacheError {
     #[error("Model artifact preparation was cancelled")]
     Cancelled,
+
+    #[error("Could not obtain download credentials from the site manager")]
+    TokenLookup,
+
+    #[error("Hugging Face denied access to this model file")]
+    AccessDenied,
 
     #[error("Hugging Face cache repair did not satisfy the declared SHA-256 digest")]
     DeclaredDigestMismatch,
@@ -2930,6 +2982,7 @@ impl ModelArtifactCache {
             HFClient::builder()
                 .cache_dir(root)
                 .endpoint(endpoint)
+                .token("synthetic-machine")
                 .build(),
             None,
             None,
@@ -2955,16 +3008,9 @@ impl ModelArtifactCache {
         endpoint: &str,
         digest_count: Arc<AtomicUsize>,
     ) -> Self {
-        Self::with_client(
-            root.clone(),
-            HFClient::builder()
-                .cache_dir(root)
-                .endpoint(endpoint)
-                .build(),
-            None,
-            Some(digest_count),
-        )
-        .expect("test cache")
+        let mut cache = Self::for_test(root, endpoint);
+        cache.digest_count = Some(digest_count);
+        cache
     }
 
     #[cfg(test)]

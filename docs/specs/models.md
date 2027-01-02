@@ -409,6 +409,9 @@ never redefine it.
 
 - References the engine executable, artifacts and service endpoints symbolically, never as
   runtime-specific paths, mounts or ports. The runtime resolves them ([runtime](runtime.md)).
+- Keeps custom arguments and copies of credential values in the deployment's private inputs.
+  The plan refers to those inputs so the hosting node can reproduce the exact argument order
+  and values without consulting the catalog.
 
 ### Upstream deployment
 
@@ -416,6 +419,8 @@ never redefine it.
   credentials stay private. It never keeps the local port a tunnel uses.
 - A saved credential goes only to the endpoint it was saved for. Changing the endpoint's scheme,
   host or port needs the credential again; a change of path alone keeps it.
+- A credential change invalidates prior health checks, revocations and serving decisions for
+  that endpoint. Renaming the deployment or changing unrelated site secrets does not.
 - Has no local model artifact, engine, runtime workload or exact placement. Dotcore never invents
   local hardware, engine or placement data for it.
 - Local and upstream are the only kinds of serving source.

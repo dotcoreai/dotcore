@@ -18,6 +18,7 @@ pub mod manager_trust;
 pub mod membership;
 pub mod node;
 pub mod persistence;
+mod private_site;
 pub mod private_transport;
 pub mod repository;
 pub mod reset;

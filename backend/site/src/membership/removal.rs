@@ -13,23 +13,20 @@ use std::{
 };
 
 use dotcore_domain::{inference_route::classify_unload_set, scheduling_rule::remove_deployments};
-use dotcore_proto::{
-    dotcore::{
-        application::v1::{ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState},
-        deployment::v1::ExactPlacement,
-        model::v1::{ModelDeploymentDeclaration, ModelDeploymentDesiredState},
-        site::v1::{ExecutionTarget, Site, SiteNode},
-    },
-    yaml,
+use dotcore_proto::dotcore::{
+    application::v1::{ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState},
+    deployment::v1::ExactPlacement,
+    model::v1::{ModelDeploymentDeclaration, ModelDeploymentDesiredState},
+    site::v1::{ExecutionTarget, Site, SiteNode},
 };
 use tracing::warn;
 
 use crate::{
     SITE_FILE,
-    atomic::{AtomicError, StdFileSystem, persist_bytes},
     initial::input_store::SiteInputLock,
     manager_trust::{SITE_TRUST_DIRECTORY, WORKER_PIN_DIRECTORY},
     membership::OfflineSite,
+    persistence::{AtomicSiteFileWriter, SiteStorageError},
     repository::{ApplicationRouteReference, SiteRepositoryError, application_route_references},
     validation::{SiteDeclarationRules, validate_site},
 };
@@ -303,19 +300,30 @@ pub(super) fn unpublish_node(
     _lock: &SiteInputLock,
     plan: &NodeRemovalPlan,
 ) -> Result<(), NodeRemovalError> {
-    let site_yaml = yaml::to_string(&plan.updated_site).map_err(NodeRemovalError::SerializeSite)?;
-    match persist_bytes(
-        &StdFileSystem,
+    let (site, previous) = crate::private_site::load(&site_root.join(SITE_FILE))
+        .map_err(NodeRemovalError::SiteUnreadable)?;
+    let mut updated = plan.updated_site.clone();
+    if site.secret_generation != updated.secret_generation {
+        return Err(NodeRemovalError::Storage(anyhow::anyhow!(
+            "site changed since planning removal"
+        )));
+    }
+    let secrets = crate::private_site::retained(&updated, &previous);
+    crate::private_site::select(&mut updated, &previous, &secrets)
+        .map_err(NodeRemovalError::InvalidSite)?;
+    match crate::private_site::publish(
         &site_root.join(SITE_FILE),
-        site_yaml.as_bytes(),
+        &updated,
+        &secrets,
+        &AtomicSiteFileWriter,
     ) {
         Ok(()) => {}
-        Err(error @ AtomicError::Storage(_)) => {
+        Err(error @ SiteStorageError::Storage(_)) => {
             return Err(NodeRemovalError::Storage(
                 anyhow::Error::new(error).context("replace site.yaml"),
             ));
         }
-        Err(error @ AtomicError::OutcomeUncertain(_)) => {
+        Err(error @ SiteStorageError::OutcomeUncertain(_)) => {
             return Err(NodeRemovalError::OutcomeUncertain(
                 anyhow::Error::new(error).context("replace site.yaml"),
             ));
@@ -389,9 +397,6 @@ pub enum NodeRemovalError {
 
     #[error("site.yaml could not be read: {0}")]
     SiteUnreadable(#[source] SiteRepositoryError),
-
-    #[error("updated site.yaml could not be serialized: {0}")]
-    SerializeSite(#[source] dotcore_proto::yaml::RestrictedYamlError),
 
     #[error(
         "node removal storage failed; site.yaml still declares the node, retry the removal: {0}"
@@ -1094,11 +1099,7 @@ pub(super) mod tests {
                 &crate::test_support::site_declaration_rules(),
             )
             .expect("fixture site is valid");
-            fs::write(
-                self.root.join(SITE_FILE),
-                yaml::to_string(&self.site_with_worker).expect("yaml"),
-            )
-            .expect("write site.yaml");
+            crate::test_support::write_site(&self.root.join(SITE_FILE), &self.site_with_worker);
         }
 
         fn manager_application_target(&self) -> ExecutionTarget {

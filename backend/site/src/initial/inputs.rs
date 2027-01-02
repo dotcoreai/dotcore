@@ -59,6 +59,7 @@ pub struct InitialSiteInputs {
 /// Rules for a freshly composed site, which declares no model deployment, so no owner rule is
 /// ever reached.
 const INITIAL_SITE_RULES: SiteDeclarationRules = SiteDeclarationRules {
+    validate_application_credentials: |_, _| false,
     validate_local_model_declaration: |_| {
         Err(dotcore_catalog::CatalogError::Invalid(anyhow::anyhow!(
             "initial site inputs declare no model deployment"
@@ -100,6 +101,7 @@ impl InitialSiteInputs {
             inference_routes: Vec::new(),
             hardware_observation: None,
             console_settings: None,
+            secret_generation: None,
             scheduling_rules: Vec::new(),
             scheduling_rule_identity_allocator: None,
             model_shares: Vec::new(),
@@ -176,7 +178,7 @@ impl InitialSiteInputs {
 
     /// Returns whether runtime-owned declarations are present.
     pub fn contains_runtime_declarations(&self) -> bool {
-        contains_workload_declarations(&self.site) || !self.site.api_keys.is_empty()
+        contains_runtime_declarations(&self.site)
     }
 
     /// Returns the complete desired site declaration.
@@ -189,9 +191,11 @@ impl InitialSiteInputs {
         &self.node
     }
 
-    /// Serializes the desired site using the restricted typed YAML utility.
+    /// Serializes the initial declarations for a new site.
+    /// A loaded site with private values requires a whole-site save instead.
     pub fn site_yaml(&self) -> Result<String, InitialSiteCompositionError> {
-        yaml::to_string(&self.site).map_err(InitialSiteCompositionError::SerializeSiteYaml)
+        crate::private_site::initial_yaml(&self.site)
+            .map_err(InitialSiteCompositionError::SerializeSiteYaml)
     }
 
     /// Serializes the server-local node binding using the restricted typed YAML utility.
@@ -275,7 +279,7 @@ pub enum InitialSiteCompositionError {
 
     /// Generated desired site YAML could not be serialized.
     #[error("generated site.yaml could not be serialized: {0}")]
-    SerializeSiteYaml(#[source] dotcore_proto::yaml::RestrictedYamlError),
+    SerializeSiteYaml(#[source] SiteRepositoryError),
 
     /// Generated node binding YAML could not be serialized.
     #[error("generated node.yaml could not be serialized: {0}")]
@@ -296,6 +300,12 @@ pub enum InitialSiteInputLoadError {
     /// The binding did not refer to exactly one declared SiteNode.
     #[error("node.yaml binding load failed: {0}")]
     NodeBinding(#[from] NodeBindingError),
+}
+
+pub(super) fn contains_runtime_declarations(site: &Site) -> bool {
+    contains_workload_declarations(site)
+        || !site.api_keys.is_empty()
+        || site.secret_generation.is_some()
 }
 
 pub(super) fn contains_workload_declarations(site: &Site) -> bool {

@@ -9,6 +9,7 @@ import {
   UpdateConsoleSettingsRequestSchema,
 } from "@/gen/dotcore/site/v1/service_pb";
 import { FakeConsoleSettings } from "@/test/fake-console-settings";
+import { fakeSiteClient } from "@/test/fake-site-client";
 import { renderWithClients } from "@/test/render-with-clients";
 import { setupUser } from "@/test/user";
 import { ThemeProvider } from "@/theme/theme-provider";
@@ -32,6 +33,7 @@ function renderConsole(initialEntry: string, settings: FakeConsoleSettings) {
     {
       resourceWatchClient: settings.resourceWatchClient(),
       siteClient: {
+        ...fakeSiteClient(),
         listConfiguredExecutionTargets: () =>
           Promise.resolve(create(ListConfiguredExecutionTargetsResponseSchema)),
         updateConsoleSettings: settings.updateConsoleSettings,

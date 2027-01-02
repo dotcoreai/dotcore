@@ -1,31 +1,37 @@
-//! Atomic replacement of canonical desired site YAML.
+//! Atomic publication of the manager's site declaration.
+//!
+//! A failed replacement leaves the previous declaration in place. A failure to confirm a
+//! replacement is distinct: the new declaration may be visible without being durable.
 
-use std::os::unix::fs::OpenOptionsExt;
-use std::{
-    fs::{self, File, OpenOptions},
-    io::Write,
-    path::Path,
-};
+use std::path::Path;
 
-use anyhow::anyhow;
+use crate::atomic::{self, AtomicError, FileSystem, StdFileSystem};
 
-pub trait SiteFileWriter: Send + Sync {
-    fn replace(&self, path: &Path, contents: &str) -> Result<(), SiteStorageError>;
-}
+pub(crate) trait SiteFileWriter: Send + Sync {
+    fn filesystem(&self) -> &dyn FileSystem {
+        &StdFileSystem
+    }
 
-pub struct AtomicSiteFileWriter;
-
-impl SiteFileWriter for AtomicSiteFileWriter {
     fn replace(&self, path: &Path, contents: &str) -> Result<(), SiteStorageError> {
-        let parent = Self::parent_directory(path)?;
-        let temporary = Self::temporary_path(parent, path)?;
-        let write_result = Self::persist_replacement(parent, path, &temporary, contents);
-        if write_result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        write_result
+        atomic::persist_bytes(self.filesystem(), path, contents.as_bytes()).map_err(|error| {
+            match error {
+                // A rename error can arrive after the entry changed. Membership must then
+                // restore the accepted site just as it does after an unconfirmed directory sync.
+                AtomicError::Storage(source)
+                    if std::fs::read(path).is_ok_and(|bytes| bytes == contents.as_bytes()) =>
+                {
+                    SiteStorageError::OutcomeUncertain(source)
+                }
+                AtomicError::Storage(source) => SiteStorageError::Storage(source),
+                AtomicError::OutcomeUncertain(source) => SiteStorageError::OutcomeUncertain(source),
+            }
+        })
     }
 }
+
+pub(crate) struct AtomicSiteFileWriter;
+
+impl SiteFileWriter for AtomicSiteFileWriter {}
 
 #[derive(Debug, thiserror::Error)]
 pub enum SiteStorageError {
@@ -34,77 +40,6 @@ pub enum SiteStorageError {
 
     #[error("site storage outcome is uncertain: {0}")]
     OutcomeUncertain(#[source] anyhow::Error),
-}
-
-impl AtomicSiteFileWriter {
-    fn parent_directory(path: &Path) -> Result<&Path, SiteStorageError> {
-        path.parent().ok_or_else(|| {
-            SiteStorageError::Storage(anyhow!("site.yaml path has no parent directory"))
-        })
-    }
-
-    fn temporary_path(parent: &Path, path: &Path) -> Result<std::path::PathBuf, SiteStorageError> {
-        static SEQUENCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let file_name = path
-            .file_name()
-            .ok_or_else(|| SiteStorageError::Storage(anyhow!("site.yaml path has no file name")))?;
-        Ok(parent.join(format!(
-            ".{}.{}.tmp",
-            file_name.to_string_lossy(),
-            SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        )))
-    }
-
-    fn persist_replacement(
-        parent: &Path,
-        path: &Path,
-        temporary: &Path,
-        contents: &str,
-    ) -> Result<(), SiteStorageError> {
-        let mut options = OpenOptions::new();
-        options.create_new(true).write(true);
-        options.mode(0o600);
-        let mut file = options.open(temporary).map_err(|error| {
-            SiteStorageError::Storage(
-                anyhow::Error::new(error).context("could not create site.yaml replacement"),
-            )
-        })?;
-        Self::write_and_sync_replacement(&mut file, contents)?;
-        Self::rename_replacement(temporary, path)?;
-        Self::confirm_replacement(parent)
-    }
-
-    fn write_and_sync_replacement(file: &mut File, contents: &str) -> Result<(), SiteStorageError> {
-        // Replacement contents must be durable before their name replaces site.yaml.
-        file.write_all(contents.as_bytes())
-            .and_then(|_| dotcore_domain::fs_sync::sync(file))
-            .map_err(|error| {
-                SiteStorageError::Storage(
-                    anyhow::Error::new(error).context("could not write site.yaml replacement"),
-                )
-            })
-    }
-
-    fn rename_replacement(temporary: &Path, path: &Path) -> Result<(), SiteStorageError> {
-        fs::rename(temporary, path).map_err(|error| {
-            SiteStorageError::Storage(
-                anyhow::Error::new(error).context("could not atomically replace site.yaml"),
-            )
-        })
-    }
-
-    fn confirm_replacement(parent: &Path) -> Result<(), SiteStorageError> {
-        // The renamed site.yaml entry is durable only after syncing its parent directory.
-        File::open(parent)
-            .and_then(|directory| dotcore_domain::fs_sync::sync(&directory))
-            .map_err(|error| {
-                SiteStorageError::OutcomeUncertain(
-                    anyhow::Error::new(error).context(
-                        "could not confirm site.yaml parent directory sync after replacement",
-                    ),
-                )
-            })
-    }
 }
 
 #[cfg(test)]

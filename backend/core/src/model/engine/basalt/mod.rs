@@ -152,8 +152,9 @@ impl EngineDefinition for Basalt {
     fn translate(
         &self,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
+        custom: &[String],
     ) -> anyhow::Result<PortableModelLaunchPlan> {
-        plan::translate(snapshot).map_err(|error| match error {
+        plan::translate_with_custom(snapshot, custom).map_err(|error| match error {
             plan::BasaltPlanError::CustomArgument(flag) => {
                 CustomArgumentConflict::unsupported("Basalt", &flag).into()
             }

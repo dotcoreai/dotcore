@@ -971,6 +971,319 @@ async fn joined_node_folder_binds_a_private_host_name_resolved_at_startup() {
     );
 }
 
+#[tokio::test]
+async fn site_token_follows_real_manager_and_worker_transfers_across_reconnects() {
+    use dotcore_proto::dotcore::site::private::v1::{
+        LookupHuggingFaceTokenRequest, model_download_service_client::ModelDownloadServiceClient,
+    };
+    use sha2::{Digest, Sha256};
+
+    let manager_port = dotcore::testing::reserve_port();
+    let worker_port = dotcore::testing::reserve_port();
+    let manager_address = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, manager_port.port()));
+    let root = support::temporary_fast_fixture();
+    let model = root.join("catalog/models/fixture-model.yaml");
+    let declaration = fs::read_to_string(&model).unwrap();
+    fs::write(
+        &model,
+        declaration.replace(&"0".repeat(64), &hex::encode(Sha256::digest(b"model"))),
+    )
+    .unwrap();
+    let worker_parent = support::canonical_tempdir().unwrap();
+    let node_root = worker_parent.path().join("worker");
+    support::join_worker(
+        &root,
+        &format!("https://{manager_address}"),
+        &node_root,
+        support::WORKER_DISPLAY_NAME,
+        "127.0.0.2".parse().unwrap(),
+        worker_port.port(),
+        None,
+    );
+    let manager_config = || {
+        let mut config = manager_role_configuration(support::configuration(&root));
+        let BackendRole::Manager(manager) = &mut config.role else {
+            unreachable!()
+        };
+        manager.private_listener = dotcore::composition::ManagerPrivateListener::Configured(
+            manager_address.to_string().parse().unwrap(),
+        );
+        config
+    };
+    let worker_config = |cache: &str| {
+        let mut config = joined_node_configuration(support::configuration(&node_root));
+        config.site_paths.cache_root = worker_parent.path().join(cache);
+        config.telemetry_directory = Some(node_root.join("telemetry"));
+        config
+    };
+
+    let mut hub = ModelHub::start().await;
+    let manager = DownloadNode::start(manager_config(), &hub).await;
+    let worker = DownloadNode::start(worker_config("first"), &hub).await;
+    let address = manager.management.unwrap();
+    support::wait_for_worker_observation(address, NodeObservationState::Connected).await;
+    update_token(address, Some("synthetic-manager")).await;
+    let local =
+        support::place_model(address, "fixture-node", "fixture-target", "local-model").await;
+    hub.expect_transfer("synthetic-manager").await;
+    support::wait_for_ready(address, &local).await;
+    update_token(address, Some("synthetic-worker")).await;
+    let remote = support::place_model(
+        address,
+        support::WORKER_NODE_ID,
+        support::WORKER_MODEL_TARGET_ID,
+        "remote-model",
+    )
+    .await;
+    hub.expect_transfer("synthetic-worker").await;
+    support::wait_for_ready(address, &remote).await;
+
+    // The worker reconnects to the new manager session without re-downloading cached files.
+    manager.stop().await;
+    let manager = DownloadNode::start(manager_config(), &hub).await;
+    let address = manager.management.unwrap();
+    support::wait_for_worker_observation(address, NodeObservationState::Connected).await;
+    support::wait_for_ready(address, &remote).await;
+    support::wait_for_ready(address, &local).await;
+    assert!(matches!(
+        hub.requests.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    worker.stop().await;
+    support::wait_for_worker_observation(address, NodeObservationState::Disconnected).await;
+    let worker = DownloadNode::start(worker_config("second"), &hub).await;
+    hub.expect_transfer("synthetic-worker").await;
+    support::wait_for_ready(address, &remote).await;
+
+    update_token(address, None).await;
+    worker.stop().await;
+    support::wait_for_worker_observation(address, NodeObservationState::Disconnected).await;
+    let worker = DownloadNode::start(worker_config("third"), &hub).await;
+    hub.expect_transfer("synthetic-machine").await;
+    support::wait_for_ready(address, &remote).await;
+    let channel = support::private_tls_endpoint(manager_address, &node_root)
+        .connect()
+        .await
+        .unwrap();
+    let mut client = ModelDownloadServiceClient::new(channel);
+    let denied = client
+        .lookup_hugging_face_token(LookupHuggingFaceTokenRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code(), tonic::Code::PermissionDenied);
+    worker.stop().await;
+    support::wait_for_worker_observation(address, NodeObservationState::Disconnected).await;
+
+    // The existing TLS connection must stop admitting calls when its pin is withdrawn.
+    use dotcore_proto::dotcore::site::v1::{
+        RemoveMachineRequest, remove_machine_response,
+        site_membership_service_client::SiteMembershipServiceClient,
+    };
+    let removed =
+        SiteMembershipServiceClient::new(support::management::management_channel(address).await)
+            .remove_machine(RemoveMachineRequest {
+                node_id: support::WORKER_NODE_ID.to_owned(),
+                forget_deployments: true,
+                validate_only: false,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+    assert!(matches!(
+        removed.outcome,
+        Some(remove_machine_response::Outcome::Removed(_))
+    ));
+    let denied = client
+        .lookup_hugging_face_token(LookupHuggingFaceTokenRequest::default())
+        .await
+        .unwrap_err();
+    assert!(dotcore_site::private_transport::is_not_a_member(&denied));
+    manager.stop().await;
+    let mut checked = std::collections::BTreeSet::new();
+    assert_no_download_token(&node_root, &mut checked);
+    for kind in ["pb", "jsonl", "log"] {
+        assert!(
+            checked.contains(kind),
+            "missing {kind} records: {checked:?}"
+        );
+    }
+}
+
+async fn update_token(address: std::net::SocketAddr, token: Option<&str>) {
+    use dotcore_proto::dotcore::site::v1::{
+        UpdateHuggingFaceTokenRequest, update_hugging_face_token_request::Operation,
+    };
+    let operation = token.map_or(Operation::Remove(Empty {}), |token| {
+        Operation::Set(token.to_owned())
+    });
+    let result = SiteServiceClient::new(support::management::management_channel(address).await)
+        .update_hugging_face_token(UpdateHuggingFaceTokenRequest {
+            operation: Some(operation),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(result.configured, token.is_some());
+}
+
+fn assert_no_download_token(directory: &Path, checked: &mut std::collections::BTreeSet<String>) {
+    for entry in fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        let path = entry.path();
+        if kind.is_dir() {
+            assert_no_download_token(&path, checked);
+        } else if kind.is_file()
+            && let Some(ext @ ("pb" | "jsonl" | "log" | "json")) =
+                path.extension().and_then(|ext| ext.to_str())
+        {
+            let bytes = fs::read(&path).unwrap();
+            if !bytes.is_empty() {
+                checked.insert(ext.to_owned());
+            }
+            for token in ["synthetic-manager", "synthetic-worker", "synthetic-machine"] {
+                assert!(
+                    !bytes
+                        .windows(token.len())
+                        .any(|window| window == token.as_bytes()),
+                    "credential in {path:?}"
+                );
+            }
+        }
+    }
+}
+
+struct DownloadNode {
+    management: Option<std::net::SocketAddr>,
+    shutdown: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<dotcore::composition::CompositionResult<()>>,
+}
+
+impl DownloadNode {
+    async fn start(config: BackendConfiguration, hub: &ModelHub) -> Self {
+        use dotcore::composition::{BackendOptions, BackendTestOverrides};
+        use dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport;
+
+        let (shutdown, signal) = tokio::sync::oneshot::channel();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let cache = dotcore_artifact::ModelArtifactCache::for_test(
+            config.site_paths.model_artifact_cache_root(),
+            &format!("http://{}", hub.address),
+        );
+        // As at process exit, a restart must drop every task serving the old control
+        // stream even while its peer stays connected. Give each node its own executor.
+        let task = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let backend = Box::pin(Backend::prepare_with_overrides(
+                        config,
+                        async move {
+                            let _ = signal.await;
+                        },
+                        BackendOptions::test(),
+                        BackendTestOverrides {
+                            model_cache: Some(cache),
+                            simulated_runtime: Some(
+                                SimulatedRuntimeTestSupport::with_physical_model_files(),
+                            ),
+                            ..BackendTestOverrides::test()
+                        },
+                    ))
+                    .await
+                    .expect("download node");
+                    started.send(backend.addresses().management).unwrap();
+                    backend.serve().await
+                })
+        });
+        let management = dotcore_domain::real_time::bound(support::CONVERGENCE_DEADLINE, ready)
+            .await
+            .unwrap()
+            .unwrap();
+        Self {
+            management,
+            shutdown,
+            task,
+        }
+    }
+
+    async fn stop(self) {
+        self.shutdown.send(()).unwrap();
+        dotcore_domain::real_time::bound(support::CONVERGENCE_DEADLINE, self.task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+}
+
+struct ModelHub {
+    address: std::net::SocketAddr,
+    requests: tokio::sync::mpsc::UnboundedReceiver<(String, String)>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ModelHub {
+    async fn start() -> Self {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let (send, requests) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut lines = BufReader::new(&mut stream).lines();
+                let request = lines.next_line().await.unwrap().unwrap();
+                let method = request.split_whitespace().next().unwrap().to_owned();
+                let mut authorization = String::new();
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("authorization")
+                    {
+                        authorization = value.trim().to_owned();
+                    }
+                }
+                send.send((method.clone(), authorization)).unwrap();
+                stream.write_all(b"HTTP/1.1 200 OK\r\nETag: \"fixture-model\"\r\nX-Repo-Commit: 0123456789abcdef0123456789abcdef01234567\r\nContent-Length: 5\r\nConnection: close\r\n\r\n").await.unwrap();
+                if method == "GET" {
+                    stream.write_all(b"model").await.unwrap();
+                }
+            }
+        });
+        Self {
+            address,
+            requests,
+            task,
+        }
+    }
+
+    async fn expect_transfer(&mut self, token: &str) {
+        for method in ["HEAD", "GET"] {
+            let request = dotcore_domain::real_time::bound(
+                support::CONVERGENCE_DEADLINE,
+                self.requests.recv(),
+            )
+            .await
+            .expect("Hub request deadline")
+            .unwrap();
+            assert_eq!(request, (method.to_owned(), format!("Bearer {token}")));
+        }
+    }
+}
+
+impl Drop for ModelHub {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 struct PrivateFixture {
     manager_root: support::TemporaryFixture,
     node_parent: TempDir,

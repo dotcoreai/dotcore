@@ -81,7 +81,7 @@ pub(crate) fn apple_metal_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
 
     local.desired_launch_plan = Some(
         crate::model::engine::EngineIntegrationRegistry::production()
-            .translate(local)
+            .translate(local, &[])
             .expect("Apple Metal fixture plan"),
     );
     snapshot

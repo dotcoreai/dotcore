@@ -439,6 +439,11 @@ impl Fixture {
             .extend([FRIEND, OTHER].into_iter().map(|id| {
                 let mut declaration = valid_upstream_desired_deployment();
                 declaration.model_deployment_id = id.to_owned();
+                declaration
+                    .upstream_desired_configuration
+                    .as_mut()
+                    .unwrap()
+                    .has_api_key = false;
                 declaration.lifecycle_generation = GENERATION;
                 declaration.lifecycle_transition =
                     dotcore_proto::dotcore::model::v1::ModelDeploymentLifecycleTransition::Create

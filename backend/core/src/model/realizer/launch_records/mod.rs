@@ -47,6 +47,7 @@ use dotcore_domain::{
     timing::TelemetryTiming,
 };
 use dotcore_proto::dotcore::{
+    model::private::v1::ModelAssignment,
     model::v1::{
         ModelCatalogSource, ModelDeploymentDeclaration, ResolvedLocalModelDeploymentSnapshot,
     },
@@ -247,7 +248,7 @@ impl LaunchRecords {
     pub(super) fn started(
         &self,
         mut mark: EngineStartMark,
-        desired: &ModelDeploymentDeclaration,
+        assignment: &ModelAssignment,
         target: &ExecutionTarget,
         workload: &ObservedWorkload,
     ) {
@@ -256,7 +257,7 @@ impl LaunchRecords {
             early,
             Some(&mark),
             &mark.collection,
-            desired,
+            assignment,
             target,
             workload,
         );
@@ -268,10 +269,14 @@ impl LaunchRecords {
     pub(super) fn observed(
         &self,
         collection: &HardwareCollection,
-        desired: &ModelDeploymentDeclaration,
+        assignment: &ModelAssignment,
         target: &ExecutionTarget,
         workload: &ObservedWorkload,
     ) {
+        let desired = assignment
+            .declaration
+            .as_ref()
+            .expect("validated model assignment");
         let observed = WorkloadInstance::of(workload);
         {
             let mut launches = self.lock();
@@ -291,7 +296,7 @@ impl LaunchRecords {
                 return;
             }
         }
-        self.begin(None, None, collection, desired, target, workload);
+        self.begin(None, None, collection, assignment, target, workload);
     }
 
     /// Captures the recorded start before reading from the engine. A replacement never inherits
@@ -556,15 +561,27 @@ impl LaunchRecords {
         early: Option<startup::Handoff>,
         mark: Option<&EngineStartMark>,
         collection: &HardwareCollection,
-        desired: &ModelDeploymentDeclaration,
+        assignment: &ModelAssignment,
         target: &ExecutionTarget,
         workload: &ObservedWorkload,
     ) {
         let Some(source) = recorded_source(target, workload) else {
             return;
         };
-        let launch = match crate::model::realizer::launch::resolved_launch(desired) {
-            Ok(launch) => launch,
+        let desired = assignment
+            .declaration
+            .as_ref()
+            .expect("validated model assignment");
+        let facts = match launch_facts(
+            &self.context.recording,
+            assignment,
+            collection,
+            mark.and_then(|mark| mark.before_start.as_ref()),
+            mark.and_then(|mark| mark.engine_cache),
+            target,
+            source,
+        ) {
+            Ok(facts) => facts,
             Err(error) => {
                 debug!(
                     event_kind = "telemetry_launch_unrecorded",
@@ -597,15 +614,7 @@ impl LaunchRecords {
             workload_id: workload.workload_id.clone(),
             // An engine found running was read with its memory already taken: nothing is known
             // of the memory free before it started.
-            facts: launch_facts(
-                &self.context.recording,
-                &launch,
-                collection,
-                mark.and_then(|mark| mark.before_start.as_ref()),
-                mark.and_then(|mark| mark.engine_cache),
-                target,
-                source,
-            ),
+            facts,
         };
         let mut launches = self.lock();
         let replaced = launches.insert(
@@ -1864,18 +1873,39 @@ fn launch_line(
     }
 }
 
-/// Builds the facts of a launch line known when the launch begins, from the resolved launch, the
-/// node's latest hardware collection, its memory read just before the engine started when it was,
-/// and the execution target.
+/// Captures the launch and hardware facts known at engine start or rediscovery.
+/// The private arguments are bound only here. The recorder retains masked tokens.
 fn launch_facts(
     recording: &LaunchRecording,
-    launch: &ResolvedModelLaunch,
+    assignment: &ModelAssignment,
     collection: &HardwareCollection,
     before_start: Option<&MemorySample>,
     engine_cache: Option<EngineCacheState>,
     target: &ExecutionTarget,
     source: AttributionSource,
-) -> LaunchFacts {
+) -> Result<LaunchFacts, dotcore_catalog::CatalogError> {
+    let desired = assignment
+        .declaration
+        .as_ref()
+        .expect("validated model assignment");
+    let mut launch = ResolvedModelLaunch::from_declaration(desired)?;
+    launch.bind(assignment.launch_inputs.as_ref())?;
+    let mut inputs = launch.launch_inputs();
+
+    // Sensitive flags mask their own values, but other arguments can repeat them.
+    let protected = crate::management_logs::ProtectedLogValues::new(
+        super::launch::protected_values(assignment),
+    );
+    if !protected.values().is_empty() {
+        for token in inputs
+            .launch_argument_tokens
+            .iter_mut()
+            .chain(&mut inputs.custom_argument_tokens)
+        {
+            *token = protected.redact(token);
+        }
+    }
+
     let snapshot = &launch.snapshot;
     let node = dotcore_domain::SiteNodeId::parse(&target.site_node_id).ok();
     let hardware = node
@@ -1885,7 +1915,7 @@ fn launch_facts(
     let devices = ResolvedAccelerators::resolve(&target.accelerator_device_ids, hardware).ids;
     let platform = target.platform.as_ref();
     let operating_system = platform.map_or("", |platform| platform.operating_system.as_str());
-    let mut inputs = launch.launch_inputs();
+
     // Only a launch with an engine cache uses the runtime's observation.
     if let Some(engine_cache) = engine_cache
         && inputs.engine_cache() == EngineCacheState::Unspecified
@@ -1893,7 +1923,7 @@ fn launch_facts(
         inputs.engine_cache = engine_cache.into();
     }
     inputs.free_before_start = before_start.map(|sample| free_in_sample(sample, &devices));
-    LaunchFacts {
+    Ok(LaunchFacts {
         eligibility: Eligibility {
             source: LaunchSource::Deployment.into(),
             catalog_origin: catalog_origin(snapshot).into(),
@@ -1913,7 +1943,7 @@ fn launch_facts(
             ..snapshot_machine(hardware, &devices)
         },
         profile: profile(target, hardware, &devices, source),
-    }
+    })
 }
 
 fn reading_profile(collection: &HardwareCollection, target: &ExecutionTarget) -> Option<Profile> {

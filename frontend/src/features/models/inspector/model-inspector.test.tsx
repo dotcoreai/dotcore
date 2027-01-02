@@ -146,13 +146,11 @@ describe("model inspectors", () => {
       <DeploymentModelInspector
         deployment={create(ModelDeploymentSchema, {
           modelDeploymentId: "deployment-1",
+          customArgumentPreview: ["--flag=value", "  spaced  ", ""],
           snapshot: {
             source: {
               case: "local",
-              value: create(ResolvedLocalModelDeploymentSnapshotSchema, {
-                ...snapshot,
-                customArgumentTokens: ["--flag=value", "  spaced  ", ""],
-              }),
+              value: snapshot,
             },
           },
           state: {

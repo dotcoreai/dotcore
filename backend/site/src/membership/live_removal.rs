@@ -509,16 +509,10 @@ mod tests {
         }
     }
 
-    /// A site with one installed worker that runs deployments, kept owner-only as the repository
-    /// requires of a site that holds credentials.
+    /// A site with one installed worker that runs deployments.
     fn placed_worker() -> WorkerFixture {
         let mut worker = installed_worker();
         worker.place_on_worker();
-        fs::set_permissions(
-            worker.root.join(SITE_FILE),
-            std::os::unix::fs::PermissionsExt::from_mode(0o600),
-        )
-        .expect("owner-only site");
         worker
     }
 

@@ -14,6 +14,9 @@ export function desiredArgv(snapshot: ResolvedLocalModelDeploymentSnapshot): Arg
         return { text: `{service:${token.value.value}.host}`, placeholder: true };
       case "servicePort":
         return { text: `{service:${token.value.value}.port}`, placeholder: true };
+      case "customArgumentIndex":
+      case "privateLiteral":
+        return { text: "<redacted>", placeholder: true };
       default:
         return { text: "<missing argument>", placeholder: true };
     }

@@ -61,6 +61,76 @@ use prost::Message;
 use prost_types::{FileDescriptorProto, FileDescriptorSet};
 
 #[test]
+fn ordinary_site_never_reaches_credential_inputs_or_private_records() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn register<'a>(
+        types: &mut BTreeMap<String, &'a prost_types::DescriptorProto>,
+        prefix: &str,
+        messages: &'a [prost_types::DescriptorProto],
+    ) {
+        for message in messages {
+            let name = format!("{prefix}.{}", message.name());
+            register(types, &name, &message.nested_type);
+            types.insert(name, message);
+        }
+    }
+    let descriptor = FileDescriptorSet::decode(FILE_DESCRIPTOR_SET).unwrap();
+    let mut types = BTreeMap::new();
+    for file in &descriptor.file {
+        register(
+            &mut types,
+            &format!(".{}", file.package()),
+            &file.message_type,
+        );
+    }
+    assert!(types.contains_key(".dotcore.site.manager.v1.SiteSecretsFile"));
+    let mut pending = vec![".dotcore.site.v1.Site"];
+    let mut seen = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        assert!(
+            !name.contains(".manager.")
+                && !name.contains(".private.")
+                && !name.ends_with("Request"),
+            "private or input type reachable from Site: {name}"
+        );
+        for field in &types[name].field {
+            assert!(
+                !matches!(
+                    field.name(),
+                    "hugging_face_token"
+                        | "api_key"
+                        | "tailcat_address"
+                        | "custom_argument_tokens"
+                        | "secret_attachments"
+                        | "custom_argument_preview"
+                ),
+                "credential field reachable from Site: {name}.{}",
+                field.name()
+            );
+            if field.r#type() == prost_types::field_descriptor_proto::Type::Message {
+                pending.push(field.type_name());
+            }
+        }
+    }
+    for required in [
+        ".dotcore.model.v1.StoredUpstreamConfiguration",
+        ".dotcore.application.v1.ResolvedApplicationDeploymentSnapshot",
+        ".dotcore.model.v1.ResolvedLocalModelDeploymentSnapshot",
+        ".dotcore.model.v1.PortableModelLaunchArgumentToken",
+        ".dotcore.catalog.v1.ParameterValues",
+    ] {
+        assert!(
+            seen.contains(required),
+            "expected declaration path to {required}"
+        );
+    }
+}
+
+#[test]
 fn site_node_keeps_the_common_stable_identifier_wire_contract() {
     let node = SiteNode {
         node_id: "local-node-1".to_owned(),
@@ -294,7 +364,6 @@ fn complete_site_contract_round_trips_restricted_yaml_and_rejects_unknown_fields
                 environment_variable: "ENDPOINT".to_owned(),
                 value: "http://192.0.2.1/v1".to_owned(),
             }],
-            secret_attachments: Vec::new(),
             inference_route_id: None,
             lifecycle_generation: 4,
             node_resolved_launch_identities: vec![NodeResolvedLaunchIdentity {
@@ -485,7 +554,8 @@ fn complete_model_snapshot() -> ModelDeploymentSnapshot {
                 }),
                 profile_engine_parameter_defaults: None,
                 profile_engine_parameter_visibility_overrides: Vec::new(),
-                custom_argument_tokens: Vec::new(),
+                private_profile_default_ids: Vec::new(),
+                disables_kv_offload:false,
                 resolved_options: Vec::new(),
                 selected_target: Some(dotcore_proto::dotcore::model::v1::ResolvedSelectedTarget {
                     accelerator_memory_architecture:
@@ -1239,6 +1309,16 @@ fn generated_descriptors_preserve_site_inventory_contracts() {
                 "UpdateConsoleSettings",
                 ".dotcore.site.v1.UpdateConsoleSettingsRequest",
                 ".dotcore.site.v1.UpdateConsoleSettingsResponse",
+            ),
+            (
+                "GetHuggingFaceTokenStatus",
+                ".dotcore.site.v1.GetHuggingFaceTokenStatusRequest",
+                ".dotcore.site.v1.GetHuggingFaceTokenStatusResponse",
+            ),
+            (
+                "UpdateHuggingFaceToken",
+                ".dotcore.site.v1.UpdateHuggingFaceTokenRequest",
+                ".dotcore.site.v1.UpdateHuggingFaceTokenResponse",
             ),
         ]
     ));

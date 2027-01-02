@@ -30,7 +30,6 @@ use dotcore_site::{
     view::desired::view_rejection_message,
 };
 
-use super::secrets::withhold;
 use crate::hardware::attribution::{
     PROCESS_MEMORY_PENDING, node_status_unavailable, not_applicable,
 };
@@ -45,6 +44,7 @@ use crate::model::{
     memory_evidence::{MemoryEvidence, NodeReport, Process, ProjectedDeployment, Reading},
     repository::ModelDeclarationRepository,
 };
+use dotcore_proto::dotcore::site::manager::v1::ModelSecrets;
 
 /// Projects every model deployment from its declaration, the owner's current state and the
 /// status its hosting node reported, as the list read does. It reads without waiting for a
@@ -95,7 +95,39 @@ impl DeploymentProjection {
     pub(crate) fn projected(&self) -> Result<Vec<ProjectedDeployment>, ModelLifecycleError> {
         let desired = self.desired.declaration_snapshot().map_err(desired_error)?;
         let current = self.state.snapshot().map_err(current_error)?;
-        project_snapshot(&desired, current.model_deployments, &self.node_status)
+        project_snapshot_with(
+            &desired,
+            current.model_deployments,
+            &self.node_status,
+            |declaration| self.preview_inputs(declaration),
+        )
+    }
+
+    /// Only custom arguments have a management preview. Provider credentials never enter it.
+    fn preview_inputs(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<ModelSecrets, ModelLifecycleError> {
+        use dotcore_proto::dotcore::model::v1::portable_model_launch_argument_token::Value;
+        let Some(ModelDeploymentSource::Local(local)) = declaration
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.source.as_ref())
+        else {
+            return Ok(ModelSecrets::default());
+        };
+        if local
+            .desired_launch_plan
+            .iter()
+            .flat_map(|p| &p.arguments)
+            .any(|token| matches!(token.value, Some(Value::CustomArgumentIndex(_))))
+        {
+            self.desired
+                .private_values(declaration)
+                .map_err(desired_error)
+        } else {
+            Ok(ModelSecrets::default())
+        }
     }
 
     /// Registers `observer`, called each time a hosting node's report changes a deployment's
@@ -116,7 +148,8 @@ impl DeploymentProjection {
         let report = evidence
             .get(desired.model_deployment_id.as_str())
             .and_then(|node| node.report.as_ref());
-        let mut deployment = desired_deployment(desired, state.clone())?;
+        let private = self.preview_inputs(desired)?;
+        let mut deployment = projected_deployment(desired, state.clone(), &private)?;
         deployment.accelerator_memory = accelerator_memory(
             desired,
             &state,
@@ -203,10 +236,11 @@ impl crate::model::owner::ModelOwner {
 
 /// Projects every declared deployment from its declaration, its retained record and its hosting
 /// node's evidence, beside the facts that decide how it holds memory.
-fn project_snapshot(
+fn project_snapshot_with(
     desired_snapshot: &ModelSiteSnapshot,
     current: Vec<CurrentModelDeployment>,
     node_status: &ManagerNodeControlCoordinator,
+    preview: impl Fn(&ModelDeploymentDeclaration) -> Result<ModelSecrets, ModelLifecycleError>,
 ) -> Result<Vec<ProjectedDeployment>, ModelLifecycleError> {
     let records = current
         .into_iter()
@@ -253,7 +287,7 @@ fn project_snapshot(
                 }
             };
             let report = node.and_then(|node| node.report.as_ref());
-            let mut deployment = desired_deployment(desired, state.clone())?;
+            let mut deployment = projected_deployment(desired, state.clone(), &preview(desired)?)?;
             deployment.accelerator_memory = accelerator_memory(
                 desired,
                 &state,
@@ -495,11 +529,29 @@ fn node_status_evidence<'a>(
         .collect()
 }
 
-/// Projects controller-owned desired intent and current state for model service reads, with its
-/// secrets withheld.
+#[cfg(test)]
+fn project_snapshot(
+    desired: &ModelSiteSnapshot,
+    current: Vec<CurrentModelDeployment>,
+    node_status: &ManagerNodeControlCoordinator,
+) -> Result<Vec<ProjectedDeployment>, ModelLifecycleError> {
+    project_snapshot_with(desired, current, node_status, |_| {
+        Ok(ModelSecrets::default())
+    })
+}
+
+#[cfg(test)]
 pub(super) fn desired_deployment(
     desired: &ModelDeploymentDeclaration,
     state: ModelDeploymentState,
+) -> Result<ModelDeployment, ModelLifecycleError> {
+    projected_deployment(desired, state, &ModelSecrets::default())
+}
+
+pub(super) fn projected_deployment(
+    desired: &ModelDeploymentDeclaration,
+    state: ModelDeploymentState,
+    private: &ModelSecrets,
 ) -> Result<ModelDeployment, ModelLifecycleError> {
     let desired_state = desired_state(desired)?;
     let mut deployment = ModelDeployment {
@@ -517,7 +569,12 @@ pub(super) fn desired_deployment(
                 snapshot.source.as_ref(),
                 Some(ModelDeploymentSource::Upstream(_))
             )
-            .then(|| desired.upstream_desired_configuration.clone())
+            .then(|| {
+                desired
+                    .upstream_desired_configuration
+                    .as_ref()
+                    .map(crate::model::repository::public_upstream)
+            })
             .flatten()
         }),
         accelerator_memory: None,
@@ -528,9 +585,10 @@ pub(super) fn desired_deployment(
         engine_ready_at: None,
         set_secrets: Vec::new(),
         friend_model: false,
+        custom_argument_preview: Vec::new(),
         lifecycle_generation: desired.lifecycle_generation,
     };
-    withhold(&mut deployment);
+    super::secrets::project(&mut deployment, desired, private);
     Ok(deployment)
 }
 
@@ -579,7 +637,7 @@ mod tests {
             v1::{
                 CurrentModelDeployment, ModelDeploymentDeclaration, ModelDeploymentDesiredState,
                 ModelDeploymentStatus, ResolvedLocalModelDeploymentSnapshot, StartedContext,
-                UpstreamModelDesiredConfiguration,
+                StoredUpstreamConfiguration,
                 model_deployment_snapshot::Source as ModelDeploymentSource,
             },
         },
@@ -620,8 +678,8 @@ mod tests {
     fn local_deployments_omit_upstream_configuration() {
         let mut desired =
             test_desired_deployment("local-model", ModelDeploymentDesiredState::Present);
-        desired.upstream_desired_configuration = Some(UpstreamModelDesiredConfiguration {
-            api_key: "must-not-project".to_owned(),
+        desired.upstream_desired_configuration = Some(StoredUpstreamConfiguration {
+            has_api_key: true,
             ..Default::default()
         });
         let state = current_deployment(&desired.model_deployment_id)

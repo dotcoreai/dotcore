@@ -10,6 +10,7 @@ pub mod agent;
 pub mod binding;
 pub mod capabilities;
 pub mod control;
+pub mod download;
 pub mod folder;
 pub mod hardware_inventory;
 pub mod hostname;

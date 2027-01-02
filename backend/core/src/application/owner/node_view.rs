@@ -88,6 +88,7 @@ impl ApplicationNodeViewOwner for ApplicationNodeViewSection {
             .map(|declaration| ApplicationAssignment {
                 declaration: Some(declaration.clone()),
                 linked_route: self.linked_route(declaration),
+                ..Default::default()
             })
             .collect()
     }
@@ -155,10 +156,12 @@ mod tests {
                 ApplicationAssignment {
                     declaration: Some(linked.clone()),
                     linked_route: Some(route_name("route-one")),
+                    ..Default::default()
                 },
                 ApplicationAssignment {
                     declaration: Some(unlinked),
                     linked_route: None,
+                    ..Default::default()
                 },
             ]
         );
@@ -305,6 +308,7 @@ mod tests {
         ApplicationAssignment {
             declaration: Some(declaration),
             linked_route,
+            ..Default::default()
         }
     }
 

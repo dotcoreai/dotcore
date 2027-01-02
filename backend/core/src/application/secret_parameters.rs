@@ -1,22 +1,23 @@
-//! The secret parameter values an application deployment retains.
+//! Application parameter visibility at the deployment boundary.
+//!
+//! The retained graph identifies enabled secret parameters without consulting the catalog.
+//! Management projections list those identities, not their values.
 
-use dotcore_catalog::typed_parameters::{canonical_value_text, is_secret};
+use dotcore_catalog::typed_parameters::is_secret;
 use dotcore_proto::dotcore::application::v1::ResolvedApplicationDeploymentSnapshot;
 
-/// The ID and nonempty value of each secret parameter the snapshot retains, in graph declaration
-/// order.
-pub(super) fn secret_parameters(
-    snapshot: &ResolvedApplicationDeploymentSnapshot,
-) -> impl Iterator<Item = (&str, String)> {
-    snapshot
-        .graph
+pub(super) fn secret_parameters(snapshot: &ResolvedApplicationDeploymentSnapshot) -> Vec<String> {
+    let Some(graph) = &snapshot.graph else {
+        return Vec::new();
+    };
+    let Some(enabled) = super::binding::enabled_parameters(graph, &snapshot.parameter_values)
+    else {
+        return Vec::new();
+    };
+    graph
+        .parameters
         .iter()
-        .flat_map(|graph| &graph.parameters)
-        .filter(|definition| is_secret(definition))
-        .filter_map(|definition| {
-            let parameter_id = definition.parameter_id.as_str();
-            canonical_value_text(&snapshot.parameter_values, parameter_id)
-                .filter(|value| !value.is_empty())
-                .map(|value| (parameter_id, value))
-        })
+        .filter(|d| is_secret(d) && enabled.contains(d.parameter_id.as_str()))
+        .map(|d| d.parameter_id.clone())
+        .collect()
 }

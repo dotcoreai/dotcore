@@ -628,8 +628,10 @@ where
     let manager_endpoint = private_client.endpoint().map_err(|error| {
         super::CompositionError::composition_with_source("prepare worker manager client", error)
     })?;
+    let control_channel = manager_endpoint.clone().connect_lazy();
     let transports = NodeTransports {
-        control: Arc::new(ManagerNodeControlClient::new(manager_endpoint.clone())),
+        control: Arc::new(ManagerNodeControlClient::new(control_channel.clone())),
+        downloads: dotcore_site::node::download::ModelDownloadTransport::Remote(control_channel),
         metrics: Arc::new(crate::metric_stream::ManagerMetricBucketClient::new(
             manager_endpoint,
             folder.site_id().to_owned(),
@@ -823,6 +825,8 @@ impl BackendOptions {
 #[doc(hidden)]
 #[derive(Clone, Default)]
 pub struct BackendTestOverrides {
+    /// Local fake Hub cache for model file transfer tests.
+    pub model_cache: Option<dotcore_artifact::ModelArtifactCache>,
     pub simulated_runtime: Option<dotcore_runtime_backends::simulated::SimulatedRuntimeTestSupport>,
     pub simulated_inference: Option<crate::inference::simulated::SimulatedInferenceTestSupport>,
 

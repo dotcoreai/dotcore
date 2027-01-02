@@ -4,14 +4,16 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use dotcore_domain::{SiteNodeId, diagnostic::diagnostic_chain};
 use dotcore_proto::dotcore::{
+    application::private::v1::ApplicationRedactionValue,
     application::v1::{
         ApplicationDeploymentDeclaration, ApplicationDeploymentDesiredState,
-        ApplicationDeploymentState, ApplicationLifecycleState, ApplicationSecretAttachment,
-        CreateApplicationDeploymentRequest, CurrentApplicationDeployment,
-        ResolvedApplicationDeploymentSnapshot, ResolvedApplicationServiceSelection,
+        ApplicationDeploymentState, ApplicationLifecycleState, CreateApplicationDeploymentRequest,
+        CurrentApplicationDeployment, ResolvedApplicationDeploymentSnapshot,
+        ResolvedApplicationServiceSelection,
     },
     catalog::v1::application_service_artifact::Kind as ServiceArtifactKind,
     deployment::v1::{ArtifactPreparationPolicy, ExactPlacement},
+    site::manager::v1::ApplicationSecrets,
     site::v1::{ExecutionTarget, Site},
 };
 use dotcore_site::node::target_inventory::CapabilityObservation;
@@ -26,7 +28,6 @@ use crate::application::{
     lifecycle::ApplicationTargetInputs,
     published_port::{PUBLISHED_PORT_RANGE, allocate_published_port, deployment_start_offset},
     repository::has_inference_route_projection,
-    secret_parameters::secret_parameters,
 };
 
 /// Validates, persists, and projects a new application deployment.
@@ -42,7 +43,7 @@ pub(super) async fn create_deployment(
     let application = resolve_application(owner, &request.application_id)?;
     validate_application_route_binding(&request, &application)?;
     let declaration_snapshot = owner.desired.snapshot().map_err(declaration_error)?;
-    let mut declaration = declaration(
+    let (mut declaration, mut secrets, values) = declaration(
         owner,
         &placement,
         &selected_platform,
@@ -51,10 +52,26 @@ pub(super) async fn create_deployment(
         &site,
         &declaration_snapshot,
     )?;
-    declaration.secret_attachments = secret_attachments(&declaration).await?;
+    let graph = declaration
+        .snapshot
+        .as_ref()
+        .and_then(|s| s.graph.clone())
+        .ok_or(ApplicationLifecycleError::FailedPrecondition)?;
+    let deployment_id = declaration.application_deployment_id.clone();
+    // Bcrypt deliberately spends CPU time per hash. Keep it off the async executor.
+    secrets.attachments = tokio::task::spawn_blocking(move || {
+        crate::application::realizer::launch::secret_attachments(&graph, &values, &deployment_id)
+    })
+    .await
+    .map_err(|error| configuration_with_source("Application secret resolution stopped", error))??;
     declaration.lifecycle_generation =
         owner.reserve_lifecycle_generation(&declaration.application_deployment_id)?;
-    persist_create(owner, &declaration, declaration_snapshot.storage_revision)?;
+    persist_create(
+        owner,
+        &declaration,
+        secrets,
+        declaration_snapshot.storage_revision,
+    )?;
     let result = super::projection::project(
         &declaration,
         super::queued_state(),
@@ -250,11 +267,14 @@ pub(super) fn reveal_secret(
 ) -> Result<String, ApplicationLifecycleError> {
     validate_id(deployment_id)?;
     let desired = find_desired(owner, deployment_id)?;
-    let value = desired
-        .snapshot
-        .iter()
-        .flat_map(secret_parameters)
-        .find_map(|(id, value)| (id == parameter_id).then_some(value))
+    let value = owner
+        .desired
+        .private_values(&desired)
+        .map_err(declaration_error)?
+        .parameters
+        .into_iter()
+        .find(|p| p.parameter_id == parameter_id)
+        .map(|p| p.value)
         .ok_or(ApplicationLifecycleError::SecretNotSet)?;
     info!(
         event_kind = "application_secret_revealed",
@@ -551,28 +571,6 @@ pub(super) fn resolve_application(
         .ok_or(ApplicationLifecycleError::NotFound)
 }
 
-/// Resolves a new declaration's secret attachments on a blocking thread, since a bcrypt form
-/// spends a deliberate amount of CPU time per hash.
-async fn secret_attachments(
-    declaration: &ApplicationDeploymentDeclaration,
-) -> Result<Vec<ApplicationSecretAttachment>, ApplicationLifecycleError> {
-    let snapshot = declaration
-        .snapshot
-        .as_ref()
-        .ok_or(ApplicationLifecycleError::FailedPrecondition)?;
-    let graph = snapshot
-        .graph
-        .clone()
-        .ok_or(ApplicationLifecycleError::FailedPrecondition)?;
-    let values = snapshot.parameter_values.clone();
-    let deployment_id = declaration.application_deployment_id.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::application::realizer::launch::secret_attachments(&graph, &values, &deployment_id)
-    })
-    .await
-    .map_err(|error| configuration_with_source("Application secret resolution stopped", error))?
-}
-
 /// Builds the declaration of a new deployment on `placement`, with its immutable snapshot for
 /// the selected `platform`, the parameter values resolved from the request with missing secrets
 /// generated, and a published host port no other retained deployment holds, even one still
@@ -587,7 +585,14 @@ fn declaration(
     application: dotcore_proto::dotcore::catalog::v1::Application,
     site: &Site,
     snapshot: &crate::application::repository::ApplicationDeclarationSnapshot,
-) -> Result<ApplicationDeploymentDeclaration, ApplicationLifecycleError> {
+) -> Result<
+    (
+        ApplicationDeploymentDeclaration,
+        ApplicationSecrets,
+        Vec<dotcore_proto::dotcore::catalog::v1::ParameterValue>,
+    ),
+    ApplicationLifecycleError,
+> {
     let parameter_values = super::parameters::resolve_parameter_values(
         application
             .graph
@@ -640,27 +645,56 @@ fn declaration(
         &request.storage_choices,
     )?;
 
-    Ok(ApplicationDeploymentDeclaration {
-        application_deployment_id: deployment_id,
-        application_deployment_name: dotcore_domain::deployment::name::normalize_or_default(
-            request.application_deployment_name.as_deref(),
-            &application.display_name,
-        )
-        .map_err(|_| ApplicationLifecycleError::InvalidName)?,
-        placement: Some(placement.clone()),
-        snapshot: Some(ResolvedApplicationDeploymentSnapshot {
-            parameter_values,
-            ..resolve_snapshot(&application, site, placement, platform)?
-        }),
-        desired_state: ApplicationDeploymentDesiredState::Present as i32,
-        storage_attachments,
-        configuration_attachments,
-        secret_attachments: Vec::new(),
-        inference_route_id: request.inference_route_id,
-        lifecycle_generation: 0,
-        node_resolved_launch_identities: Vec::new(),
-        published_port: u32::from(published_port.get()),
-    })
+    let graph = application
+        .graph
+        .as_ref()
+        .ok_or(ApplicationLifecycleError::FailedPrecondition)?;
+    let mut secrets = ApplicationSecrets {
+        deployment_id: deployment_id.clone(),
+        ..Default::default()
+    };
+    let mut public = Vec::new();
+    for value in &parameter_values {
+        if graph.parameters.iter().any(|d| {
+            d.parameter_id == value.parameter_id && dotcore_catalog::typed_parameters::is_secret(d)
+        }) {
+            let Some(dotcore_proto::dotcore::catalog::v1::parameter_value::Value::String(secret)) =
+                &value.value
+            else {
+                return Err(ApplicationLifecycleError::FailedPrecondition);
+            };
+            secrets.parameters.push(ApplicationRedactionValue {
+                parameter_id: value.parameter_id.clone(),
+                value: secret.clone(),
+            });
+        } else {
+            public.push(value.clone());
+        }
+    }
+    Ok((
+        ApplicationDeploymentDeclaration {
+            application_deployment_id: deployment_id,
+            application_deployment_name: dotcore_domain::deployment::name::normalize_or_default(
+                request.application_deployment_name.as_deref(),
+                &application.display_name,
+            )
+            .map_err(|_| ApplicationLifecycleError::InvalidName)?,
+            placement: Some(placement.clone()),
+            snapshot: Some(ResolvedApplicationDeploymentSnapshot {
+                parameter_values: public,
+                ..resolve_snapshot(&application, site, placement, platform)?
+            }),
+            desired_state: ApplicationDeploymentDesiredState::Present as i32,
+            storage_attachments,
+            configuration_attachments,
+            inference_route_id: request.inference_route_id,
+            lifecycle_generation: 0,
+            node_resolved_launch_identities: Vec::new(),
+            published_port: u32::from(published_port.get()),
+        },
+        secrets,
+        parameter_values,
+    ))
 }
 
 async fn require_fresh_matching_platform(
@@ -801,11 +835,12 @@ fn render_platform(platform: &dotcore_domain::ExecutionPlatform) -> String {
 fn persist_create(
     owner: &Arc<ApplicationOwner>,
     desired: &ApplicationDeploymentDeclaration,
+    secrets: ApplicationSecrets,
     revision: u64,
 ) -> Result<(), ApplicationLifecycleError> {
     owner
         .desired
-        .upsert(desired.clone(), revision)
+        .upsert_private(desired.clone(), secrets, revision)
         .map_err(declaration_error)?;
     // A status the node already reported for the new deployment is kept over the queued state.
     record_intent(

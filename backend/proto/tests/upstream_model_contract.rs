@@ -225,6 +225,7 @@ fn source_specific_deployment_contract_keeps_resolved_local_snapshot_and_upstrea
             ("set_secrets", 14, ".dotcore.model.v1.ModelDeploymentSecret",),
             ("friend_model", 15, "TYPE_BOOL"),
             ("lifecycle_generation", 16, "TYPE_UINT64"),
+            ("custom_argument_preview", 17, "TYPE_STRING"),
         ]
     );
     assert_service_methods(

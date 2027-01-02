@@ -251,11 +251,15 @@ struct StdDirectoryTransactionFileSystem;
 
 impl DirectoryTransactionFileSystem for StdDirectoryTransactionFileSystem {
     fn create_directory(&self, path: &Path) -> io::Result<()> {
-        fs::create_dir(path)
+        crate::atomic::create_owner_directory(path)
     }
 
     fn create_file(&self, path: &Path) -> io::Result<File> {
-        OpenOptions::new().create_new(true).write(true).open(path)
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
     }
 
     fn write_all(&self, file: &mut File, contents: &[u8]) -> io::Result<()> {
@@ -504,6 +508,11 @@ impl InitialSiteInputWriter {
         ManagerTrust::load(site_root, inputs.site()).map_err(|error| {
             InitialSiteWriteError::ExistingTrustInvalid(anyhow::Error::new(error))
         })?;
+        crate::private_site::recover(
+            &site_root.join(SITE_FILE),
+            &self.validator.declaration_rules(),
+        )
+        .map_err(InitialSiteWriteError::DeploymentInspection)?;
         self.require_owned_target(site_root)?;
         let staging = self.stage_inputs(site_root, inputs, false)?;
         let backup_site = transaction_path(site_root, "init-backup-site")?;
@@ -1132,7 +1141,7 @@ fn has_retained_state(site_root: &Path) -> bool {
 fn existing_runtime_declarations(site_root: &Path) -> Result<bool, InitialSiteWriteError> {
     let site = decode_site(&site_root.join(SITE_FILE))
         .map_err(InitialSiteWriteError::DeploymentInspection)?;
-    Ok(super::inputs::contains_workload_declarations(&site) || !site.api_keys.is_empty())
+    Ok(super::inputs::contains_runtime_declarations(&site))
 }
 
 fn lockable_site_root(site_root: &Path) -> Result<PathBuf, SiteInputLockError> {

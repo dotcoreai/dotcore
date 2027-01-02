@@ -64,6 +64,7 @@ import {
 import {
   CurrentHardwareSnapshotAvailabilitySchema,
   GetConsoleSettingsResponseSchema,
+  GetHuggingFaceTokenStatusResponseSchema,
   ListConfiguredExecutionTargetsResponseSchema,
   ListHardwareSnapshotsResponseSchema,
   ListMachinesResponseSchema,
@@ -76,7 +77,7 @@ import {
   hardwareSnapshotsPayload,
   type ResourceSources,
 } from "@/test/fake-resource-watch";
-import { rejectConsoleSettingsUpdate } from "@/test/fake-site-client";
+import { fakeSiteClient } from "@/test/fake-site-client";
 import { renderWithClients } from "@/test/render-with-clients";
 import { setupUser } from "@/test/user";
 import { ThemeProvider } from "@/theme/theme-provider";
@@ -116,7 +117,8 @@ const deterministicRouteClient: RouteClient = {
 };
 
 const deterministicSiteClient: SiteClient = {
-  updateConsoleSettings: rejectConsoleSettingsUpdate,
+  ...fakeSiteClient(),
+  getHuggingFaceTokenStatus: () => Promise.resolve(create(GetHuggingFaceTokenStatusResponseSchema)),
   listConfiguredExecutionTargets: () =>
     Promise.resolve(create(ListConfiguredExecutionTargetsResponseSchema)),
 };
@@ -217,10 +219,7 @@ describe("application router", () => {
     const header = screen.getByRole("banner");
     expect(header).toHaveTextContent("dotcore");
 
-    expect(screen.getByRole("button", { name: "Settings" })).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    );
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/settings");
     expect(screen.getByRole("link", { name: "Overview" })).toHaveAttribute("href", "/overview");
 
     const machinesLink = screen.getByRole("link", { name: "Machines" });
@@ -260,6 +259,46 @@ describe("application router", () => {
     expect(await screen.findByText("No models are available to deploy.")).toBeVisible();
     expect(screen.queryByRole("region", { name: "Memory" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { level: 2, name: "Running" })).not.toBeInTheDocument();
+  });
+
+  it("opens Settings from the footer and clears a draft when navigating back", async () => {
+    const user = setupUser();
+    const siteClient = {
+      ...deterministicSiteClient,
+      getHuggingFaceTokenStatus: vi.fn(() =>
+        Promise.resolve(create(GetHuggingFaceTokenStatusResponseSchema, { configured: true })),
+      ),
+    };
+    const { router } = renderAt("/preferences", undefined, siteClient);
+    const settings = screen.getByRole("link", { name: "Settings" });
+
+    await user.click(settings);
+    expect(router.state.location.pathname).toBe("/settings");
+    expect(settings).toHaveAttribute("aria-current", "page");
+    expect(settings).toHaveAttribute("data-active");
+    expect(await screen.findByText("Configured")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Set" }));
+    await user.type(screen.getByLabelText("Hugging Face token"), "hf_synthetic_unsubmitted");
+
+    await act(() => router.navigate(-1));
+    expect(await screen.findByRole("heading", { name: "Preferences", level: 1 })).toBeVisible();
+    expect(settings).not.toHaveAttribute("aria-current");
+    await act(() => router.navigate(1));
+    expect(await screen.findByText("Configured")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Set" }));
+    expect(screen.getByLabelText("Hugging Face token")).toHaveValue("");
+    expect(router.state.location.search).toBe("");
+    expect(router.state.location.hash).toBe("");
+    expect(siteClient.getHuggingFaceTokenStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders Settings at its own URL without opening Preferences or API keys", async () => {
+    renderAt("/settings");
+    expect(await screen.findByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Model downloads", level: 2 })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByRole("switch", { name: "Dark mode" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create API key" })).not.toBeInTheDocument();
   });
 
   it.each([
@@ -764,7 +803,7 @@ describe("application router", () => {
       availableMachine("local", "Local machine"),
     ];
     const siteClient: SiteClient = {
-      updateConsoleSettings: rejectConsoleSettingsUpdate,
+      ...fakeSiteClient(),
       listConfiguredExecutionTargets: vi.fn(() =>
         Promise.resolve(create(ListConfiguredExecutionTargetsResponseSchema)),
       ),
@@ -831,7 +870,6 @@ describe("application router", () => {
     });
     const siteClient: SiteClient = {
       ...deterministicSiteClient,
-      updateConsoleSettings: rejectConsoleSettingsUpdate,
       listConfiguredExecutionTargets: () =>
         Promise.resolve(
           create(ListConfiguredExecutionTargetsResponseSchema, {

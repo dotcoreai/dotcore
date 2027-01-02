@@ -81,9 +81,11 @@ What Dotcore trusts, by design:
   folder, or the processes on the site's machines, from someone who controls those machines.
 - **Programs running on the site's machines.** Engines ask for no key, so a program on the same
   machine can call them directly, without a site credential, whichever user runs it.
-- **People who manage the site.** They can read every secret the site holds and set expert launch
-  arguments, which Dotcore doesn't restrict ([models](models.md#resolving-a-deployment)).
-- **Worker nodes** with the workloads placed on them and those workloads' secrets.
+- **People who manage the site.** They can [request deployment secrets](access.md#secrets) and
+  set expert launch arguments, which Dotcore doesn't restrict ([models](models.md#resolving-a-deployment)).
+- **Worker nodes** with the workloads placed on them, those workloads' secrets and the site's
+  Hugging Face token when downloading model files. Removing a worker stops further access to the
+  site. Only revocation at Hugging Face invalidates a token a compromised worker copied.
 - **Apps' keys.** An app's key exists in clear wherever its other secrets do: in its
   deployment, on its hosting node and in its workload.
 - **The network, when authentication is disabled.** Others on the network can manage the site and

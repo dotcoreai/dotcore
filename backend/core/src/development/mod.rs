@@ -681,12 +681,15 @@ impl DirectWorkloadFacade {
             let inputs = resolution.record_capacity_inputs(policy, ClaimInventory::Unavailable);
             (decided_at, inputs)
         });
-        let mut snapshot = resolution
+        let (mut snapshot, private) = resolution
             .generate_missing_secrets(self.secret_generator.as_ref())
-            .and_then(|resolution| resolution.into_snapshot())
+            .and_then(|resolution| resolution.into_parts())
             .map_err(DirectWorkloadLaunchError::resolution)?;
         self.pin_nix_engine(&mut snapshot, &cancellation).await?;
-        let resolved = ResolvedModelLaunch::from_local_snapshot(&snapshot)
+        let mut resolved = ResolvedModelLaunch::from_local_snapshot(&snapshot)
+            .map_err(DirectWorkloadLaunchError::catalog)?;
+        resolved
+            .bind(private.launch_inputs.as_ref())
             .map_err(DirectWorkloadLaunchError::catalog)?;
         let prepared = self
             .artifacts
@@ -1055,7 +1058,17 @@ impl DirectWorkloadFacade {
                 .map(|artifact| artifact.auxiliary_artifact_id.clone())
                 .collect(),
             resolved_options: snapshot.resolved_options.clone(),
-            engine_parameter_values: snapshot.engine_parameter_values.clone().unwrap_or_default(),
+            engine_parameter_values: {
+                use dotcore_proto::dotcore::catalog::v1::{ParameterValue, parameter_value};
+                let mut values = snapshot.engine_parameter_values.clone().unwrap_or_default();
+                values
+                    .values
+                    .extend(private.parameters.into_iter().map(|p| ParameterValue {
+                        parameter_id: p.parameter_id,
+                        value: Some(parameter_value::Value::String(p.value)),
+                    }));
+                values
+            },
             engine_release_id: engine.engine_release_id.clone(),
             engine_artifact_id: engine_artifact.artifact_id.clone(),
             engine_version: engine.engine_version.clone(),

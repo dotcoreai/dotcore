@@ -778,6 +778,18 @@ impl RuntimeBackend for InMemoryRuntimeBackend {
     }
 
     fn materialization_requirements(&self) -> WorkloadMaterializationRequirements {
+        #[cfg(feature = "test-support")]
+        if self
+            .config
+            .test_support
+            .as_ref()
+            .is_some_and(|support| support.physical_model_files)
+        {
+            return WorkloadMaterializationRequirements {
+                host_mounts: dotcore_runtime::WorkloadAssetMaterialization::Physical,
+                ..WorkloadMaterializationRequirements::virtualized()
+            };
+        }
         WorkloadMaterializationRequirements::virtualized()
     }
 

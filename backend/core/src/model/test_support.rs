@@ -6,6 +6,10 @@
 //! them free of real site files, runtime backends, and model artifacts. The planner and repository
 //! tests plan and create deployments on a real site file through a planning fixture.
 
+use dotcore_proto::dotcore::{
+    model::private::v1::{EngineSecret, ModelAssignment},
+    site::manager::v1::{ModelSecrets, UpstreamCredentials},
+};
 use std::{
     fs,
     path::Path,
@@ -146,6 +150,7 @@ pub(super) fn test_planner() -> crate::model::planner::ModelPlanner {
 
 #[derive(Clone)]
 pub(super) struct TestDesired {
+    private: Arc<Mutex<std::collections::HashMap<String, ModelSecrets>>>,
     pub(super) state: Arc<Mutex<Site>>,
     failure: Arc<Mutex<Option<TestFailure>>>,
     pub(super) calls: Arc<Mutex<Vec<&'static str>>>,
@@ -234,8 +239,34 @@ impl TestFailure {
 }
 
 impl TestDesired {
+    pub(super) fn store(&self, private: ModelSecrets) {
+        self.private
+            .lock()
+            .unwrap()
+            .insert(private.deployment_id.clone(), private);
+    }
+    pub(super) fn set_upstream(
+        &self,
+        d: &mut ModelDeploymentDeclaration,
+        input: &UpstreamModelDesiredConfiguration,
+    ) {
+        let previous = self.private_values(d).unwrap();
+        let (stored, private) = crate::model::repository::upstream_parts(
+            &d.model_deployment_id,
+            input,
+            Some((d, &previous)),
+        )
+        .unwrap();
+        d.upstream_desired_configuration = Some(stored);
+        if let Some(private) = private {
+            self.store(private)
+        } else {
+            self.private.lock().unwrap().remove(&d.model_deployment_id);
+        }
+    }
     pub(super) fn new(calls: Arc<Mutex<Vec<&'static str>>>) -> Self {
         Self {
+            private: Default::default(),
             state: Arc::new(Mutex::new(Site {
                 site_id: "site-one".to_owned(),
                 execution_targets: test_site().execution_targets,
@@ -387,6 +418,17 @@ impl TestDesired {
 }
 
 impl ModelRealizationInput for TestDesired {
+    fn assignment(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<ModelAssignment, SiteRepositoryError> {
+        let private = self.private_values(declaration)?;
+        Ok(ModelAssignment {
+            declaration: Some(declaration.clone()),
+            launch_inputs: private.launch_inputs,
+            redaction: private.parameters,
+        })
+    }
     fn declaration_snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
         if self.view_withheld.load(Ordering::SeqCst) {
             return Err(SiteRepositoryError::NoAcceptedView);
@@ -434,6 +476,38 @@ impl ModelRealizationResults for TestDesired {
 }
 
 impl ModelDeclarationRepository for TestDesired {
+    fn private_values(
+        &self,
+        d: &ModelDeploymentDeclaration,
+    ) -> Result<ModelSecrets, SiteRepositoryError> {
+        if let Some(private) = self.private.lock().unwrap().get(&d.model_deployment_id) {
+            return Ok(private.clone());
+        }
+        let Some(config) = d
+            .upstream_desired_configuration
+            .as_ref()
+            .filter(|c| c.has_api_key)
+        else {
+            return Ok(ModelSecrets::default());
+        };
+        let shared = config.endpoint.as_ref().is_some_and(|e| e.shared);
+        Ok(ModelSecrets {
+            deployment_id: d.model_deployment_id.clone(),
+            upstream: Some(UpstreamCredentials {
+                revision: config.credential_revision.clone(),
+                api_key: Some(
+                    if shared {
+                        "share-1.token-secret"
+                    } else {
+                        "test-key"
+                    }
+                    .into(),
+                ),
+                tailcat_address: shared.then(|| "tailcat-address-secret".to_owned()),
+            }),
+            ..Default::default()
+        })
+    }
     fn inference_routes(&self) -> Result<Vec<InferenceRoute>, ModelDeclarationError> {
         Ok(self
             .state
@@ -469,11 +543,15 @@ impl ModelDeclarationRepository for TestDesired {
         &self,
         _deployment_id: String,
         placement: &ExactPlacement,
-        snapshot: ResolvedLocalModelDeploymentSnapshot,
+        snapshot: (ResolvedLocalModelDeploymentSnapshot, ModelSecrets),
         _exposure: &crate::model::domain::ModelDeploymentExposureIntent,
         _name: Option<&str>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        self.declare_local(&snapshot.model_id, placement)
+        let d = self.declare_local(&snapshot.0.model_id, placement)?;
+        let mut private = snapshot.1;
+        private.deployment_id = d.model_deployment_id.clone();
+        self.store(private);
+        Ok(d)
     }
 
     /// Declares the upstream deployment as given; exposure and name are not kept.
@@ -485,17 +563,20 @@ impl ModelDeclarationRepository for TestDesired {
         _exposure: &crate::model::domain::ModelDeploymentExposureIntent,
         _name: Option<&str>,
     ) -> Result<ModelDeploymentDeclaration, ModelDeclarationError> {
-        let deployment = ModelDeploymentDeclaration {
+        let mut deployment = ModelDeploymentDeclaration {
             model_deployment_id: deployment_id,
             snapshot: Some(snapshot),
             desired_state: ModelDeploymentDesiredState::Present as i32,
-            upstream_desired_configuration: configuration.cloned(),
+            upstream_desired_configuration: None,
             lifecycle_generation: 1,
             ..Default::default()
         };
+        if let Some(configuration) = configuration {
+            self.set_upstream(&mut deployment, configuration);
+        }
         self.state
             .lock()
-            .expect("desired state")
+            .unwrap()
             .model_deployments
             .push(deployment.clone());
         Ok(deployment)
@@ -534,7 +615,7 @@ impl ModelDeclarationRepository for TestDesired {
             .iter_mut()
             .find(|deployment| deployment.model_deployment_id == deployment_id)
             .ok_or_else(|| ModelDeclarationError::DeploymentNotFound(deployment_id.to_owned()))?;
-        deployment.upstream_desired_configuration = Some(replacement.clone());
+        self.set_upstream(deployment, replacement);
         let deployment = deployment.clone();
         match failure {
             Some(failure) => Err(failure.desired_error()),
@@ -874,15 +955,22 @@ pub(super) fn test_strata_desired_deployment(model_id: &str) -> ModelDeploymentD
 pub(super) fn test_strata_desired_deployment_with_api_key(
     model_id: &str,
     api_key: &str,
-) -> ModelDeploymentDeclaration {
-    ModelDeploymentDeclaration {
+) -> (ModelDeploymentDeclaration, ModelSecrets) {
+    let deployment = ModelDeploymentDeclaration {
         snapshot: Some(
-            crate::model::engine::test_support::strata::local_model_snapshot_with_api_key(
-                model_id, api_key,
-            ),
+            crate::model::engine::test_support::strata::local_model_snapshot_with_api_key(model_id),
         ),
         ..test_desired_deployment(model_id, ModelDeploymentDesiredState::Present)
-    }
+    };
+    let private = ModelSecrets {
+        deployment_id: deployment.model_deployment_id.clone(),
+        parameters: vec![EngineSecret {
+            parameter_id: crate::model::engine::test_support::strata::API_KEY_PARAMETER_ID.into(),
+            value: api_key.into(),
+        }],
+        ..Default::default()
+    };
+    (deployment, private)
 }
 
 pub(crate) fn valid_upstream_desired_deployment() -> ModelDeploymentDeclaration {
@@ -900,24 +988,27 @@ pub(crate) fn valid_upstream_desired_deployment() -> ModelDeploymentDeclaration 
             )),
         }),
         desired_state: ModelDeploymentDesiredState::Present as i32,
-        upstream_desired_configuration: Some(UpstreamModelDesiredConfiguration {
-            upstream_model_id: "gpt-4o".to_owned(),
-            api_key: "test-key".to_owned(),
-            input_capabilities: Some(UpstreamModelInputCapabilities {
-                supports_text: true,
-                supports_image: false,
-            }),
-            endpoint: Some(OpenAiCompatibleEndpointConfiguration {
-                base_url: "https://upstream.test/v1".to_owned(),
-                allow_insecure_http: false,
-                tailcat_address: String::new(),
-            }),
-            boundary: Some(UpstreamModelBoundary {
-                locality: UpstreamModelLocality::PublicExternal as i32,
-                trust_domain: "upstream.test".to_owned(),
-                data_egress_class: UpstreamModelDataEgressClass::PublicInternet as i32,
-            }),
-        }),
+        upstream_desired_configuration: Some(
+            dotcore_proto::dotcore::model::v1::StoredUpstreamConfiguration {
+                upstream_model_id: "gpt-4o".to_owned(),
+                has_api_key: true,
+                credential_revision: "a".repeat(32),
+                input_capabilities: Some(UpstreamModelInputCapabilities {
+                    supports_text: true,
+                    supports_image: false,
+                }),
+                endpoint: Some(dotcore_proto::dotcore::model::v1::StoredUpstreamEndpoint {
+                    base_url: "https://upstream.test/v1".to_owned(),
+                    allow_insecure_http: false,
+                    shared: false,
+                }),
+                boundary: Some(UpstreamModelBoundary {
+                    locality: UpstreamModelLocality::PublicExternal as i32,
+                    trust_domain: "upstream.test".to_owned(),
+                    data_egress_class: UpstreamModelDataEgressClass::PublicInternet as i32,
+                }),
+            },
+        ),
         ..Default::default()
     }
 }

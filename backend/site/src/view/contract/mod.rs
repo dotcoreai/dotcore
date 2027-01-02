@@ -715,6 +715,13 @@ fn model_projection(
         {
             return Err(DesiredViewContractError::InvalidModelAssignment);
         }
+        crate::private_site::validate_model_inputs(
+            declaration,
+            &assignment.redaction,
+            assignment.launch_inputs.as_ref(),
+            None,
+        )
+        .map_err(|_| DesiredViewContractError::InvalidModelAssignment)?;
         declarations.push(declaration.clone());
     }
     let deployment_ids = declarations
@@ -737,7 +744,9 @@ fn model_projection(
     }) {
         return Err(DesiredViewContractError::InvalidModelAssignment);
     }
-    NodeViewProjection::new(execution_targets.to_vec(), declarations).map_err(Into::into)
+    NodeViewProjection::new(execution_targets.to_vec(), declarations)?
+        .with_model_assignments(model.assignments.clone())
+        .map_err(Into::into)
 }
 
 fn validate_view_reference(reference: &NodeViewReference) -> Result<(), DesiredViewContractError> {

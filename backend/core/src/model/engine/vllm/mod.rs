@@ -111,8 +111,9 @@ impl EngineDefinition for Vllm {
     fn translate(
         &self,
         snapshot: &ResolvedLocalModelDeploymentSnapshot,
+        custom: &[String],
     ) -> anyhow::Result<PortableModelLaunchPlan> {
-        plan::translate(snapshot).map_err(|error| match error {
+        plan::translate_with_custom(snapshot, custom).map_err(|error| match error {
             plan::VllmPlanError::ConflictingCustomArgument(token) => {
                 CustomArgumentConflict::new("vLLM", &token).into()
             }

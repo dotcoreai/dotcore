@@ -686,15 +686,26 @@ fn find_added_share(
         return Ok(None);
     };
     let declarations = inner.desired.model_deployments().map_err(desired_error)?;
-    let mut matches = declarations.iter().filter(|declaration| {
-        declaration.desired_state() != ModelDeploymentDesiredState::Teardown
+    let mut matched = None;
+    for declaration in &declarations {
+        if declaration.desired_state() != ModelDeploymentDesiredState::Teardown
             && declaration
                 .upstream_desired_configuration
                 .as_ref()
-                .and_then(AddedShareKey::of)
-                .is_some_and(|stored| stored.is_same_share(&share))
-    });
-    let Some(declaration) = matches.next() else {
+                .and_then(|c| c.endpoint.as_ref())
+                .is_some_and(|e| e.shared)
+        {
+            let input = inner
+                .desired
+                .upstream_input(declaration)
+                .map_err(desired_error)?;
+            if AddedShareKey::of(&input).is_some_and(|stored| stored.is_same_share(&share)) {
+                matched = Some(declaration);
+                break;
+            }
+        }
+    }
+    let Some(declaration) = matched else {
         return Ok(None);
     };
     // A model removed since the declarations were read is not added.
@@ -776,7 +787,12 @@ fn execute_reveal_secret(
     secret: &Secret,
 ) -> Result<String, ModelLifecycleError> {
     validate_id(deployment_id)?;
-    reveal(&find_desired(inner, deployment_id)?, secret)
+    let declaration = find_desired(inner, deployment_id)?;
+    let private = inner
+        .desired
+        .private_values(&declaration)
+        .map_err(desired_error)?;
+    reveal(&declaration, &private, secret)
 }
 
 async fn execute_update_upstream(
@@ -792,9 +808,10 @@ async fn execute_update_upstream(
     if !crate::model::lifecycle::is_upstream_deployment(&existing) {
         return Err(ModelLifecycleError::FailedPrecondition);
     }
-    let saved = existing.upstream_desired_configuration.ok_or_else(|| {
-        ModelLifecycleError::configuration("upstream deployment has no saved configuration")
-    })?;
+    let saved = inner
+        .desired
+        .upstream_input(&existing)
+        .map_err(desired_error)?;
     let updated = updated_upstream_configuration(saved, replacement, remove_api_key)?;
     preflight_upstream_candidate(inner, &updated, Intent::Check).await?;
     let desired =
@@ -1886,9 +1903,11 @@ mod tests {
             )])),
         )
         .expect("controller");
-        let configuration = upstream_desired_deployment()
-            .upstream_desired_configuration
-            .expect("upstream configuration");
+        let configuration = crate::model::repository::public_upstream(
+            &upstream_desired_deployment()
+                .upstream_desired_configuration
+                .unwrap(),
+        );
 
         let (result, records, _) = capture_records_async(|| {
             controller.load_upstream_model(
@@ -1976,7 +1995,12 @@ mod tests {
                 .model_deployments
                 .iter()
                 .find(|saved| saved.model_deployment_id == added.model_deployment_id)
-                .and_then(|saved| saved.upstream_desired_configuration.clone()),
+                .map(
+                    |saved| crate::model::repository::ModelDeclarationRepository::upstream_input(
+                        &desired, saved
+                    )
+                    .unwrap()
+                ),
             Some(friend_configuration())
         );
         assert_eq!(
@@ -2308,9 +2332,11 @@ mod tests {
             Arc::new(ScriptedVerificationHttp::new([])),
         )
         .expect("controller");
-        let mut configuration = upstream_desired_deployment()
-            .upstream_desired_configuration
-            .expect("upstream configuration");
+        let mut configuration = crate::model::repository::public_upstream(
+            &upstream_desired_deployment()
+                .upstream_desired_configuration
+                .unwrap(),
+        );
         configuration.endpoint.as_mut().expect("endpoint").base_url =
             "https://[not-an-ipv6-address\n\r\twith control whitespace".to_owned();
 
@@ -2366,9 +2392,11 @@ mod tests {
             )])),
         )
         .expect("controller");
-        let configuration = upstream_desired_deployment()
-            .upstream_desired_configuration
-            .expect("upstream configuration");
+        let configuration = crate::model::repository::public_upstream(
+            &upstream_desired_deployment()
+                .upstream_desired_configuration
+                .unwrap(),
+        );
 
         let (result, records, _) = capture_records_async(|| {
             controller.load_upstream_model(
@@ -2689,15 +2717,12 @@ mod tests {
             Err(ModelLifecycleError::DesiredPersistence(_))
         ));
         assert_eq!(
-            desired
-                .state
-                .lock()
-                .expect("desired state")
-                .model_deployments[0]
-                .upstream_desired_configuration
-                .as_ref()
-                .expect("replacement configuration")
-                .api_key,
+            crate::model::repository::ModelDeclarationRepository::upstream_input(
+                &desired,
+                &desired.state.lock().unwrap().model_deployments[0]
+            )
+            .unwrap()
+            .api_key,
             "replacement-key"
         );
         assert_eq!(
@@ -2721,9 +2746,11 @@ mod tests {
         let desired = TestDesired::new(calls.clone());
         let current = TestCurrent::new(calls.clone());
         let controller = test_controller(desired.clone(), current);
-        let configuration = upstream_desired_deployment()
-            .upstream_desired_configuration
-            .expect("upstream configuration");
+        let configuration = crate::model::repository::public_upstream(
+            &upstream_desired_deployment()
+                .upstream_desired_configuration
+                .unwrap(),
+        );
 
         let result = controller
             .load_upstream_model(

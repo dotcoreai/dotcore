@@ -19,9 +19,11 @@ import { formatBytes } from "@/lib/format";
  * parameters and custom arguments, then the launch command with a copy control.
  */
 export function ResolvedDeploymentDetails({
+  customArguments = [],
   secrets,
   snapshot,
 }: {
+  customArguments?: readonly string[];
   /** The secret engine parameters the deployment holds. */
   secrets?: ParameterSecrets;
   snapshot: ResolvedLocalModelDeploymentSnapshot;
@@ -73,13 +75,13 @@ export function ResolvedDeploymentDetails({
             </>
           ) : null}
         </DetailList>
-        {snapshot.customArgumentTokens.length ? (
+        {customArguments.length ? (
           <div className="mt-4">
             <h3 className="text-xs font-medium text-muted-foreground">Custom arguments</h3>
             <div className="mt-2 rounded-md border border-border p-3">
               <ArgumentTokenList
                 ariaLabel="Custom argument tokens"
-                tokens={snapshot.customArgumentTokens.map((text) => ({ text, placeholder: false }))}
+                tokens={customArguments.map((text) => ({ text, placeholder: false }))}
               />
             </div>
           </div>

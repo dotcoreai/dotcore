@@ -10,8 +10,8 @@ import "dotcore/inference/v1/routes.proto";
 import "dotcore/model/v1/deployment.proto";
 import "dotcore/scheduling/v1/rules.proto";
 
-// Complete desired site configuration stored in site.yaml. Catalog records,
-// resource attribution, and current state are separate inputs.
+// Manager-owned desired site configuration. The site store saves secret values separately
+// from the declarations that use them.
 message Site {
   // Stable identifier for the site.
   string site_id = 1;
@@ -56,6 +56,9 @@ message Site {
 
   // User API keys owned by the identity and access manager; never part of node desired views.
   repeated dotcore.access.v1.StoredApiKey api_keys = 14;
+
+  // Opaque selector for this site's private values; absent when there are none.
+  optional string secret_generation = 16;
 }
 
 // Operator choices about the console that apply to the whole site, not to one browser or user.

@@ -166,7 +166,8 @@ pub fn local_model_snapshot(model_id: &str) -> ModelDeploymentSnapshot {
                 }),
                 profile_engine_parameter_defaults: None,
                 profile_engine_parameter_visibility_overrides: Vec::new(),
-                custom_argument_tokens: Vec::new(),
+                private_profile_default_ids: Vec::new(),
+                disables_kv_offload:false,
                 resolved_options: Vec::new(),
                 selected_target: Some(dotcore_proto::dotcore::model::v1::ResolvedSelectedTarget {
                     accelerator_memory_architecture:

@@ -131,6 +131,14 @@ impl<D: ModelRealizationInput> NodePinnedModelInput<D> {
 }
 
 impl<D: ModelRealizationInput> ModelRealizationInput for NodePinnedModelInput<D> {
+    fn assignment(
+        &self,
+        declaration: &ModelDeploymentDeclaration,
+    ) -> Result<dotcore_proto::dotcore::model::private::v1::ModelAssignment, SiteRepositoryError>
+    {
+        self.input.assignment(declaration)
+    }
+
     fn declaration_snapshot(&self) -> Result<ModelSiteSnapshot, SiteRepositoryError> {
         let snapshot = self.input.declaration_snapshot()?;
         Ok(ModelSiteSnapshot {

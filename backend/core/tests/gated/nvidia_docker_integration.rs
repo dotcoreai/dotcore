@@ -848,7 +848,6 @@ fn configured_qualification_snapshot(
         Some(model_deployment_snapshot::Source::Local(local)) => local,
         _ => anyhow::bail!("Catalog snapshot is not local"),
     };
-    local.custom_argument_tokens = VALID_LLAMA_CPP_CUSTOM_ARGUMENTS.map(str::to_owned).to_vec();
     let plan = local
         .desired_launch_plan
         .as_mut()
@@ -2979,8 +2978,6 @@ fn qualification_configured_snapshot_appends_exact_custom_arguments() {
                 Some(model_deployment_snapshot::Source::Local(local)) => local,
                 _ => panic!("expected local catalog snapshot"),
             };
-            local.custom_argument_tokens =
-                VALID_LLAMA_CPP_CUSTOM_ARGUMENTS.map(str::to_owned).to_vec();
             local
                 .desired_launch_plan
                 .as_mut()
@@ -3406,16 +3403,8 @@ async fn wait_for_failed_lifecycle(
 }
 
 fn assert_invalid_custom_argument_failure(deployment: &ModelDeployment) {
-    let custom_argument_tokens = match deployment
-        .snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.source.as_ref())
-    {
-        Some(model_deployment_snapshot::Source::Local(local)) => &local.custom_argument_tokens,
-        _ => panic!("invalid deployment has no local snapshot"),
-    };
     assert_eq!(
-        custom_argument_tokens.as_slice(),
+        deployment.custom_argument_preview.as_slice(),
         [INVALID_LLAMA_CPP_ARGUMENT.to_owned()]
     );
 }
@@ -3805,7 +3794,6 @@ fn assert_valid_custom_arguments_snapshot(
     snapshot: &dotcore_proto::dotcore::model::v1::ResolvedLocalModelDeploymentSnapshot,
 ) {
     let expected = VALID_LLAMA_CPP_CUSTOM_ARGUMENTS.map(str::to_owned);
-    assert_eq!(snapshot.custom_argument_tokens, expected);
     let plan = snapshot
         .desired_launch_plan
         .as_ref()

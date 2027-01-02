@@ -739,6 +739,8 @@ mod tests {
 
     fn assignment() -> dotcore_proto::dotcore::application::private::v1::ApplicationAssignment {
         dotcore_proto::dotcore::application::private::v1::ApplicationAssignment {
+            launch_secrets: Vec::new(),
+            redaction: Vec::new(),
             declaration: Some(
                 dotcore_proto::dotcore::application::v1::ApplicationDeploymentDeclaration {
                     application_deployment_id: "deployment-01".to_owned(),

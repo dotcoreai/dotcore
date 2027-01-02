@@ -286,7 +286,7 @@ impl ApplicationRealizationInput for NodeViewInput {
                 .expect("a classified assignment carries its declaration");
             assignments.insert(
                 declaration.application_deployment_id.clone(),
-                ActionAssignment::from(assignment),
+                assignment.clone(),
             );
             deployments.push(declaration);
         }
@@ -793,6 +793,18 @@ pub(crate) fn classify_application_assignment(
         .ok_or(ApplicationStatusFailureCode::InvalidAssignment)?;
     crate::application::repository::validate_declaration(declaration)
         .map_err(|_| ApplicationStatusFailureCode::InvalidAssignment)?;
+    dotcore_site::validation::validate_application_inputs(
+        declaration,
+        &assignment.redaction,
+        &assignment.launch_secrets,
+    )
+    .map_err(|_| ApplicationStatusFailureCode::InvalidAssignment)?;
+    crate::application::repository::validate_secret_attachments(
+        declaration,
+        &assignment.redaction,
+        &assignment.launch_secrets,
+    )
+    .map_err(|_| ApplicationStatusFailureCode::InvalidAssignment)?;
     let placement = declaration
         .placement
         .as_ref()
@@ -941,21 +953,21 @@ mod tests {
                 ApplicationAssignment, ApplicationControllerStatusSection,
                 ApplicationDeploymentStatus, ApplicationLifecycleObservation,
                 ApplicationLinkedRouteProjection, ApplicationPublishedEndpoint,
-                ApplicationStatusFailureCode, ApplicationStatusStage,
+                ApplicationSecretAttachment, ApplicationStatusFailureCode, ApplicationStatusStage,
                 application_linked_route_projection,
             },
             v1::{
                 ApplicationConfigurationAttachment, ApplicationDeploymentDeclaration,
                 ApplicationDeploymentDesiredState, ApplicationDeploymentFailure,
-                ApplicationLifecycleState, ApplicationReadinessState, ApplicationSecretAttachment,
+                ApplicationLifecycleState, ApplicationReadinessState,
                 ApplicationServiceAcceleratorMemory, ApplicationStorageAttachment,
                 CurrentApplicationDeployment, ResolvedApplicationDeploymentSnapshot,
                 ResolvedApplicationServiceSelection,
             },
         },
         catalog::v1::{
-            ApplicationHttpReadiness, ApplicationServiceReadiness, ParameterValue, StorageBinding,
-            StorageKind, StoragePlacement, application_service_readiness, parameter_value,
+            ApplicationHttpReadiness, ApplicationServiceReadiness, StorageBinding, StorageKind,
+            StoragePlacement, application_service_readiness,
         },
         deployment::private::v1::{
             DeploymentLogSourceOpening, DeploymentLogTarget, DeploymentLogUnavailableReason,
@@ -2735,19 +2747,20 @@ mod tests {
             .expect("graph")
             .parameters
             .push(secret_parameter("password"));
-        snapshot.parameter_values.push(ParameterValue {
-            parameter_id: "password".to_owned(),
-            value: Some(parameter_value::Value::String("secret-password".to_owned())),
+        let mut preparing = assignment(preparing, None);
+        preparing.redaction.push(
+            dotcore_proto::dotcore::application::private::v1::ApplicationRedactionValue {
+                parameter_id: "password".into(),
+                value: "secret-password".into(),
+            },
+        );
+        preparing.launch_secrets.push(ApplicationSecretAttachment {
+            service_name: "web".to_owned(),
+            binding_name: "password".to_owned(),
+            environment_variable: "PASSWORD_HASH".to_owned(),
+            value: PASSWORD_HASH.to_owned(),
         });
-        preparing
-            .secret_attachments
-            .push(ApplicationSecretAttachment {
-                service_name: "web".to_owned(),
-                binding_name: "password".to_owned(),
-                environment_variable: "PASSWORD_HASH".to_owned(),
-                value: PASSWORD_HASH.to_owned(),
-            });
-        fixture.install(1, vec![assignment(preparing, None)]);
+        fixture.install(1, vec![preparing]);
         // Never reconciled, so the deployment's group does not exist yet.
         let logs = fixture.realizer().log_owner();
         let preparation = fixture.preparation_logs();
@@ -3655,6 +3668,7 @@ mod tests {
         ApplicationAssignment {
             declaration: Some(declaration),
             linked_route,
+            ..Default::default()
         }
     }
 

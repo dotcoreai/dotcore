@@ -492,14 +492,9 @@ async fn upstream_only_site_without_execution_targets_serves_and_unloads_its_rou
     let fixture = support::temporary_fast_fixture();
     let site_path = fixture.join("site.yaml");
     let mut site: dotcore_proto::dotcore::site::v1::Site =
-        dotcore_proto::yaml::from_file(&site_path).expect("fixture site");
+        dotcore_site::validation::decode_site(&site_path).expect("fixture site");
     site.execution_targets.clear();
-    fs::write(
-        &site_path,
-        dotcore_proto::yaml::to_string(&site).expect("target-less site YAML"),
-    )
-    .expect("target-less site fixture");
-    fs::set_permissions(&site_path, fs::Permissions::from_mode(0o600)).expect("Site permissions");
+    dotcore::testing::write_site(&site_path, &site);
     let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
     let mut model = backend.model_client();
 
@@ -576,7 +571,7 @@ async fn direct_site_mixed_custom_route_projects_like_a_management_created_route
 
     let site_path = fixture.join("site.yaml");
     let mut site: dotcore_proto::dotcore::site::v1::Site =
-        dotcore_proto::yaml::from_file(&site_path).expect("persisted site");
+        dotcore_site::validation::decode_site(&site_path).expect("persisted site");
     let direct_route = InferenceRoute {
         inference_route_id: "site-mixed-route".to_owned(),
         name: "site-mixed-route".to_owned(),
@@ -589,12 +584,7 @@ async fn direct_site_mixed_custom_route_projects_like_a_management_created_route
         ..Default::default()
     };
     site.inference_routes.push(direct_route.clone());
-    fs::write(
-        &site_path,
-        dotcore_proto::yaml::to_string(&site).expect("mixed route site YAML"),
-    )
-    .expect("direct mixed route site fixture");
-    fs::set_permissions(&site_path, fs::Permissions::from_mode(0o600)).expect("Site permissions");
+    dotcore::testing::write_site(&site_path, &site);
 
     let backend = support::RunningBackend::start(configuration).await;
     let mut models = backend.model_client();
@@ -686,7 +676,7 @@ async fn management_created_mixed_custom_route_persists_and_reloads_with_the_sam
     assert_eq!(created.generation, 1);
 
     let persisted: dotcore_proto::dotcore::site::v1::Site =
-        dotcore_proto::yaml::from_file(&fixture.join("site.yaml")).expect("persisted site");
+        dotcore_site::validation::decode_site(&fixture.join("site.yaml")).expect("persisted site");
     assert_eq!(persisted.inference_routes, std::slice::from_ref(&created));
 
     backend.stop().await;
@@ -1258,7 +1248,8 @@ async fn generic_endpoint_covers_composed_lifecycle_and_public_boundaries() {
         edited.upstream_desired_configuration.as_ref(),
         Some(&replacement)
     );
-    assert!(saved_site(&fixture).contains(CREDENTIAL));
+    assert!(!saved_site(&fixture).contains(CREDENTIAL));
+    assert!(saved_secrets(&fixture).contains(CREDENTIAL));
     assert_owner_only(&fixture.join("site.yaml"));
     wait_for_lifecycle(&mut model, &edited, ModelDeploymentStatus::Ready).await;
 
@@ -1727,7 +1718,10 @@ async fn generic_endpoint_restart_direct_yaml_and_permissions_use_fresh_prefligh
 
     let before_restart = support::inference::client(backend.inference_address()).await;
     let persisted = fs::read_to_string(fixture.join("site.yaml")).expect("persisted site");
-    assert!(persisted.contains("fixture-secret-do-not-log"));
+    assert!(!persisted.contains(CREDENTIAL));
+    let private = saved_secrets(&fixture);
+    assert!(private.contains(CREDENTIAL));
+    assert!(!private.contains(before_restart.key()));
     assert!(
         !persisted.contains(before_restart.key()),
         "site storage contains the fixture key"
@@ -1873,11 +1867,19 @@ async fn a_friends_model_added_from_a_share_string_serves_through_its_tunnel_acr
         })
     );
     let persisted = fs::read_to_string(fixture.join("site.yaml")).expect("persisted site");
-    assert!(persisted.contains(SHARE_ADDRESS));
-    assert!(
-        !persisted.contains(&upstream.address.port().to_string()),
-        "the site file keeps the tailcat address, never the tunnel's port"
-    );
+    assert!(!persisted.contains(SHARE_ADDRESS));
+    assert!(!persisted.contains(SHARE_TOKEN));
+    let private = saved_secrets(&fixture);
+    assert!(private.contains(SHARE_ADDRESS));
+    assert!(private.contains(SHARE_TOKEN));
+    // Bare digits can occur in a random generation or checksum.
+    let tunnel_port = format!(":{}", upstream.address.port());
+    for contents in [persisted, private] {
+        assert!(
+            !contents.contains(&tunnel_port),
+            "the site keeps the tailcat address, never the tunnel's port"
+        );
+    }
     assert_eq!(
         json(&request(&backend, "GET", "/v1/models", b"").await),
         shared_model_listing(32_768)
@@ -3207,16 +3209,19 @@ async fn direct_yaml_upstream_starts_without_site_init_or_runtime_discovery() {
     let fixture = upstream_fixture();
     let site_path = fixture.join("site.yaml");
     let mut site: dotcore_proto::dotcore::site::v1::Site =
-        dotcore_proto::yaml::from_file(&site_path).expect("Site");
-    site.model_deployments.push(direct_deployment(&upstream));
+        dotcore_site::validation::decode_site(&site_path).expect("Site");
+    let (declaration, private) = direct_deployment(&upstream);
+    site.model_deployments.push(declaration);
     site.inference_routes
         .push(direct_route("yaml-model", "deployment-1"));
-    fs::write(
+    dotcore::testing::write_site_pair(
         &site_path,
-        dotcore_proto::yaml::to_string(&site).expect("site YAML"),
-    )
-    .expect("direct YAML");
-    fs::set_permissions(&site_path, fs::Permissions::from_mode(0o600)).expect("Site permissions");
+        &site,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            models: vec![private],
+            ..Default::default()
+        }),
+    );
     let backend = support::RunningBackend::start(support::configuration(&fixture)).await;
     let mut model = backend.model_client();
     let deployment = wait_for_lifecycle(
@@ -3265,16 +3270,19 @@ async fn direct_yaml_rejects_a_simulated_and_upstream_duplicate_route() {
 
     let site_path = fixture.join("site.yaml");
     let mut site: dotcore_proto::dotcore::site::v1::Site =
-        dotcore_proto::yaml::from_file(&site_path).expect("Site");
-    site.model_deployments.push(direct_deployment(&upstream));
+        dotcore_site::validation::decode_site(&site_path).expect("Site");
+    let (declaration, private) = direct_deployment(&upstream);
+    site.model_deployments.push(declaration);
     site.inference_routes
         .push(direct_route("fixture-model", "deployment-1"));
-    fs::write(
+    dotcore::testing::write_site_pair(
         &site_path,
-        dotcore_proto::yaml::to_string(&site).expect("duplicate site YAML"),
-    )
-    .expect("duplicate site YAML");
-    fs::set_permissions(&site_path, fs::Permissions::from_mode(0o600)).expect("Site permissions");
+        &site,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            models: vec![private],
+            ..Default::default()
+        }),
+    );
 
     let result = support::prepare_backend(configuration, std::future::pending()).await;
     let error = match result {
@@ -3294,23 +3302,31 @@ async fn direct_yaml_rejects_a_simulated_and_upstream_duplicate_route() {
 }
 
 #[tokio::test]
-async fn startup_rejects_over_permissive_credential_bearing_yaml() {
+async fn startup_rejects_over_permissive_private_configuration() {
     install_credential_guard();
     use std::os::unix::fs::PermissionsExt;
     let upstream = ScriptedUpstream::start().await;
     let fixture = upstream_fixture();
     let site_path = fixture.join("site.yaml");
     let mut site: dotcore_proto::dotcore::site::v1::Site =
-        dotcore_proto::yaml::from_file(&site_path).expect("Site");
-    site.model_deployments.push(direct_deployment(&upstream));
+        dotcore_site::validation::decode_site(&site_path).expect("Site");
+    let (declaration, private) = direct_deployment(&upstream);
+    site.model_deployments.push(declaration);
     site.inference_routes
         .push(direct_route("unsafe-model", "deployment-1"));
-    fs::write(
+    dotcore::testing::write_site_pair(
         &site_path,
-        dotcore_proto::yaml::to_string(&site).expect("site YAML"),
+        &site,
+        Some(dotcore_proto::dotcore::site::manager::v1::SiteSecrets {
+            models: vec![private],
+            ..Default::default()
+        }),
+    );
+    fs::set_permissions(
+        fixture.join("secrets.yaml"),
+        fs::Permissions::from_mode(0o644),
     )
-    .expect("site YAML");
-    fs::set_permissions(&site_path, fs::Permissions::from_mode(0o644)).expect("permissive mode");
+    .expect("permissive mode");
     let error = match dotcore::composition::Backend::prepare(
         dotcore::composition::BackendConfiguration {
             site_paths: support::configuration(&fixture),
@@ -3334,7 +3350,7 @@ async fn startup_rejects_over_permissive_credential_bearing_yaml() {
         Ok(_) => panic!("permissive credential file must be rejected"),
         Err(error) => error,
     };
-    assert!(format!("{:#}", anyhow::Error::from(error)).contains("chmod 600"));
+    assert!(format!("{:#}", anyhow::Error::from(error)).contains("chmod 600 on secrets.yaml"));
     upstream.stop().await;
 }
 
@@ -3883,7 +3899,8 @@ async fn a_path_edit_keeps_the_saved_key_until_it_is_removed() {
         .await
         .expect_err("a key both set and removed");
     assert_eq!(contradictory.code(), tonic::Code::InvalidArgument);
-    assert!(saved_site(&fixture).contains(CREDENTIAL));
+    assert!(!saved_site(&fixture).contains(CREDENTIAL));
+    assert!(saved_secrets(&fixture).contains(CREDENTIAL));
 
     upstream.require_credential(false);
     let requests_before_removal = upstream.requests().len();
@@ -3909,6 +3926,8 @@ async fn a_path_edit_keeps_the_saved_key_until_it_is_removed() {
             .all(|request| !request.headers.contains_key("authorization"))
     );
     assert!(!saved_site(&fixture).contains(CREDENTIAL));
+
+    assert!(!fixture.join("secrets.yaml").exists());
 
     // Without a saved key, a new address needs none.
     let elsewhere = ScriptedUpstream::start().await;
@@ -3956,6 +3975,12 @@ async fn listed(model: &mut ModelClient) -> Vec<ModelDeployment> {
         .expect("deployment list")
         .into_inner()
         .deployments
+}
+
+fn saved_secrets(fixture: &Path) -> String {
+    let path = fixture.join("secrets.yaml");
+    assert_owner_only(&path);
+    fs::read_to_string(path).expect("saved secrets")
 }
 
 fn saved_site(fixture: &Path) -> String {
@@ -4009,27 +4034,35 @@ fn endpoint_configuration_at(base_url: String, model: &str) -> UpstreamModelDesi
 
 fn direct_deployment(
     upstream: &ScriptedUpstream,
-) -> dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration {
+) -> (
+    dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration,
+    dotcore_proto::dotcore::site::manager::v1::ModelSecrets,
+) {
+    let (stored, private) =
+        dotcore::testing::upstream_fixture_parts("deployment-1", &endpoint_configuration(upstream));
     let template = dotcore_catalog::test_support::openai_compatible_template();
-    dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration {
-        model_deployment_id: "deployment-1".to_owned(),
-        snapshot: Some(dotcore_proto::dotcore::model::v1::ModelDeploymentSnapshot {
-            source: Some(
-                dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Upstream(
-                    dotcore_proto::dotcore::model::v1::UpstreamModelDeploymentSnapshot {
-                        upstream_model_template: Some(template),
-                    },
+    (
+        dotcore_proto::dotcore::model::v1::ModelDeploymentDeclaration {
+            model_deployment_id: "deployment-1".to_owned(),
+            snapshot: Some(dotcore_proto::dotcore::model::v1::ModelDeploymentSnapshot {
+                source: Some(
+                    dotcore_proto::dotcore::model::v1::model_deployment_snapshot::Source::Upstream(
+                        dotcore_proto::dotcore::model::v1::UpstreamModelDeploymentSnapshot {
+                            upstream_model_template: Some(template),
+                        },
+                    ),
                 ),
-            ),
-        }),
-        desired_state: dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present
-            as i32,
-        upstream_desired_configuration: Some(endpoint_configuration(upstream)),
-        lifecycle_generation: 1,
-        lifecycle_transition:
-            dotcore_proto::dotcore::model::v1::ModelDeploymentLifecycleTransition::Create as i32,
-        ..Default::default()
-    }
+            }),
+            desired_state: dotcore_proto::dotcore::model::v1::ModelDeploymentDesiredState::Present
+                as i32,
+            upstream_desired_configuration: Some(stored),
+            lifecycle_generation: 1,
+            lifecycle_transition:
+                dotcore_proto::dotcore::model::v1::ModelDeploymentLifecycleTransition::Create as i32,
+            ..Default::default()
+        },
+        private,
+    )
 }
 
 fn direct_route(route_name: &str, model_deployment_id: &str) -> InferenceRoute {
@@ -4051,15 +4084,10 @@ fn upstream_fixture() -> support::TemporaryFixture {
     let fixture = support::temporary_fixture();
     let site_path = fixture.join("site.yaml");
     let mut site: dotcore_proto::dotcore::site::v1::Site =
-        dotcore_proto::yaml::from_file(&site_path).expect("Site fixture");
+        dotcore_site::validation::decode_site(&site_path).expect("Site fixture");
     site.execution_targets.clear();
     site.model_deployments = vec![];
-    fs::write(
-        &site_path,
-        dotcore_proto::yaml::to_string(&site).expect("upstream site YAML"),
-    )
-    .expect("upstream site fixture");
-    fs::set_permissions(&site_path, fs::Permissions::from_mode(0o600)).expect("Site permissions");
+    dotcore::testing::write_site(&site_path, &site);
     fixture
 }
 

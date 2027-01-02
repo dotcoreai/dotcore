@@ -22,6 +22,9 @@ pub(super) fn command_lines(plan: &PortableModelLaunchPlan) -> Vec<String> {
             Some(Value::EngineExecutable(_)) => ("{engine.executable}".to_owned(), true),
             Some(Value::ServiceHost(service)) => (format!("{{service:{service}.host}}"), true),
             Some(Value::ServicePort(service)) => (format!("{{service:{service}.port}}"), true),
+            Some(Value::CustomArgumentIndex(_) | Value::PrivateLiteral(_)) => {
+                ("<redacted>".to_owned(), true)
+            }
             None => ("<missing argument>".to_owned(), true),
         };
         // A negative number, such as -1, is a value that stays on its flag's line.

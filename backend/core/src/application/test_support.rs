@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeSet, VecDeque},
-    fs,
     future::{Future, poll_fn, ready},
     net::Ipv4Addr,
     path::Path,
@@ -64,7 +63,7 @@ use dotcore_site::{
     },
     repository::{ApplicationSiteSnapshot, SiteRepository},
     store::{FileCurrentState, InMemoryCurrentState},
-    view::fencing::{ActionAssignment, ManagerSession, NodeIncarnation, NodeViewProjection},
+    view::fencing::{ManagerSession, NodeIncarnation, NodeViewProjection},
 };
 use futures_util::future::BoxFuture;
 use tokio::sync::Notify;
@@ -198,6 +197,14 @@ pub(super) async fn assert_future_blocks<T>(mut future: Pin<&mut impl Future<Out
 
 #[derive(Clone)]
 pub(super) struct TestApplicationDeclarationRepository {
+    pub(super) secrets: Arc<
+        Mutex<
+            std::collections::BTreeMap<
+                String,
+                dotcore_proto::dotcore::site::manager::v1::ApplicationSecrets,
+            >,
+        >,
+    >,
     pub(super) state: Arc<Mutex<(u64, Vec<ApplicationDeploymentDeclaration>)>>,
     pub(super) pause_calls: Arc<Mutex<usize>>,
     pub(super) pause_failure: Arc<Mutex<Option<TestPauseFailure>>>,
@@ -230,6 +237,7 @@ pub(super) enum TestResumeFailure {
 impl TestApplicationDeclarationRepository {
     pub(super) fn open(_: &Path, _: &str) -> Result<Self, ApplicationRepositoryError> {
         Ok(Self {
+            secrets: Default::default(),
             state: Arc::new(Mutex::new((0, Vec::new()))),
             pause_calls: Arc::new(Mutex::new(0)),
             pause_failure: Arc::new(Mutex::new(None)),
@@ -312,9 +320,26 @@ impl ApplicationDeclarationRepository for TestApplicationDeclarationRepository {
         Ok(deployment_id)
     }
 
-    fn upsert(
+    fn private_values(
+        &self,
+        declaration: &ApplicationDeploymentDeclaration,
+    ) -> Result<
+        dotcore_proto::dotcore::site::manager::v1::ApplicationSecrets,
+        ApplicationRepositoryError,
+    > {
+        Ok(self
+            .secrets
+            .lock()
+            .unwrap()
+            .get(&declaration.application_deployment_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn upsert_private(
         &self,
         deployment: ApplicationDeploymentDeclaration,
+        private: dotcore_proto::dotcore::site::manager::v1::ApplicationSecrets,
         expected: u64,
     ) -> Result<
         crate::application::repository::ApplicationRepositoryMutation,
@@ -327,6 +352,10 @@ impl ApplicationDeclarationRepository for TestApplicationDeclarationRepository {
         if state.0 != expected {
             return Err(ApplicationRepositoryError::RevisionConflict);
         }
+        self.secrets
+            .lock()
+            .unwrap()
+            .insert(deployment.application_deployment_id.clone(), private);
         if let Some(index) = state.1.iter().position(|value| {
             value.application_deployment_id == deployment.application_deployment_id
         }) {
@@ -805,11 +834,7 @@ pub(super) fn write_lifecycle_site(
         },
     );
     persisted.application_deployments = deployments;
-    fs::write(
-        &path,
-        dotcore_proto::yaml::to_string(&persisted).expect("site YAML"),
-    )
-    .expect("write site YAML");
+    dotcore_site::test_support::write_site(&path, &persisted);
     path
 }
 
@@ -945,11 +970,7 @@ pub(super) fn open_node_site_with(
     let mut site = node_site(Vec::new());
     customize(&mut site);
     let path = directory.join("site.yaml");
-    fs::write(
-        &path,
-        dotcore_proto::yaml::to_string(&site).expect("site YAML"),
-    )
-    .expect("node site fixture");
+    dotcore_site::test_support::write_site(&path, &site);
     (
         SiteRepository::load(&path, crate::test_support::site_declaration_rules())
             .expect("validated node site"),
@@ -1518,14 +1539,15 @@ impl<D: TestDeclarations> ApplicationRealizationInput for TestRealizationInput<D
         let assignments = deployments
             .iter()
             .map(|declaration| {
+                let private = self.desired.private_values(declaration).unwrap();
                 (
                     declaration.application_deployment_id.clone(),
-                    ActionAssignment::from(
-                        &dotcore_proto::dotcore::application::private::v1::ApplicationAssignment {
-                            declaration: Some(declaration.clone()),
-                            linked_route: None,
-                        },
-                    ),
+                    dotcore_proto::dotcore::application::private::v1::ApplicationAssignment {
+                        declaration: Some(declaration.clone()),
+                        linked_route: None,
+                        launch_secrets: private.attachments,
+                        redaction: private.parameters,
+                    },
                 )
             })
             .collect();
@@ -2923,7 +2945,6 @@ pub(super) fn deployment(
         desired_state: desired_state as i32,
         storage_attachments: Vec::new(),
         configuration_attachments: Vec::new(),
-        secret_attachments: Vec::new(),
         inference_route_id: None,
         lifecycle_generation: 1,
         node_resolved_launch_identities: Vec::new(),
